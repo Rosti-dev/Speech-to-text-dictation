@@ -1,0 +1,296 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/imeRoot"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/ime_background"
+    android:orientation="vertical"
+    android:padding="8dp">
+
+    <!-- Control bar: status pill + toggles + escape hatches. The pill/chip group
+         scrolls horizontally if the screen is narrow so the icon buttons (most
+         importantly the switch-keyboard button) are ALWAYS visible. -->
+    <LinearLayout
+        android:id="@+id/imeControlBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <HorizontalScrollView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <!-- Host-online indicator: dot only, inside a 36dp touch target
+                     (tap to recheck). The status is exposed via contentDescription. -->
+                <LinearLayout
+                    android:id="@+id/imeHostPill"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_chip"
+                    android:clickable="true"
+                    android:contentDescription="@string/ime_host_checking"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/imeHostDot"
+                        android:layout_width="10dp"
+                        android:layout_height="10dp"
+                        android:background="@drawable/bg_dot" />
+                </LinearLayout>
+
+                <!-- Dictation target chip (phone <-> host PC). -->
+                <LinearLayout
+                    android:id="@+id/imeTargetChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_chip"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="10dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="6dp">
+
+                    <ImageView
+                        android:id="@+id/imeTargetIcon"
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_phone" />
+
+                    <TextView
+                        android:id="@+id/imeTargetLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:maxLines="1"
+                        android:text="@string/ime_to_phone"
+                        android:textColor="@color/ime_text_primary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- Streaming toggle chip (batch <-> stream). -->
+                <LinearLayout
+                    android:id="@+id/imeStreamChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_chip"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="10dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="6dp">
+
+                    <TextView
+                        android:id="@+id/imeStreamLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:maxLines="1"
+                        android:text="@string/ime_batch"
+                        android:textColor="@color/ime_text_primary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <!-- Recording duration (m:ss), always visible while recording. -->
+        <TextView
+            android:id="@+id/imeDurationText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:gravity="center"
+            android:minWidth="34dp"
+            android:textColor="@color/ime_text_primary"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <!-- Start (or stop) a long meeting recording. The recorder belongs to
+             the app process and runs in a foreground service, so the
+             keyboard can be closed while the recording keeps going. -->
+        <ImageButton
+            android:id="@+id/imeMeetingButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/ime_start_meeting"
+            android:scaleType="fitCenter"
+            android:padding="8dp"
+            android:src="@drawable/ic_meeting" />
+
+        <ImageButton
+            android:id="@+id/imeHistoryButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/ime_history"
+            android:scaleType="fitCenter"
+            android:padding="8dp"
+            android:src="@drawable/ic_history" />
+
+        <!-- CRITICAL: switch back to the user's normal keyboard (tap).
+             Long-press opens the system keyboard picker directly. -->
+        <ImageButton
+            android:id="@+id/imeKeyboardButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/ime_switch_keyboard"
+            android:scaleType="fitCenter"
+            android:padding="8dp"
+            android:src="@drawable/ic_keyboard" />
+
+        <ImageButton
+            android:id="@+id/imeHideButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/ime_hide_keyboard"
+            android:scaleType="fitCenter"
+            android:padding="8dp"
+            android:src="@drawable/ic_hide" />
+
+        <ImageButton
+            android:id="@+id/imeSettingsButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/app_name"
+            android:scaleType="fitCenter"
+            android:padding="8dp"
+            android:src="@drawable/ic_settings" />
+    </LinearLayout>
+
+    <!-- Big mic area: weight=1 so it takes all remaining keyboard height. -->
+    <FrameLayout
+        android:id="@+id/imeMicArea"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:minHeight="96dp">
+
+        <ImageButton
+            android:id="@+id/imeMicButton"
+            android:layout_width="150dp"
+            android:layout_height="150dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_mic_button"
+            android:backgroundTint="@color/ime_mic_idle"
+            android:contentDescription="@string/ime_start_recording"
+            android:elevation="6dp"
+            android:padding="36dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_mic"
+            android:stateListAnimator="@null" />
+    </FrameLayout>
+
+    <!-- Live preview: 2 lines, tail-anchored so the newest words stay visible.
+         Fed only by Preview/Transcribed events; never typed. -->
+    <TextView
+        android:id="@+id/imePreviewText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="start"
+        android:maxLines="2"
+        android:paddingStart="8dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="2dp"
+        android:textColor="@color/ime_text_secondary"
+        android:textSize="12sp" />
+
+    <!-- Bottom status line: errors / partials / "Inserted N chars". -->
+    <TextView
+        android:id="@+id/imeStatusText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingStart="8dp"
+        android:paddingTop="2dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="2dp"
+        android:textColor="@color/ime_text_secondary"
+        android:textSize="13sp" />
+
+    <!-- Bottom key row: backspace (tap/hold-repeat) + space bar
+         (tap = space, hold+drag = cursor movement). -->
+    <LinearLayout
+        android:id="@+id/imeBottomRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <!-- Discard only the current capture. Fixed beside the space bar so
+             it never squeezes the switch-keyboard/hide escape buttons. -->
+        <ImageButton
+            android:id="@+id/imeCancelButton"
+            android:layout_width="48dp"
+            android:layout_height="44dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_key"
+            android:contentDescription="@string/cancel_recording"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_cancel"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/imeSpaceButton"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_spacebar"
+            android:clickable="true"
+            android:contentDescription="@string/ime_cursor_hint"
+            android:gravity="center"
+            android:text="@string/ime_space_key"
+            android:textColor="@color/ime_text_primary"
+            android:textSize="14sp" />
+
+        <ImageButton
+            android:id="@+id/imeEnterButton"
+            android:layout_width="56dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_key"
+            android:contentDescription="@string/ime_enter_key"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_enter" />
+
+        <!-- Right-handed, like every normal keyboard. -->
+        <ImageButton
+            android:id="@+id/imeBackspaceButton"
+            android:layout_width="56dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_key"
+            android:contentDescription="@string/ime_backspace"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_backspace" />
+    </LinearLayout>
+</LinearLayout>

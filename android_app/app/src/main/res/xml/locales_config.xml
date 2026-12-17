@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Per-app languages. Android 13+ reads this file to offer the system
+  "App languages" picker; older releases use it only as documentation and
+  fall back to the in-app language selector.
+-->
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="en" />
+    <locale android:name="de" />
+    <locale android:name="ru" />
+    <locale android:name="uk" />
+</locale-config>

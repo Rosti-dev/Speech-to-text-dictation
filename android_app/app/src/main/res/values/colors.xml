@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- IME chrome -->
+    <color name="ime_background">#101733</color>
+    <color name="ime_text_primary">#E6EBF5</color>
+    <color name="ime_text_secondary">#8A93AD</color>
+    <color name="ime_chip_bg">#1C2748</color>
+    <color name="ime_chip_bg_pressed">#2A3A66</color>
+
+    <!-- Mic button -->
+    <color name="ime_mic_idle">#2BB3C0</color>
+    <color name="ime_mic_recording">#E5484D</color>
+    <!-- Recording while the host is unreachable: audio is kept for retry. -->
+    <color name="ime_mic_recording_offline">#F5A524</color>
+
+    <!-- Host-status dot -->
+    <color name="health_ok">#3FB950</color>
+    <color name="health_warn">#D29922</color>
+    <color name="health_err">#E5484D</color>
+    <color name="health_idle">#6E7681</color>
+</resources>

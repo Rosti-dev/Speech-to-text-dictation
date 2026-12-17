@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings extracted from the Compose screens (MainScreen, SettingsScreen,
+  HistoryScreen, PairingScreen, UiComponents).
+  Names are prefixed `ui_` so they never collide with res/values/strings.xml,
+  settings_strings.xml or history_strings.xml, which other workstreams own.
+-->
+<resources>
+    <!-- Main screen: actions and feedback -->
+    <string name="ui_stop_recording_first">Zuerst die Aufnahme stoppen</string>
+    <string name="ui_cd_transcribe_media">Mediendatei transkribieren</string>
+    <string name="ui_clipboard_write_failed">Schreiben in die Zwischenablage fehlgeschlagen</string>
+    <string name="ui_transcribing_file">Transkribiere %1$s…</string>
+    <string name="ui_uploading_to_host">Wird zum Host hochgeladen</string>
+    <string name="ui_copied_chars">%1$d Zeichen kopiert</string>
+    <string name="ui_file_transcription_failed">Dateitranskription fehlgeschlagen: %1$s</string>
+    <string name="ui_saved_open_history">%1$s. Öffne den Verlauf, um es erneut zu versuchen oder zu löschen.</string>
+    <string name="ui_no_speech_audio_job_completed">Keine Sprache erkannt - Audio-Job abgeschlossen</string>
+    <string name="ui_no_speech_silent_mic">Keine Sprache erkannt - das Mikrofon lieferte Stille (Spitze 0). Prüfe Mikrofon-Stummschaltung/Datenschutz.</string>
+    <string name="ui_debug_log_copied">Debug-Log kopiert</string>
+    <string name="ui_debug_log_copy_failed">Kopieren des Debug-Logs fehlgeschlagen</string>
+
+    <!-- Main screen: cards -->
+    <string name="ui_live_transcription">Live-Transkription</string>
+    <string name="ui_file_transcript">Dateitranskript</string>
+    <string name="ui_cd_dismiss">Ausblenden</string>
+
+    <!-- Settings: streaming -->
+    <string name="ui_streamed_chunk_transcription">Transkription gestreamter Blöcke</string>
+    <string name="ui_section_chunk_length">Länge der Streaming-Blöcke</string>
+    <string name="ui_chunk_length_desc">Wie lang jeder gestreamte Block ist, bevor er hochgeladen wird. Kürzere Blöcke ergeben eine geringere Latenz; längere Blöcke geben dem Modell mehr Kontext. Standard 4 s.</string>
+
+    <!-- Settings: language -->
+    <string name="ui_section_language">Sprache</string>
+    <string name="ui_language_label_history_only">Sprachbezeichnung (nur im Verlauf)</string>
+    <string name="ui_save_language">Sprache speichern</string>
+
+    <!-- Settings: microphone test -->
+    <string name="ui_section_mic_test">Mikrofontest</string>
+    <string name="ui_mic_test_desc">Nimmt 3 Sekunden lokal auf und meldet den Spitzenpegel. Dabei wird nie Kontakt zum Host aufgenommen. Führe den Test einmal ohne Anruf aus und dann während eines Anrufs: Ein Anruf kann dazu führen, dass Android dieser App Stille liefert.</string>
+    <string name="ui_test_microphone_3s">Mikrofon testen (3 s)</string>
+    <string name="ui_listening_speak_normally">Höre zu… sprich normal.</string>
+    <string name="ui_mic_ok">Mikrofon OK - Spitze %1$d (Quelle %2$s%3$s, Anruf-Ausnahme %4$s).</string>
+    <string name="ui_mic_no_signal">Kein Signal (Spitze 0, Quelle %1$s%2$s, Anruf-Ausnahme %3$s). Prüfe den Mikrofon-Datenschutzschalter im System, die Mikrofonberechtigung dieser App, eine das Mikrofon verdeckende Hülle oder Androids Anrufrichtlinie.</string>
+    <string name="ui_mic_call_active">, Anruf aktiv</string>
+    <string name="ui_mic_test_failed">Test fehlgeschlagen: %1$s</string>
+    <string name="ui_toggle_on">AN</string>
+    <string name="ui_toggle_off">AUS</string>
+
+    <!-- Settings: diagnostic sharing -->
+    <string name="ui_section_diagnostic_sharing">Diagnosefreigabe</string>
+    <string name="ui_send_debug_logs">Debug-Logs an den Host senden</string>
+    <string name="ui_send_debug_logs_desc">Wenn AN, wird das Debug-Log der App an den Host gesendet, mit dem du gekoppelt bist (über POST /client/logs), damit der Betreiber Probleme bei Kopplung/Transkription diagnostizieren kann. Standardmäßig AUS, um keine unnötigen Daten zu senden.</string>
+    <string name="ui_send_quality_reports">Berichte zur Transkriptionsqualität senden</string>
+    <string name="ui_send_quality_reports_desc">Wenn AN, werden Metriken pro Block (Audiolänge, Latenz, Modell, Textlänge) zusammen mit den Logs an den Host gesendet. Nützlich zum Feintuning; standardmäßig AUS.</string>
+
+    <!-- Shared actions -->
+    <string name="ui_cd_back">Zurück</string>
+    <string name="ui_copy">Kopieren</string>
+    <string name="ui_clear">Leeren</string>
+
+    <!-- Pairing screen -->
+    <string name="ui_pair_title">Mit VoxNote koppeln</string>
+    <string name="ui_pair_desc">Gib den Host-Endpunkt und die PIN ein, die im Dialog „Neues Gerät koppeln“ des Hosts angezeigt wird.</string>
+    <string name="ui_pair_host_label">Host-URL/IP</string>
+    <string name="ui_pair_device_label">Gerätename (optional)</string>
+    <string name="ui_pair_pin_label">PIN (12 Zeichen vom Host)</string>
+    <string name="ui_pair_success">Gekoppelt als „%1$s“. Zur Live-Ansicht gewechselt.</string>
+    <string name="ui_pairing_in_progress">Kopplung läuft…</string>
+    <string name="ui_pair">Koppeln</string>
+    <string name="ui_pair_host_hint">Auf dem Host: Rechtsklick auf das Tray-Symbol → „Neues Gerät koppeln…“. Eine PIN wird einmal angezeigt und ist etwa zwei Minuten gültig. Abgelaufene PINs werden neu erzeugt, indem du erneut auf „Neues Gerät koppeln…“ klickst.</string>
+
+    <!-- Diagnostics panel -->
+    <string name="ui_diagnostics">Diagnose</string>
+    <string name="ui_label_state">Status</string>
+    <string name="ui_label_health">Zustand</string>
+    <string name="ui_label_health_detail">Zustandsdetails</string>
+    <string name="ui_label_last_error">Letzter Fehler</string>
+    <string name="ui_label_last_asr">Letztes /asr</string>
+    <string name="ui_label_chunk_index">Blockindex</string>
+    <string name="ui_health_idle">IDLE</string>
+    <string name="ui_health_down">DOWN</string>
+    <string name="ui_health_http">HTTP %1$d</string>
+    <string name="ui_health_auth">AUTH %1$d</string>
+    <string name="ui_health_auth_short">AUTH</string>
+    <string name="ui_health_not_polled">nicht abgefragt</string>
+    <string name="ui_health_server_response">Server antwortete mit %1$d</string>
+    <string name="ui_health_token_expired">Token abgelaufen/widerrufen (HTTP %1$d)</string>
+
+    <!-- Record toggle -->
+    <string name="ui_cd_record">Aufnehmen</string>
+    <string name="ui_cd_stop">Stoppen</string>
+
+    <!-- Debug log panel -->
+    <string name="ui_debug_log_title">Debug-Log (%1$d)</string>
+    <string name="ui_debug_auto_send">Automatisch senden: %1$s</string>
+    <string name="ui_debug_sent_ago">vor %1$ds gesendet</string>
+    <string name="ui_debug_no_events">Noch keine Ereignisse. Tippe auf das Mikrofon, um aufzunehmen.</string>
+    <string name="ui_crash_title">VoxNote wurde letztes Mal beendet</string>
+    <string name="ui_crash_body">Kopiere diesen Text und schick ihn zurück, damit der Fehler behoben werden kann. Er steht auch unter Einstellungen, Diagnose.</string>
+    <string name="ui_crash_copy">Fehler kopieren</string>
+    <string name="ui_crash_close">Schließen</string>
+    <string name="ui_crash_saved_hint">Eine Kopie liegt auch unter Downloads/VoxNote als VoxNote-crash-....txt</string>
+</resources>

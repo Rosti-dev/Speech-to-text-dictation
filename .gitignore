@@ -1,0 +1,142 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+*.spec
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Model weights (too large for git)
+*.nemo
+*.bin
+*.safetensors
+*.ckpt
+/models/
+
+# HuggingFace cache (downloaded at runtime, not for source control)
+huggingface/
+xet/
+
+# Logs
+logs/
+*.log
+
+# Local environment / secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+keystore.properties
+signing.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Signing / packaged app build artifacts
+*.apk
+*.aab
+
+# OS
+Thumbs.db
+.DS_Store
+
+# User-specific settings
+.selected_*
+# Per-user preferences (autoupdate opt-in, preferred mic, etc.) live outside
+# the tracked repo so that `git pull --ff-only` updates never wipe the user's
+# choices. See src/user_prefs.py.
+user_prefs.json
+# Paired-device bearer store (PIN pairing). Contains only token hashes,
+# but the list of devices on the network is still local metadata.
+.paired_api_clients.json
+.paired_*
+
+# Runtime files
+.run.lock
+.run.pid
+.offload/
+last_recording.wav
+Testaudio.m4a
+TestAudioUser/
+
+# Failed transcription backups
+transcripts/
+# Local recording archive (opt-in; user audio never tracked)
+recordings/
+
+# Audio files (generated at runtime or user-provided; never publish)
+*.wav
+*.m4a
+*.mp3
+*.flac
+*.ogg
+*.opus
+*.webm
+
+# Agent plans / notepads (local-only, must not be published)
+.sisyphus/
+
+# Local hooks / rewrite helpers
+.githooks/
+rewrite_*.ps1
+rewrite_*.sh
+
+# Root scratch tests (do not ignore the real tests/ tree)
+/test_*.py
+
+# Internal planning docs
+/PRD.md
+docs/PRD.md
+docs/PLANNING.md
+docs/PLANNING_*.md
+docs/TASKS.md
+docs/STREAMING_PLAN.md
+docs/REQUIREMENTS.md
+docs/internal/
+
+# Downloaded archives / packaged model artifacts
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+
+# Cleanup archive
+.Archive/
+
+# Linter cache
+.ruff_cache/
+
+# Agent scratch / swarm state (local only, never publish)
+.omo/
+.swarm/
+
+# Local per-project OpenCode destructive-guard policy (agent tooling)
+/plugins/destructive-guard.config.json
+
+# Android build artifacts (client app)
+android_app/.gradle/
+android_app/.tools/
+android_app/**/build/
+android_app/local.properties
+android_app/app/release/
+
+# Local runtime configuration -- copy from config.example.yaml (keeps auto-update pulls conflict-free)
+config.yaml

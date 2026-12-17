@@ -1,0 +1,471 @@
+package com.srs.android.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+
+/**
+ * Application state: pairing, transport, model.
+ *
+ * `/data/data/<pkg>/files/srs_settings.datastore` for plain values + an
+ * EncryptedSharedPreferences for the bearer token. The token is never logged
+ * and never serialized to disk in plaintext by this app.
+ */
+private val Context.prefsDataStore by preferencesDataStore(name = "srs_settings")
+private const val SECURE_FILE = "srs_secure_prefs"
+private const val KEY_TOKEN = "endpoint_token"
+private const val KEY_PAIRING_ID = "pairing_identity"
+/** Default retention for finished job metadata and History dedupe receipts. */
+private const val DEFAULT_RETENTION_DAYS = 90
+/** Default meeting segment length: 5 minutes. */
+private const val DEFAULT_MEETING_SEGMENT_MILLIS = 300_000
+/** Retained call audio is auto-deleted after 30 days by default. */
+private const val DEFAULT_CALL_AUDIO_RETENTION_DAYS = 30
+/** Total retained call audio cap: 1 GB by default. */
+private const val DEFAULT_CALL_AUDIO_MAX_MB = 1024
+
+class SettingsStore(private val app: Context) {
+
+    // Owned scope so the .stateIn() wrappers keep updating for the whole
+    // process lifetime (the user may bounce between Activity and IME).
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // --- Plain preferences: host, port, deviceName, streaming, language -----
+    private object Plain {
+        val HOST = stringPreferencesKey("host_url")
+        val PORT = intPreferencesKey("host_port")
+        val DEVICE_NAME = stringPreferencesKey("device_name")
+        val STREAMING = booleanPreferencesKey("streaming_mode")
+        val LANGUAGE = stringPreferencesKey("language_code")
+        val SEND_LOGS = booleanPreferencesKey("send_logs_to_host")
+        val SEND_QUALITY = booleanPreferencesKey("send_quality_reports")
+        val LOGS_BUFFERED = intPreferencesKey("logs_buffered_for_send")
+        val CHUNK_MILLIS = intPreferencesKey("chunk_millis")
+        val OUTPUT_DESTINATION = stringPreferencesKey("output_destination")
+        val KEYBOARD_HEIGHT_FRACTION = floatPreferencesKey("keyboard_height_fraction")
+        val COMPACT_KEYBOARD = booleanPreferencesKey("compact_keyboard")
+        val AUTO_START = booleanPreferencesKey("auto_start_on_keyboard_open")
+        val LIVE_PREVIEW = booleanPreferencesKey("live_preview")
+        val FILLER_CLEANUP = booleanPreferencesKey("filler_cleanup")
+        val LAST_OTHER_IME = stringPreferencesKey("last_other_ime")
+        val METADATA_RETENTION_DAYS = intPreferencesKey("metadata_retention_days")
+        val MEETING_SEGMENT_MILLIS = intPreferencesKey("meeting_segment_millis")
+        val RECORD_CALLS = booleanPreferencesKey("record_calls")
+        val REMOTE_OUTPUT_GRANTED = booleanPreferencesKey("remote_output_granted")
+        val IGNORED_CALL_APPS = stringSetPreferencesKey("ignored_call_apps")
+        val FLOATING_BUBBLE = booleanPreferencesKey("floating_bubble")
+        val PAUSE_MEDIA_ON_RECORD = booleanPreferencesKey("pause_media_on_record")
+        val CALL_AUDIO_RETENTION_DAYS = intPreferencesKey("call_audio_retention_days")
+        val CALL_AUDIO_MAX_MB = intPreferencesKey("call_audio_max_mb")
+    }
+
+    val host: StateFlow<String> = app.prefsDataStore.data.map { it[Plain.HOST] ?: "" }
+        .stateIn(scope, SharingStarted.Eagerly, "")
+    val port: StateFlow<Int> = app.prefsDataStore.data.map { it[Plain.PORT] ?: 9000 }
+        .stateIn(scope, SharingStarted.Eagerly, 9000)
+    val deviceName: StateFlow<String> = app.prefsDataStore.data.map { it[Plain.DEVICE_NAME] ?: "" }
+        .stateIn(scope, SharingStarted.Eagerly, "")
+    val streaming: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.STREAMING] ?: false
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+    val language: StateFlow<String> = app.prefsDataStore.data.map { it[Plain.LANGUAGE] ?: "auto" }
+        .stateIn(scope, SharingStarted.Eagerly, "auto")
+
+    /** Ship the in-app debug log to the host when set (default off). */
+    val sendingLogs: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.SEND_LOGS] ?: false
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+    /** Ship per-transcription quality reports to the host when set (default off). */
+    val sendingQuality: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.SEND_QUALITY] ?: false
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+    /** Internal counter of log lines currently buffered but not yet sent. */
+    val logsBuffered: StateFlow<Int> = app.prefsDataStore.data.map {
+        it[Plain.LOGS_BUFFERED] ?: 0
+    }.stateIn(scope, SharingStarted.Eagerly, 0)
+    /** Streamed-chunk length in milliseconds (default 4000 = 4s). */
+    val chunkMillis: StateFlow<Int> = app.prefsDataStore.data.map {
+        it[Plain.CHUNK_MILLIS] ?: 4000
+    }.stateIn(scope, SharingStarted.Eagerly, 4000)
+
+    /**
+     * Where dictation text is committed: the phone's focused field ("phone")
+     * or the host PC ("host"). Contract with the IME: it reads this value and
+     * passes it to SrsApi.transcribe() so the host can paste into its active
+     * desktop window. Anything not "phone"/"host" is coerced to "phone".
+     */
+    val outputDestination: StateFlow<String> = app.prefsDataStore.data.map {
+        it[Plain.OUTPUT_DESTINATION]?.takeIf { v -> v == "phone" || v == "host" || v == "notes" } ?: "phone"
+    }.stateIn(scope, SharingStarted.Eagerly, "phone")
+
+    /**
+     * Last value /health reported for "this device may paste on the PC".
+     * While the host is unreachable the remembered grant decides whether
+     * "To: PC" can still be selected; without one it is not offered.
+     */
+    val remoteOutputGranted: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.REMOTE_OUTPUT_GRANTED] ?: false
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    suspend fun setRemoteOutputGranted(value: Boolean) {
+        app.prefsDataStore.edit { it[Plain.REMOTE_OUTPUT_GRANTED] = value }
+    }
+
+    /**
+     * How much of the screen the voice keyboard occupies, as a fraction of the
+     * display height. Default 32%; clamped to 15%..55% (55% is the old fixed
+     * size). The IME observes this live so a change applies without a restart.
+     */
+    val keyboardHeightFraction: StateFlow<Float> = app.prefsDataStore.data.map {
+        (it[Plain.KEYBOARD_HEIGHT_FRACTION] ?: 0.32f).coerceIn(0.15f, 0.55f)
+    }.stateIn(scope, SharingStarted.Eagerly, 0.32f)
+
+    /**
+     * One-row "super compact" keyboard: mic, space, enter, backspace, cancel
+     * and the keyboard switch only. It wraps its content (~10% of the screen)
+     * and ignores [keyboardHeightFraction].
+     */
+    val compactKeyboard: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.COMPACT_KEYBOARD] ?: false
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Start recording automatically when the voice keyboard opens (default on). */
+    val autoStart: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.AUTO_START] ?: true
+    }.stateIn(scope, SharingStarted.Eagerly, true)
+
+    /** Show interim preview text to the IME while recording (default on). */
+    val livePreview: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.LIVE_PREVIEW] ?: true
+    }.stateIn(scope, SharingStarted.Eagerly, true)
+
+    /** Strip filler sounds (uh/äh/ähm) from transcripts (default on). */
+    val fillerCleanup: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.FILLER_CLEANUP] ?: true
+    }.stateIn(scope, SharingStarted.Eagerly, true)
+
+    suspend fun setHost(value: String) = app.prefsDataStore.edit { it[Plain.HOST] = value }
+    suspend fun setPort(value: Int) = app.prefsDataStore.edit { it[Plain.PORT] = value }
+    suspend fun setDeviceName(value: String) = app.prefsDataStore.edit { it[Plain.DEVICE_NAME] = value }
+    suspend fun setStreaming(value: Boolean) = app.prefsDataStore.edit { it[Plain.STREAMING] = value }
+    suspend fun setLanguage(value: String) = app.prefsDataStore.edit { it[Plain.LANGUAGE] = value }
+    suspend fun setSendingLogs(value: Boolean) = app.prefsDataStore.edit { it[Plain.SEND_LOGS] = value }
+    suspend fun setSendingQuality(value: Boolean) = app.prefsDataStore.edit { it[Plain.SEND_QUALITY] = value }
+    suspend fun setLogsBuffered(value: Int) = app.prefsDataStore.edit { it[Plain.LOGS_BUFFERED] = value }
+    suspend fun setChunkMillis(value: Int) = app.prefsDataStore.edit { it[Plain.CHUNK_MILLIS] = value }
+
+    /**
+     * Persist the keyboard height fraction, coercing the value into the
+     * supported 0.15f..0.55f range so a bad input can never lock the keyboard
+     * to an unusable size.
+     */
+    suspend fun setKeyboardHeightFraction(v: Float) =
+        app.prefsDataStore.edit { it[Plain.KEYBOARD_HEIGHT_FRACTION] = v.coerceIn(0.15f, 0.55f) }
+
+    suspend fun setCompactKeyboard(v: Boolean) =
+        app.prefsDataStore.edit { it[Plain.COMPACT_KEYBOARD] = v }
+
+    suspend fun setAutoStart(v: Boolean) = app.prefsDataStore.edit { it[Plain.AUTO_START] = v }
+    suspend fun setLivePreview(v: Boolean) = app.prefsDataStore.edit { it[Plain.LIVE_PREVIEW] = v }
+    suspend fun setFillerCleanup(v: Boolean) = app.prefsDataStore.edit { it[Plain.FILLER_CLEANUP] = v }
+
+    /**
+     * Persist the dictation output destination. Only "phone"/"host" are
+     * accepted; anything else is coerced to "phone".
+     */
+    suspend fun setOutputDestination(value: String) {
+        val normalized = when (value) {
+            "host" -> "host"
+            "notes" -> "notes"
+            else -> "phone"
+        }
+        app.prefsDataStore.edit { it[Plain.OUTPUT_DESTINATION] = normalized }
+    }
+
+    /**
+     * Apps whose calls are never recorded automatically. The package name is
+     * the foreground app when the call started (kept by the accessibility
+     * service, which reads only the package name, never window content).
+     */
+    val ignoredCallApps: StateFlow<Set<String>> = app.prefsDataStore.data.map {
+        it[Plain.IGNORED_CALL_APPS] ?: emptySet()
+    }.stateIn(scope, SharingStarted.Eagerly, emptySet())
+
+    suspend fun ignoreCallApp(pkg: String) {
+        val p = pkg.trim()
+        if (p.isEmpty()) return
+        app.prefsDataStore.edit { it[Plain.IGNORED_CALL_APPS] = (it[Plain.IGNORED_CALL_APPS] ?: emptySet()) + p }
+    }
+
+    suspend fun unignoreCallApp(pkg: String) {
+        app.prefsDataStore.edit { it[Plain.IGNORED_CALL_APPS] = (it[Plain.IGNORED_CALL_APPS] ?: emptySet()) - pkg }
+    }
+
+    suspend fun clearIgnoredCallApps() {
+        app.prefsDataStore.edit { it[Plain.IGNORED_CALL_APPS] = emptySet() }
+    }
+
+    /** Whether the user has gone through pairing at least once. */
+    val isPaired: Flow<Boolean> = kotlinx.coroutines.flow.combine(host, port) { h, p ->
+        h.isNotBlank() && p > 0
+    }.map { it && hasToken() }
+
+    /**
+     * Last non-SRS keyboard the user selected (component id). The IME's switch
+     * button uses it for a deterministic switch instead of relying on the
+     * OEM's unreliable "previous input method".
+     */
+    val lastOtherIme: StateFlow<String> = app.prefsDataStore.data.map {
+        it[Plain.LAST_OTHER_IME] ?: ""
+    }.stateIn(scope, SharingStarted.Eagerly, "")
+
+    suspend fun setLastOtherIme(id: String) =
+        app.prefsDataStore.edit { it[Plain.LAST_OTHER_IME] = id }
+
+    /**
+     * How long finished job metadata and History dedupe receipts are kept.
+     * 0 means never prune. Transcripts and pending audio are never pruned.
+     */
+    val metadataRetentionDays: StateFlow<Int> = app.prefsDataStore.data.map {
+        (it[Plain.METADATA_RETENTION_DAYS] ?: DEFAULT_RETENTION_DAYS).coerceIn(0, 3650)
+    }.stateIn(scope, SharingStarted.Eagerly, DEFAULT_RETENTION_DAYS)
+
+    suspend fun setMetadataRetentionDays(v: Int) =
+        app.prefsDataStore.edit { it[Plain.METADATA_RETENTION_DAYS] = v.coerceIn(0, 3650) }
+
+    /** Read the stored value (not the StateFlow's initial value) at startup. */
+    suspend fun loadMetadataRetentionDays(): Int =
+        (app.prefsDataStore.data.first()[Plain.METADATA_RETENTION_DAYS] ?: DEFAULT_RETENTION_DAYS)
+            .coerceIn(0, 3650)
+
+    // --- App language (UI), not the transcription language ----------------
+    /**
+     * Length of one meeting segment in milliseconds (default 5 minutes).
+     *
+     * A meeting is cut into segments so that a long recording never becomes
+     * one huge upload and a failure never loses more than one segment.
+     */
+    val meetingSegmentMillis: StateFlow<Int> = app.prefsDataStore.data.map {
+        (it[Plain.MEETING_SEGMENT_MILLIS] ?: DEFAULT_MEETING_SEGMENT_MILLIS).coerceIn(60_000, 3_600_000)
+    }.stateIn(scope, SharingStarted.Eagerly, DEFAULT_MEETING_SEGMENT_MILLIS)
+
+    suspend fun setMeetingSegmentMillis(v: Int) =
+        app.prefsDataStore.edit { it[Plain.MEETING_SEGMENT_MILLIS] = v.coerceIn(60_000, 3_600_000) }
+
+    /**
+     * Record phone and VoIP calls automatically (default off).
+     *
+     * The capture needs the accessibility-service exemption to survive
+     * Android's concurrent-capture rule, and it costs a little battery while
+     * it is armed, so it is opt-in.
+     */
+    val recordCalls: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.RECORD_CALLS] ?: false
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    suspend fun setRecordCalls(v: Boolean) =
+        app.prefsDataStore.edit { it[Plain.RECORD_CALLS] = v }
+
+    /** One-shot disk read for cold-start call reconciliation. */
+    suspend fun loadRecordCalls(): Boolean =
+        app.prefsDataStore.data.first()[Plain.RECORD_CALLS] ?: false
+
+    /**
+     * The draggable floating microphone bubble over other apps (default off).
+     *
+     * Opt-in because it keeps one foreground service alive while enabled and
+     * needs both "display over other apps" and the accessibility service for
+     * automatic insertion. Off means no service, no window, no notification.
+     */
+    val floatingBubble: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.FLOATING_BUBBLE] ?: false
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    suspend fun setFloatingBubble(v: Boolean) =
+        app.prefsDataStore.edit { it[Plain.FLOATING_BUBBLE] = v }
+
+    /**
+     * Pause music/podcasts while a recording is capturing (default on).
+     * Implemented with a transient audio focus request held for the recording
+     * session; see MediaFocusController.
+     */
+    val pauseMediaOnRecord: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.PAUSE_MEDIA_ON_RECORD] ?: true
+    }.stateIn(scope, SharingStarted.Eagerly, true)
+
+    suspend fun setPauseMediaOnRecord(v: Boolean) =
+        app.prefsDataStore.edit { it[Plain.PAUSE_MEDIA_ON_RECORD] = v }
+
+    /**
+     * How long retained call audio is kept (default 30 days). 0 means never
+     * auto-delete by age (the storage limit still applies).
+     */
+    val callAudioRetentionDays: StateFlow<Int> = app.prefsDataStore.data.map {
+        (it[Plain.CALL_AUDIO_RETENTION_DAYS] ?: DEFAULT_CALL_AUDIO_RETENTION_DAYS).coerceIn(0, 3650)
+    }.stateIn(scope, SharingStarted.Eagerly, DEFAULT_CALL_AUDIO_RETENTION_DAYS)
+
+    suspend fun setCallAudioRetentionDays(v: Int) =
+        app.prefsDataStore.edit { it[Plain.CALL_AUDIO_RETENTION_DAYS] = v.coerceIn(0, 3650) }
+
+    suspend fun loadCallAudioRetentionDays(): Int =
+        (app.prefsDataStore.data.first()[Plain.CALL_AUDIO_RETENTION_DAYS] ?: DEFAULT_CALL_AUDIO_RETENTION_DAYS)
+            .coerceIn(0, 3650)
+
+    /**
+     * Total call-audio storage cap in MB (default 1024 = 1 GB). 0 means
+     * unlimited. Oldest call audio is removed first when the cap is reached.
+     */
+    val callAudioMaxMb: StateFlow<Int> = app.prefsDataStore.data.map {
+        (it[Plain.CALL_AUDIO_MAX_MB] ?: DEFAULT_CALL_AUDIO_MAX_MB).coerceIn(0, 102400)
+    }.stateIn(scope, SharingStarted.Eagerly, DEFAULT_CALL_AUDIO_MAX_MB)
+
+    suspend fun setCallAudioMaxMb(v: Int) =
+        app.prefsDataStore.edit { it[Plain.CALL_AUDIO_MAX_MB] = v.coerceIn(0, 102400) }
+
+    suspend fun loadCallAudioMaxMb(): Int =
+        (app.prefsDataStore.data.first()[Plain.CALL_AUDIO_MAX_MB] ?: DEFAULT_CALL_AUDIO_MAX_MB)
+            .coerceIn(0, 102400)
+
+    /**
+     * One-shot disk read for cold-start restore. The StateFlow's initial
+     * placeholder is false, so `.value` / `.first()` on it can race the first
+     * DataStore emission and wrongly report "off".
+     */
+    suspend fun loadFloatingBubble(): Boolean =
+        app.prefsDataStore.data.first()[Plain.FLOATING_BUBBLE] ?: false
+
+    /** One-shot disk read of the configured host address (never the placeholder). */
+    suspend fun loadHost(): String =
+        app.prefsDataStore.data.first()[Plain.HOST] ?: ""
+
+    /**
+     * The language of the app UI and the keyboard. This is separate from
+     * [language], which is the language the host transcribes in.
+     *
+     * Kept in a plain SharedPreferences file (see [LocaleHelper]) because it
+     * must be readable synchronously in `attachBaseContext`. The platform
+     * LocaleManager wins on Android 13+, where the user can also change the
+     * language in the system settings.
+     */
+    private val localeState = MutableStateFlow(LocaleHelper.SYSTEM)
+    val uiLanguage: StateFlow<String> = localeState
+
+    init {
+        // The platform is the source of truth on Android 13+ (the user can
+        // change the language in the system settings); older releases use
+        // whatever we stored ourselves.
+        val tag = LocaleHelper.currentTag(app)
+        if (tag.isNotBlank()) {
+            localeState.value = tag
+            LocaleHelper.apply(app, tag)
+        }
+    }
+
+    /**
+     * Switch the app language. On Android 13+ the platform recreates the UI;
+     * on older releases the caller has to recreate the Activity.
+     */
+    fun setUiLanguage(tag: String) {
+        val normalized = if (tag == LocaleHelper.SYSTEM || tag !in LocaleHelper.SUPPORTED) {
+            LocaleHelper.SYSTEM
+        } else {
+            tag
+        }
+        LocaleHelper.apply(app, normalized)
+        localeState.value = normalized
+    }
+
+    // --- Secure storage: bearer token ------------------------------------
+    private val securePrefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        val masterKey = MasterKey.Builder(app)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        EncryptedSharedPreferences.create(
+            app,
+            SECURE_FILE,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+    }
+
+    // Every read and write of the encrypted prefs is guarded: a keystore or
+    // file failure must turn into "not paired" (the pairing screen) instead of
+    // killing the app process during first composition.
+    fun hasToken(): Boolean = runCatching {
+        securePrefs.getString(KEY_TOKEN, null)?.isNotBlank() == true
+    }.getOrDefault(false)
+
+    fun loadToken(): String = runCatching {
+        securePrefs.getString(KEY_TOKEN, null).orEmpty()
+    }.getOrDefault("")
+
+    /** Opaque credential reference; no token ever appears in job sidecars. */
+    @Synchronized
+    fun pairingIdentity(): String {
+        if (!hasToken()) return "unpaired"
+        val existing = runCatching { securePrefs.getString(KEY_PAIRING_ID, null) }.getOrNull()
+        if (!existing.isNullOrBlank()) return existing
+        val id = java.util.UUID.randomUUID().toString()
+        val saved = runCatching {
+            securePrefs.edit().putString(KEY_PAIRING_ID, id).commit()
+        }.getOrDefault(false)
+        return if (saved) id else "unpaired"
+    }
+
+    @Synchronized
+    fun saveToken(token: String) {
+        val id = if (token == loadToken()) pairingIdentity() else java.util.UUID.randomUUID().toString()
+        val saved = runCatching {
+            securePrefs.edit().putString(KEY_TOKEN, token).putString(KEY_PAIRING_ID, id).commit()
+        }.getOrDefault(false)
+        check(saved) { "Could not save pairing credentials" }
+    }
+
+    fun clearToken() {
+        runCatching { securePrefs.edit().remove(KEY_TOKEN).remove(KEY_PAIRING_ID).apply() }
+    }
+
+    /**
+     * Where a recording started now would be delivered. "host" is only used
+     * while the PC paste is allowed: the live per-device answer from /health
+     * when reachable, otherwise the remembered grant. Never selectable without
+     * a grant, so a rejected PC job is not created in the first place.
+     */
+    fun outputDestinationFor(health: HealthMonitor.Status?): String {
+        val dest = outputDestination.value
+        if (dest == "notes") return "notes"
+        if (dest != "host") return "phone"
+        val allowed = when (health) {
+            is HealthMonitor.Status.Ok -> health.remoteOutputAllowed
+            else -> remoteOutputGranted.value
+        }
+        return if (allowed) "host" else "phone"
+    }
+
+    fun jobTarget(
+        addresses: List<String> = emptyList(),
+        health: HealthMonitor.Status? = null,
+    ): JobTarget = JobTarget(
+        hostIdentity = pairingIdentity(), host = host.value, port = port.value,
+        destination = outputDestinationFor(health), textFilters = fillerCleanup.value,
+        routeAliases = addresses,
+    )
+}

@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings owned by the settings/app-screens workstream (S).
+  Prefixed `kb_settings_` so they never collide with res/values/strings.xml,
+  which another workstream owns.
+-->
+<resources>
+    <!-- Settings: voice keyboard section -->
+    <string name="kb_settings_section">Voice keyboard</string>
+    <string name="kb_settings_height">Keyboard height</string>
+    <string name="kb_settings_height_desc">Smaller shows more of your screen. 55% is the old size. The super compact mode below ignores this and takes one row.</string>
+    <string name="kb_settings_compact">Super compact keyboard</string>
+    <string name="kb_settings_compact_desc">One-row keyboard with only the essentials: mic, space, enter, backspace, cancel and the keyboard switch. Takes about 10% of the screen and ignores the height slider.</string>
+    <string name="kb_settings_autostart">Start listening when the keyboard opens</string>
+    <string name="kb_settings_autostart_desc">Recording starts automatically when the voice keyboard appears. Password fields are skipped.</string>
+    <string name="kb_settings_livepreview">Live preview while recording</string>
+    <string name="kb_settings_livepreview_desc">Shows what the host is hearing while you dictate. The final text still arrives in batch quality.</string>
+    <string name="kb_settings_filler">Remove filler sounds</string>
+    <string name="kb_settings_filler_desc">Removes filler sounds (uh, um, äh, ähm) with German-aware protection: er and phrases like um 8 Uhr are never touched.</string>
+    <string name="kb_settings_stream_desc">Interim text is typed while you speak and the final batch result completes it. When OFF, the whole utterance is transcribed once on stop.</string>
+    <!-- Settings: storage retention -->
+    <string name="settings_retention">Storage retention</string>
+    <string name="settings_retention_desc">Removes finished job metadata and history dedupe receipts older than this. Transcripts and saved recordings are never deleted by this.</string>
+    <string name="settings_retention_never">Never</string>
+    <string name="settings_retention_days">%1$d days</string>
+    <string name="settings_ignored_call_apps">Ignored call apps</string>
+    <string name="settings_ignored_call_apps_desc">Calls from these apps are never recorded automatically. Use Ignore this app on the call notification, or remove one here.</string>
+    <string name="settings_no_ignored_call_apps">No ignored apps.</string>
+    <string name="settings_remove">Remove</string>
+    <string name="settings_clear_ignored_call_apps">Clear list</string>
+    <!-- Settings: floating mic bubble -->
+    <string name="settings_bubble_section">Floating mic button</string>
+    <string name="settings_bubble_desc">A draggable circle over other apps. Tap it to dictate with your normal keyboard; the finished transcript is inserted into the focused field. It works without switching keyboards. While on, one low-priority notification stays visible; idle does no polling.</string>
+    <string name="settings_bubble_toggle">Show floating mic</string>
+    <string name="settings_bubble_on">On - draggable circle stays over other apps</string>
+    <string name="settings_bubble_off">Off - no circle and no extra notification</string>
+    <string name="settings_bubble_needs_overlay">Allow “Display over other apps” to show the circle.</string>
+    <string name="settings_bubble_open_overlay">Allow display over other apps</string>
+    <string name="settings_bubble_needs_mic">Microphone permission is needed.</string>
+    <string name="settings_bubble_needs_accessibility">Turn on the VoxNote accessibility service to insert transcripts automatically. Without it, transcripts are saved in History so you can copy them.</string>
+    <string name="settings_bubble_open_accessibility">Open accessibility settings</string>
+    <string name="settings_bubble_insert_on">Automatic insertion is on.</string>
+
+    <!-- Settings: recording, call recording by app, caller info, diagnostics -->
+    <string name="settings_recording_section">Recording</string>
+    <string name="settings_pause_media">Pause media while recording</string>
+    <string name="settings_pause_media_desc">Pauses music and podcasts when any recording starts and lets them resume when it stops.</string>
+    <string name="settings_call_recording_section">Call recording</string>
+    <string name="settings_call_apps_title">Call recording by app</string>
+    <string name="settings_call_apps_desc">Calls from apps switched off here are never recorded. This matters for apps like Discord or WhatsApp. You can also use Ignore this app on the call notification.</string>
+    <string name="settings_call_apps_choose">Choose apps</string>
+    <string name="settings_call_apps_search">Search apps</string>
+    <string name="settings_call_apps_record">Record calls</string>
+    <string name="settings_call_apps_none">No matching apps.</string>
+    <string name="settings_close">Close</string>
+    <string name="settings_call_metadata_title">Caller info access (optional)</string>
+    <string name="settings_call_metadata_desc">Lets VoxNote read the call log and contacts to label who a call was with. Some phones restrict call log access for sideloaded apps; caller names may still be read from the call screen when the accessibility service is on.</string>
+    <string name="settings_call_metadata_grant">Allow caller info access</string>
+    <string name="settings_call_metadata_status">Call log: %1$s, contacts: %2$s</string>
+    <string name="settings_call_diagnostics_title">Call diagnostics</string>
+    <string name="settings_call_diagnostics_desc">Collects local-only call metadata for tuning, especially WhatsApp calls: foreground app, audio mode, call-screen text candidates and call log rows. Nothing is sent automatically.</string>
+    <string name="settings_call_diagnostics_export">Export</string>
+    <string name="settings_call_diagnostics_stats">%1$d records, %2$d KB</string>
+    <string name="settings_call_diagnostics_empty">No call diagnostics yet.</string>
+    <string name="settings_call_diagnostics_copied">Call diagnostics copied</string>
+    <string name="settings_call_diagnostics_exported">Saved %1$s to Downloads/VoxNote</string>
+    <string name="settings_call_diagnostics_failed">Call diagnostics action failed</string>
+    <string name="settings_call_audio_title">Call audio storage</string>
+    <string name="settings_call_audio_desc">Keeps compressed call audio for playback with the call note. Older audio is deleted automatically and the total size can be capped.</string>
+    <string name="settings_call_audio_usage">Using %1$s in %2$d file(s).</string>
+    <string name="settings_call_audio_retention">Delete call audio after</string>
+    <string name="settings_call_audio_limit">Storage limit</string>
+    <string name="settings_call_audio_unlimited">Unlimited</string>
+    <string name="settings_call_audio_clear">Delete all call audio now</string>
+    <string name="settings_call_audio_cleared">Call audio deleted</string>
+</resources>

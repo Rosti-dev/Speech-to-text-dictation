@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Рядки робочого потоку нотаток.
+  Усі імена починаються з `notes_`, щоб не перетинатися з іншими файлами
+  ресурсів. Окремий файл потрібен для перевірки однакового набору ключів у
+  чотирьох мовах.
+-->
+<resources>
+    <string name="notes_title">Нотатки</string>
+    <string name="notes_new">Нова нотатка</string>
+    <string name="notes_empty">Нотаток ще немає. Натисніть «Нова нотатка».</string>
+    <string name="notes_editor_new_title">Нова нотатка</string>
+    <string name="notes_editor_edit_title">Редагувати нотатку</string>
+    <string name="notes_editor_hint">Пишіть будь-що. Нотатки залишаються на цьому телефоні.</string>
+    <string name="notes_save">Зберегти</string>
+    <string name="notes_cancel">Скасувати</string>
+    <string name="notes_edit">Редагувати</string>
+    <string name="notes_delete">Видалити нотатку</string>
+    <string name="notes_delete_all">Видалити всі нотатки</string>
+    <string name="notes_confirm_delete_all_title">Видалити всі нотатки?</string>
+    <string name="notes_confirm_delete_all_text">Усі нотатки буде видалено без можливості відновлення.</string>
+    <string name="notes_export_file">Експорт у Завантаження</string>
+    <string name="notes_export_saved">Збережено в Завантаження/VoxNote/%1$s</string>
+    <string name="notes_export_failed">Не вдалося експортувати нотатки.</string>
+    <string name="notes_share">Поділитися</string>
+    <string name="notes_share_failed">Немає застосунку, який може поділитися нотатками.</string>
+    <string name="notes_email">Надіслати нотатки поштою</string>
+    <string name="notes_no_mail_app">Поштовий застосунок не знайдено.</string>
+    <string name="notes_edited">змінено</string>
+    <string name="notes_more">Інші дії</string>
+    <string name="notes_save_as_note">Зберегти як нотатку</string>
+    <string name="notes_saved_as_note">Збережено в Нотатки</string>
+    <string name="notes_headline_label">Заголовок (необов\'язково)</string>
+    <string name="notes_voice_hint">Мікрофон записує голосову нотатку і зберігає транскрипт тут.</string>
+    <string name="notes_voice_saved">Голосову нотатку збережено</string>
+    <string name="notes_call_title">Дзвінок %1$s</string>
+    <string name="notes_tab_calls">Дзвінки</string>
+    <string name="notes_calls_empty">Транскриптів дзвінків ще немає.</string>
+</resources>

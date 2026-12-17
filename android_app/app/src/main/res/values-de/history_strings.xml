@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings des Workstreams für Verlauf und ausstehende Aufnahmen.
+  Alle Namen sind mit `history_` präfixiert, damit sie nie mit
+  res/values/strings.xml oder res/values/settings_strings.xml kollidieren,
+  die andere Workstreams verantworten.
+-->
+<resources>
+    <!-- Gespeicherte Aufnahmen (fehlgeschlagene Uploads) -->
+    <string name="history_saved_section">Gespeicherte Aufnahmen (%1$d)</string>
+    <string name="history_transcribe_now">Jetzt transkribieren</string>
+    <string name="history_delete_all">Alle löschen</string>
+    <string name="history_pending_duration_fmt">~%1$s</string>
+
+    <!-- Abschnitt Transkripte -->
+    <string name="history_transcripts_section">Transkripte</string>
+    <string name="history_clear_all">Alles leeren</string>
+
+    <!-- Bestätigungsdialoge -->
+    <string name="history_confirm_clear_title">Alle Transkripte löschen?</string>
+    <string name="history_confirm_clear_text">Damit werden alle gespeicherten Transkripte dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.</string>
+    <string name="history_confirm_delete_all_title">Alle gespeicherten Aufnahmen löschen?</string>
+    <string name="history_confirm_delete_all_text">Damit werden alle gespeicherten Aufnahmen dauerhaft gelöscht, die nicht hochgeladen werden konnten. Das kann nicht rückgängig gemacht werden.</string>
+
+    <!-- Gemeinsame Aktionen -->
+    <string name="history_cancel">Abbrechen</string>
+    <string name="history_delete">Löschen</string>
+    <string name="history_send_to_phone">Ans Handy</string>
+    <string name="history_selected_count">%1$d ausgewählt</string>
+    <string name="history_clear_selection">Auswahl aufheben</string>
+    <string name="history_transcribe_pc">PC</string>
+    <string name="history_transcribe_phone">Handy</string>
+    <string name="history_transcribe_notes">Notizen</string>
+</resources>

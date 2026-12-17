@@ -1,0 +1,119 @@
+/*
+  VoxNote - Українські рядки.
+
+  Весь видимий текст тут. Інші мови - той самий файл у ru.lproj та de.lproj.
+  У екранах нічого не захардкоджено.
+*/
+
+/* Вкладки та заголовки */
+"tab.dictation" = "Диктовка";
+"tab.meeting" = "Зустріч";
+"tab.history" = "Історія";
+"app.title" = "VoxNote";
+
+/* Сполучення */
+"pair.title" = "Сполучення з хостом";
+"pair.intro" = "Відкрийте VoxNote на комп’ютері, виберіть «Сполучити новий пристрій» і введіть показаний PIN.";
+"pair.host" = "Адреса хоста";
+"pair.host.placeholder" = "192.168.1.50";
+"pair.port" = "Порт";
+"pair.device" = "Назва пристрою";
+"pair.device.placeholder" = "iPhone";
+"pair.pin" = "PIN";
+"pair.action" = "Сполучити";
+"pair.working" = "Сполучення…";
+"pair.success" = "Сполучено як %@.";
+"pair.error.unreachable" = "Хост недоступний - перевірте адресу та мережу Wi-Fi";
+"pair.error.unauthorized" = "Неправильний PIN або хост відхилив запит";
+"pair.error.detail" = "Подробиці";
+
+/* Диктовка */
+"dictation.title" = "Диктовка";
+"dictation.start" = "Запис";
+"dictation.stop" = "Стоп";
+"dictation.cancel" = "Відкинути";
+"dictation.copy" = "Копіювати";
+"dictation.copied" = "Скопійовано до буфера обміну";
+"dictation.empty" = "Говоріть, потім натисніть стоп. Текст потрапить до буфера обміну.";
+"dictation.import" = "Розпізнати файл";
+"dictation.destination" = "Куди надсилати текст";
+"dictation.destination.phone" = "На цей iPhone";
+"dictation.destination.host" = "На комп’ютер";
+"dictation.status.recording" = "Триває запис…";
+"dictation.status.uploading" = "Надсилання…";
+"dictation.status.saved" = "Збережено - надійде, щойно хост знову буде доступний";
+
+/* Зустріч */
+"meeting.title" = "Зустріч";
+"meeting.intro" = "Записує довгу сесію уривками. Кожен уривок надсилається окремо, тому збій ніколи не втрачає більше ніж одну частину.";
+"meeting.start" = "Почати запис";
+"meeting.stop" = "Стоп";
+"meeting.pause" = "Пауза";
+"meeting.resume" = "Продовжити";
+"meeting.discard" = "Відкинути";
+"meeting.idle" = "Запис не триває";
+"meeting.segments" = "Уривків: %d";
+"meeting.elapsed" = "Час запису";
+"meeting.transcript" = "Транскрипція";
+"meeting.transcript.empty" = "Перший уривок з’явиться після розпізнавання.";
+"meeting.copy" = "Копіювати транскрипцію";
+"meeting.segmentLength" = "Довжина уривка";
+"meeting.segmentLength.hint" = "Скільки триває одна частина до надсилання. Коротші частини приходять швидше.";
+"meeting.minutes" = "%d хв";
+"meeting.recordCalls" = "Записувати дзвінки";
+"meeting.recordCalls.hint" = "Починає запис, щойно починається телефонний або VoIP-дзвінок.";
+
+/* Історія */
+"history.title" = "Історія";
+"history.empty" = "Транскрипцій ще немає";
+"history.copy" = "Копіювати";
+"history.delete" = "Видалити";
+"history.clearAll" = "Очистити все";
+"history.pending" = "Збережені записи";
+"history.transcripts" = "Транскрипції";
+"history.transcribeNow" = "Розпізнати зараз";
+"history.deleteAll" = "Видалити все";
+"history.confirmClear.title" = "Очистити історію?";
+"history.confirmClear.text" = "Усі транскрипції буде видалено. Це не можна скасувати.";
+"history.confirmDeleteAll.title" = "Видалити всі збережені записи?";
+"history.confirmDeleteAll.text" = "Звук буде видалено з цього iPhone.";
+"history.meeting" = "Запис зустрічі";
+"history.meeting.segments" = "Уривків: %d";
+"history.cancel" = "Скасувати";
+
+/* Налаштування */
+"settings.title" = "Налаштування";
+"settings.hosts" = "Хости";
+"settings.hosts.hint" = "Додайте комп’ютер, на якому працює хост. Між ними можна перемикатися.";
+"settings.hosts.add" = "Додати хост";
+"settings.hosts.active" = "Використовується";
+"settings.hosts.paired" = "Сполучено";
+"settings.hosts.notPaired" = "Не сполучено";
+"settings.hosts.remove" = "Видалити";
+"settings.keyboard" = "Клавіатура";
+"settings.language" = "Мова застосунку";
+"settings.language.hint" = "Мова інтерфейсу. Диктовка й далі розпізнає мову, якою ви говорите.";
+"settings.language.system" = "Система";
+"settings.retention" = "Зберігання даних";
+"settings.retention.hint" = "Видаляє дані завершених завдань і записи історії, старші за цей строк. Транскрипції не видаляються ніколи.";
+"settings.retention.never" = "Ніколи";
+"settings.retention.days" = "%d дн.";
+"settings.destination" = "Куди надсилати диктовку";
+"settings.filler" = "Прибирати слова-паразити";
+"settings.filler.hint" = "Прибирає слова-паразити (е, м, угу). Німецьке er не зачіпається.";
+"settings.disconnect" = "Від’єднати";
+"settings.version" = "Версія";
+
+/* Повідомлення */
+"ui.status.transcribed" = "Готово";
+"ui.status.no_speech" = "Мовлення не виявлено";
+"ui.status.busy" = "Виконується інше завдання";
+"ui.status.no_audio" = "Звук не записано";
+"ui.status.offline" = "Хост недоступний";
+"ui.status.checking" = "Перевірка…";
+"ui.status.ready" = "Хост готовий";
+"ui.status.loading" = "Хост завантажує модель";
+"ui.status.unknown" = "Не сполучено";
+"ui.error.copy" = "Не вдалося записати до буфера обміну";
+"ui.close" = "Закрити";
+"ui.back" = "Назад";

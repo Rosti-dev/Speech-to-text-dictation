@@ -1,0 +1,480 @@
+# Local Speech to Text Dictation
+
+A privacy-focused local dictation tool powered by modern ASR models. The desktop app runs from the system tray, records from your microphone, transcribes locally by default, and pastes the result into the active application. A companion Android client (VoxNote, in `android_app/`) adds a voice keyboard, floating microphone bubble, meeting capture and call notes; prebuilt APKs are on the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases/latest).
+
+## Features
+
+- **Local-first transcription:** inference uses your selected local model or explicitly configured API backend. Local/Remote text delivery does not change models.
+- **NVIDIA Parakeet v3 default:** fast multilingual transcription (25 European languages, auto-detect) with bounded chunking for long audio.
+- **Batch and streaming modes:** use reliable batch transcription or opt into paste-as-you-go streaming from the tray.
+- **System tray controls:** switch models, choose dictation language and audio input source (microphone, system audio, or a mic+system mix), enable streaming, host an API server with PIN-based device pairing, or connect this app to another host as a client. A top-level **Settings...** tray entry opens the settings dialog directly.
+- **Clipboard integration:** text is pasted at the cursor and retained in local dictation history.
+- **Safer public defaults:** local-only API bind, localhost API endpoint target, `INFO` logging, and transcript text scrubbed from logs.
+
+Try Parakeet v3 in the browser here: <https://huggingface.co/spaces/nvidia/parakeet-tdt-0.6b-v3>
+
+## Android app (VoxNote)
+
+A native Android client for the same self-hosted host lives in `android_app/`. It targets Android 10+ and provides:
+
+- a voice keyboard that can switch back to your previous keyboard in one tap;
+- a draggable floating microphone bubble over other apps, which inserts the transcript into the focused field;
+- long-form meeting capture that survives the screen turning off;
+- call recording and call notes (Calls tab), with retained compressed audio, optional caller metadata, per-app enable/disable and local diagnostics for tuning WhatsApp/VoIP calls;
+- a four-language UI (English, Deutsch, русский, український);
+- durable offline retry for recordings when the host is unreachable.
+
+**Download and install:** get the latest signed APK (`VoxNote-<version>.apk`) from the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases/latest), copy it to the phone and open it from the phone's file manager. Allow "Install unknown apps" for that file manager if Android asks. The APK is sideloaded and not distributed through Google Play.
+
+Quick start:
+
+1. On the host PC, start the desktop app, enable **Host API Server** in the tray and run **Pair New Device...** to get the host address/port and a 12-character PIN. See [Host PC setup](#host-pc-setup).
+2. Open VoxNote, enter the host address, port and PIN, then allow microphone and notification permissions.
+3. Optional features:
+   - **Voice keyboard:** Settings > Voice keyboard > open the system keyboard settings, enable **VoxNote**, then choose it as the active keyboard.
+   - **Floating microphone bubble:** Settings > Floating mic button; grant "Display over other apps" and enable the VoxNote accessibility service.
+   - **Call recording / automatic transcript insertion / call-screen caller labels:** Settings > Calls and floating mic insertion > enable **VoxNote call audio and text insertion**. Android silences other apps' microphones during calls unless this accessibility service is enabled, so call capture requires it. If the service is greyed out on a sideloaded install, open App info > three-dot menu > Allow restricted settings first.
+   - **Caller names:** optional call-log and contacts access can be granted from Settings > Call recording. Call audio is compressed OGG/Opus, stored locally, auto-deleted after 30 days by default, and capped at 1 GB by default; both limits and current usage are in Settings > Call audio storage. Call transcripts stay on the phone under Notes > Calls and are never typed on the PC. The host still performs speech recognition.
+   - **Call diagnostics:** local-only records for tuning WhatsApp/VoIP calls can be copied or exported from Settings > Call diagnostics; nothing is sent automatically.
+4. To build from source, see [android_app/BUILD.md](android_app/BUILD.md).
+
+Notes and limitations:
+
+- The Android client is self-hosted/sideloaded. It uses an accessibility service (call-time microphone capture, floating-bubble text insertion and call-screen caller labels) and "display over other apps", so it is not intended for Google Play distribution.
+- Call capture requires the VoxNote accessibility service enabled and the app process alive; if the app is force-stopped or the service is off, calls are not recorded.
+- The iOS source under `ios/` is experimental, uncompiled work in progress; see [ios/README.md](ios/README.md).
+
+## Requirements
+
+- Windows is the tested target. Linux scripts are included but less tested.
+- Python 3.10 or newer.
+- NVIDIA GPU with CUDA recommended; CPU fallback is available for smaller models.
+- First model download can be several GB. The local model/cache folders are intentionally ignored by git.
+
+## Installation
+
+```bash
+git clone https://github.com/Rosti-dev/Speech-to-text-dictation.git
+cd Speech-to-text-dictation
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+For NVIDIA GPU support, install the PyTorch build matching your CUDA version. For CUDA 12.4:
+
+```bash
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+```
+
+Without this, `pip install -r requirements.txt` resolves torch to the **CPU-only** wheel and parakeet silently runs on CPU instead of the GPU. The `cu124` index currently publishes up to torch 2.6.0+cu124, which satisfies the `>=2.6.0,<3.0` constraint.
+
+## Running
+
+Single cross-platform entry point (recommended for shortcuts / pinned tiles / desktop launchers):
+
+```bash
+python launch.pyw
+```
+
+- **Windows**: The `.pyw` extension is registered by the Python launcher to invoke `pythonw.exe`, which has no console window. Double-clicking `launch.pyw` from Explorer, or invoking it from a `.lnk` shortcut, never flashes a terminal window.
+- **Linux/macOS**: Make it executable once (`chmod +x launch.pyw`) and double-click or `./launch.pyw`. The shebang invokes Python 3 directly.
+
+`launch.pyw` runs the app **in-process**: it imports `run.py` and calls its `main()` directly, so there is no detached subprocess, no second Python startup, and no console window. The `.pyw` extension already routes through `pythonw.exe` on Windows, which has no console attached. The shortcut on the Desktop and Start Menu is created by `fix-shortcut.ps1`; it points at `pythonw.exe launch.pyw` so the launcher chain has no `.bat` step that could spawn a transient `cmd.exe`.
+
+The bundled icon at `assets/srs.ico` is automatically applied to the Desktop shortcut by `fix-shortcut.ps1`, so the entry shows the SRS artwork in the file manager and the Start Menu. Run that script after moving the project or upgrading Windows:
+
+```bash
+powershell -ExecutionPolicy Bypass -File .\fix-shortcut.ps1
+powershell -ExecutionPolicy Bypass -File .\fix-shortcut.ps1 -CreateInStartMenu   # also add to Start Menu
+```
+
+For foreground / debug / advanced CLI use:
+
+```bash
+python run.py                  # foreground, import time visible
+python run.py --background     # detached + CREATE_NEW_PROCESS_GROUP on Windows,
+                               # returns immediately so a script / shell wrapper
+                               # can launch and exit
+python run.py --debug          # foreground + verbose tracing
+python -m src.main             # direct module entrypoint
+```
+
+The `--background` flag is what `run.py` uses to fork-and-exit so the caller
+gets control back in under a second. `launch.pyw` deliberately does NOT use
+it (it imports in-process); use `--background` only when you want the same
+"launch and forget" semantics from a different shell, e.g. a Scheduled Task
+or a CI script that needs to start the API and continue.
+
+The app appears in the system tray. Models are downloaded automatically on first use.
+
+## Usage
+
+1. Press the configured hotkey, default `Ctrl+Shift+Y`, to start recording.
+2. Speak clearly into the selected microphone.
+3. Press the hotkey again or wait for silence detection in batch mode.
+4. The transcription is pasted into the active app and saved in local history.
+
+### Batch vs streaming mode
+
+- **Batch mode** is the default. Audio is recorded first, then transcribed and pasted once.
+- **Streaming mode** is opt-in from the tray. The app waits for the model to load before opening the microphone, then pastes transcription chunks as you speak. Stopping streaming finalizes the remaining tail and saves the combined transcript to tray history.
+
+Right-click the tray icon to enable or disable streaming. Normal batch mode remains available when streaming is off.
+
+**Recording controls in the tray:** while recording, **Abort Recording
+(discard, no transcription)** stops the microphone and throws the buffered
+audio away — no paste, no history entry, no offline outbox. It is the
+non-destructive-to-your-workflow sibling of Stop. **Unload Model Until Next
+Use** frees the model's RAM/VRAM; the next recording or API request loads the
+same model again. While a model is loading the same entry becomes **Cancel
+Model Load (stay unloaded)**, so a startup/warm-up load can be abandoned
+without waiting for it to finish (a native `from_pretrained` call cannot be
+interrupted mid-flight; the adapter is released at the next checkpoint).
+
+**Startup loading:** tray → Settings → **Load model on startup** (also in
+Open Settings). Turn it off to boot with no model in RAM/VRAM; the first use
+loads it lazily. This is useful when a cold load would compete with a
+remote-desktop/encoder workload immediately after boot.
+
+**Floating controls:** enable the floating window from tray Settings. Local/Remote
+changes **where text is pasted**, never the model: Local pastes here, Remote
+delivers to the configured SRS host. Choose the model/backend separately. The
+delivery target may be switched **while you are recording** (as long as
+streaming mode is off) — the new target applies to the transcript that follows.
+A streaming session or an in-flight transcription keeps its target until it
+finishes. Locally recognized remote text is queued durably until the host
+acknowledges it; the receiving host also needs the updated `/client/text`
+endpoint.
+
+The island uses its original compact **340×138** size. **X / Escape / Alt+F4
+hide only this window**: recording, hotkeys and API service keep running. Reopen
+it from the tray. **–** minimizes it to the taskbar: the island keeps its own
+taskbar button, so one click brings it back (the tray toggle restores it too).
+Leaving it enabled when quitting the app restores it on the next launch;
+explicitly hiding/disabling it leaves the next launch hidden. Completed drags
+save its position, with work-area clamping on restore. Its scrollbar appears
+only when text overflows; selection and scrolling still work.
+
+**Transcribing a file:** drop an audio or video file on the island (Windows
+shell drag-and-drop), or use tray → **Transcribe audio file…**. Supported
+containers: WAV, MP3, M4A, AAC, OGG/OGA, OPUS, FLAC, WMA, AIFF, AMR, M4B plus
+MP4, M4V, **MKV** (OBS's default recording format), WEBM, MOV, AVI, WMV, FLV,
+TS/M2TS/MTS, OGV and 3GP. Audio-only containers are decoded directly; video
+containers are read with **ffmpeg**, which extracts the audio track (ffmpeg
+must be installed and on `PATH` for those). The transcript is pasted where the
+island is used, exactly like dictation. A long recording is streamed: the
+client sends it in ten-minute blocks and joins the transcripts, so there is
+**no length limit**, the client's memory stays flat and the host is never
+blocked behind one enormous upload. A dropped file that cannot be used --
+unsupported type, or the app is busy dictating -- says so in the island's
+status line instead of failing silently.
+
+The window shows hotkey/button recording state, a lightweight voice meter,
+and a full scrollable/selectable transcript (Ctrl+C or right-click to copy a
+passage). **Copy last** copies the completed transcript; **History** opens a
+small read-only history reader. Ready/connected is cyan, listening green,
+processing/waiting purple; loading/error states remain distinct. Dragging is
+clamped to the nearest monitor's work area where supported.
+
+**Desktop API wait status:** the floating window shows `Working… 3.2 s` while
+your laptop waits for its host, `Waiting / retrying…` during retry backoff, and
+`Done in 4.8 s` after a result. Elapsed time includes client queue/upload/response
+wait and retries, not just server inference. The counter runs on the existing
+UI pump, does not reset between retry attempts, and does not replace live
+Listening or selectable transcript text. Display-only previews do not overwrite
+the last real request's timing.
+
+**Hotkeys:** tray → **Hotkeys…** displays the current bindings. Use **Capture**,
+press the new combination, then **OK**. All three regular slots toggle recording;
+Push-to-Talk is the separate hold/release slot. A binding requires its **exact**
+modifiers: `Ctrl+Shift+Alt+Y` no longer fires a `Ctrl+Shift+Y` binding (and
+`Ctrl+Shift+Alt+X` does not fire `Ctrl+Shift+X`), so extra-modifier combinations
+stay free for other apps. `Ctrl+Space` works as a PTT chord, but Windows often
+uses it to switch input languages and many IDEs use it for completion: rebind
+the Windows shortcut or choose another combination, and do not run two
+dictation apps that both listen for it. `Ctrl+Shift+Y` also opens the
+Bitwarden extension. A useful alternative is **Ctrl+Alt+F9** (avoid
+`Ctrl+Shift+X`: VS Code uses it for the Extensions view); consider clearing
+AltGr/`Ctrl+<` alternatives,
+which can conflict with European keyboard input or layout-specific keys.
+These are suggestions, not automatic changes to saved bindings. Bitwarden's
+shortcut can instead be changed/cleared at `chrome://extensions/shortcuts` or
+`edge://extensions/shortcuts` under **Activate the extension**.
+
+With streaming output **off**, a visible island still provides best-effort
+display-only previews: short audio slices, at most one inference at a time,
+skipped when busy, and no automatic partial paste/history/clipboard writes. Stop runs the
+normal final batch transcription; preview wording can differ. Preview still
+costs ASR work (it is not free). API-backed preview requires the host's updated
+preview capability; older hosts retain normal batch delivery without extra
+preview requests.
+
+If your dictation cannot be transcribed at all — the host was unreachable when the app closed, or the model failed to load — it is kept in `transcripts/pending_*.wav` and delivered automatically on the next start (paste + history), with a **Resend pending dictation (N)** tray entry while anything is queued. A `.json` sidecar preserves the recording's request ID across retries and client restarts. The running host deduplicates that job; cached receipts are bounded and do not survive a host process restart, so arbitrary crash recovery is not an exactly-once paste guarantee.
+
+## Configuration
+
+**Desktop settings:** tray → **Settings...** (also tray → Settings → Open
+Settings). The modernized Settings window is a modeless, scrollable card layout
+with a sticky footer (**Reset all preferences...** / **Close**). Changes save
+immediately; the window stays open until you close it and does not pause
+recording supervision.
+“Strip thinking sounds” removes standalone `uh`/`Uh`/`UH` before delivery,
+including the final streaming tail and host-side API paste. German `er` and bare
+`um` remain protected. Desktop API clients forward the option to the host; pending
+audio retains its original filter mode across retries.
+
+**Dictation Language:** choose `Auto (model detects)`, English, German, Russian
+or Ukrainian from the **Dictation Language** settings section. Parakeet (and
+Parakeet + Speakers) auto-detect 25 European languages including en/de/ru/uk, so
+the hint does not pin or restrict them. Canary supports all four explicitly.
+Cohere supports English/German in this selector; the tray's Cohere **Language**
+submenu keeps Cohere's 14-language list. **API Endpoint** host owns the language
+(a client-sent language is ignored). Changing the language reloads the active
+model safely in the background: while recording, processing, streaming
+finalization or host requests are active, the change is queued and applied once
+idle, so no in-flight inference is interrupted. Cohere's tray language choice
+updates the global dictation language when it is English/German, and resets the
+global dictation language to Auto when a Cohere-only language (e.g. French) is
+chosen (this cross-model change is logged).
+
+**Audio Input:** the **Audio Input** settings section selects the input source
+(`Microphone only`, `System audio only`, or `Microphone + system audio`), the
+microphone device and the system-audio device. Source changes take effect on the
+next take (batch or streaming start), so they can be changed while recording
+without disturbing buffered audio; microphone changes hot-swap immediately
+(except for a system-only source, where the microphone choice is just stored for
+later). System audio capture on Windows requires an enabled **Stereo Mix** or a
+virtual loopback input (e.g. **Realtek Stereomix** or **VB-Cable**). System-only
+mode needs such a loopback input and raises a clear error when it is unavailable;
+microphone + system mixes both inputs into a level-preserving combined signal
+and falls back to microphone-only with a warning if system audio cannot be opened.
+VAD/silence auto-stop behavior is unchanged: it watches the captured stream as
+before, and system-inclusive sources (especially continuous system audio) may
+need a manual stop. Stale saved microphone/system-device ids are cleared to the
+default when devices disappear.
+
+**Recording Archive:** the **Recording Archive** settings section controls an
+optional, local-only archive, **off by default**. When enabled, local dictation
+recordings are saved as PCM16 WAV under `PROJECT_ROOT/recordings` (the gitignored
+`recordings/` folder next to the app), and valid remote uploads handled by the
+host are preserved byte-for-byte with their original (sanitized) file extension
+plus a JSON sidecar recording timestamp, source, model, request ID and original
+filename. Defaults are **3 months** (90 days) retention and a **5 GB** (5120 MB)
+size cap. Cleanup runs automatically at startup and after new recordings are
+saved; enabling archiving or changing retention/size while enabled also prunes.
+**Clean up now** prunes immediately even while archiving is disabled. Disabling
+archiving never deletes existing files, and resetting preferences leaves archive
+files intact. Cleanup deletes recordings older than the selected age first, then
+removes the oldest recordings until total size is under the cap (the newest
+recording is kept even if it alone exceeds the cap).
+
+Archive policy: the **host** archives every valid non-preview `/asr` and
+`/v1/audio/transcriptions` upload, including streaming chunks sent by API
+Endpoint clients. A client archives locally only when its active model is not
+**API Endpoint** — full local batch recordings and the full stopped streaming
+recording (not individual streaming chunks) — so API Endpoint clients do not
+double-archive. Aborted recordings and display-only previews are never archived;
+decode failures and over-limit uploads are rejected before archiving, while
+valid audio with an empty transcript is still archived.
+
+Settings live in `config.yaml` (local, gitignored — copy it from `config.example.yaml` on a fresh clone). Keeping the real file untracked means the auto-updater's `git pull --ff-only` can never conflict with local settings. Public-safe defaults are local-only:
+
+```yaml
+app:
+  log_level: "INFO"
+
+model:
+  active: "parakeet"
+  auto_unload_minutes: 360
+  api_endpoint:
+    url: "http://127.0.0.1"
+    port: 9000
+
+api_host:
+  enabled: false
+  host: "127.0.0.1"
+  port: 9000
+```
+
+The model unloads after 360 minutes of inactivity by default. Set `model.auto_unload_minutes: 0` to keep it loaded indefinitely. While **Host API Server** is enabled the model is kept loaded permanently, so a client that connects at any moment gets instant transcription instead of a multi-minute cold start; turning hosting off restores the regular idle-unload behavior.
+
+**Updates:** with **Auto-update** enabled (tray -> Settings), the app checks silently every 30 minutes and pulls new commits. It never restarts on its own — the tray then shows **Restart to apply update (<commit>)**, which you click whenever it suits you. The launcher's startup check needs no restart because all modules are imported after the pull.
+
+## API hosting
+
+The tray can host a FastAPI server so other devices on your LAN can use this PC as a transcription backend. Hosting is **off by default** and binds to `127.0.0.1` by default. Use it when, for example, a laptop without a GPU wants to dictate through a desktop's larger model.
+
+Local models are marked ready only after an internal synthetic inference warms
+them up; its output is never delivered. API work uses a bounded FIFO queue,
+with retries attached to their original job. `/health` reports liveness and
+queue/inference state; `/ready` distinguishes warm-up or stalled inference.
+Busy/pending work returns retryable 503 responses instead of growing an
+unbounded backlog. See [API reliability and limits](docs/api.md#post-asr).
+
+The recommended setup uses **PIN-based device pairing** from the tray. No manual API keys, no hand-edited config secrets.
+
+### Host PC setup
+
+1. Install and start the app the same way as for local dictation — preferably the silent **Start SpeechRecognitionSystem** desktop shortcut (or double-click `launch.pyw`): both run consoleless via `pythonw.exe`. `start.bat` works too but always flashes a `cmd.exe` window, so avoid it for everyday starts.
+2. Decide how the host should be reachable on the LAN. Either:
+   - Right-click the tray icon, open the API settings, and set `api_host.host` in `config.yaml` to a LAN IP (for example `192.168.1.50`) instead of `127.0.0.1`, then restart, or
+   - Start the app with `python run.py --api --host YOUR_LAN_IP --port 9000` for a headless host.
+
+   The committed defaults keep the host on `127.0.0.1` so a fresh checkout does not broadcast to your LAN. Only widen the bind on networks you trust.
+3. Right-click the tray icon and enable **Host API Server**. The tray shows the live endpoint (for example `http://192.168.1.50:9000`) once the server is up.
+4. Right-click the tray icon and choose **Pair New Device...**. The tray opens a dialog showing two values:
+   - **Host endpoint** (URL and port).
+   - A short **PIN** (6 digits, expires in about two minutes, locks after a handful of bad attempts).
+5. Read or copy those two values to the laptop. The PIN is shown exactly once. If it expires, just click **Pair New Device...** again for a fresh one.
+
+### Laptop / client setup
+
+1. Install and start the app on the laptop the same way.
+2. Right-click the tray icon and choose **Connect to Host...**.
+3. Fill in:
+   - **Host URL/IP** and **Port** (from the host dialog).
+   - **Alternate URL/IP** (optional; for example the host's Tailscale or WireGuard address). It is tried when the host URL is unreachable.
+   - **Device name** (cosmetic label so the host can recognize this laptop later).
+   - **PIN** (from the host dialog).
+4. Click **OK**. The app tries the host URL, then the alternate address if needed. Whichever route answers is stored as the primary and the other is kept as a fallback, so the laptop keeps working on LAN and Tailscale without re-pairing. The app receives a long-lived bearer token and stores it locally in `.selected_api_endpoint_token`. The tray then switches the active model to **API Endpoint** automatically. Recording with the usual hotkey now sends audio to the host.
+
+You can edit the alternate routes later from the tray's **API Endpoint: ...** dialog or from **Settings → Remote Host (API Endpoint)**. The Settings window supports multiple fallbacks (Add/Remove) and a **Save & reconnect** button. The client also learns the host's other addresses from its `/health` response after a successful connection, but the manual alternate is what lets the first connection succeed when only Tailscale is reachable.
+
+You do **not** need to invent or paste an API key. The token is generated by the host and persisted on the laptop for you. The file `.selected_api_endpoint_token` is gitignored along with the rest of `.selected_*` state.
+
+### Remote Mode and host-side paste
+
+By default the host only transcribes and returns text; the **client** pastes it locally. Remote Mode makes the **host** paste into whatever window is focused there — effectively remote typing. It is approved **per paired device** through the host's paired-device whitelist: new devices start denied/blocked, and the host operator enables each one under **Settings → Host API (This Machine) → Manage paired devices...**. The **Paired Devices** dialog lists non-revoked devices newest-first in a scrollable window with a live summary (`N device(s): X allowed · Y blocked`). Each card shows the device name (bold), short ID (first 8 characters), paired and last-used times, an explicit **Allowed** (green) or **Blocked** (red) status badge, the **Allow remote typing on this host** checkbox, and a **Remove device...** button. Removing asks for confirmation, revokes the pairing token immediately via `DELETE /pair/devices/{device_id}` (the device must pair again), refreshes the list, and leaves the revoked entry recorded with `revoked=True` so existing tokens fail closed. Existing devices from the old blanket setting inherit approval once when the store migrates to v2. A paired client cannot approve itself. The config `api_host.allow_remote_host_output` is only the master switch for API-key/headless clients.
+
+### How transcription is routed once paired
+
+API clients transcribe through whichever model is currently selected on the host's tray. The host owns the model: when the API is hosted in-process with the desktop app, `/model/switch` and per-request `?model=` overrides are rejected with `409`. To change the model used by your laptop, switch it on the host. The host also owns the language: a client-sent `language` form field is ignored while hosted (silently, for compatibility), so you can dictate German and English in the same session without a client pinning the model to one language.
+
+### Advanced / headless fallback
+
+For headless servers, CI runners, or automation that cannot use the tray, you can still set `API_KEY` and skip the pairing UI entirely:
+
+```bash
+# Windows
+set API_KEY=your-strong-token
+python run.py --api --host YOUR_LAN_IP --port 9000
+```
+
+```bash
+# Linux/macOS
+export API_KEY=your-strong-token
+python run.py --api --host YOUR_LAN_IP --port 9000
+```
+
+With `API_KEY` set, the same value works as a bearer token for protected endpoints and as the admin credential for `/pair/start` (so an off-host operator can mint a PIN remotely). For normal LAN use from a laptop the tray's pairing flow is simpler and does not require typing secrets into `config.yaml`.
+
+### Endpoints
+
+The host tray runs two Uvicorn servers: a **public** surface on the LAN-reachable port (default `9000`) and an **admin** surface bound to loopback only (default `9001`).
+
+Public surface (LAN-reachable):
+- `GET /health`
+- `POST /asr`
+- `POST /v1/audio/transcriptions`
+- `POST /pair/start` (host/admin only; per-IP rate-limited at 5/minute)
+- `POST /pair/complete`
+
+Admin surface (loopback only):
+- `GET /pair/devices`
+- `PATCH /pair/devices/{device_id}`
+- `DELETE /pair/devices/{device_id}`
+- `POST /model/switch`
+
+Splitting admin onto loopback means a LAN attacker who reaches `9000` cannot enumerate or revoke paired devices, or silently switch the host's model. The standalone CLI fallback (`python -m src.api_server`) exposes both routers on a single combined app for backwards compatibility. See `docs/api.md` for the full reference.
+
+Uploads are **unlimited by default** — a long single-session batch dictation from a PC client must never be rejected. `api_host.max_upload_mb` and `api_host.max_audio_minutes` in `config.yaml` add optional caps (`0` = unlimited); the decoded audio must still fit in the host's RAM. Local dictation and hosted requests share one model, so concurrent requests wait for each other.
+
+### Firewall
+
+LAN access still depends on your firewall. On Windows, allow inbound TCP on your chosen port for private networks, for example:
+
+```powershell
+New-NetFirewallRule -DisplayName "SpeechRecognitionSystem API" -Direction Inbound -LocalPort 9000 -Protocol TCP -Action Allow -Profile Private
+```
+
+## Remote API endpoint client mode
+
+The **API Endpoint** model is what the laptop uses to send audio to a host running this same API. The simplest way to configure it is the **Connect to Host...** pairing flow described above; that sets the URL, port, and token in one step and switches the active model for you.
+
+If you only need to change the URL/port of an already-paired host (for example because the host's IP moved), use **Set API Endpoint...** in the tray. The committed default points at `http://127.0.0.1:9000`, so a fresh checkout does not broadcast to a private LAN. Do not commit real tokens to `config.yaml`; the token lives in the local `.selected_api_endpoint_token` file, which is gitignored.
+
+## Privacy notes
+
+- Transcript text is no longer logged by default; logs record lengths/counts only.
+- Dictation history is local plaintext on your machine.
+- Failed transcription audio is saved under `transcripts/` for recovery and is gitignored.
+- When the opt-in Recording Archive is enabled, original recordings (PCM16 WAV for local samples, original bytes/file for host uploads) and their JSON sidecars are stored under the gitignored `recordings/` folder.
+- `last_recording.wav`, `.selected_*`, model caches, Hugging Face caches, and audio files are gitignored.
+- Do not publish a working tree ZIP containing `venv/`, `models/`, `huggingface/`, `xet/`, `transcripts/`, `recordings/`, or local `.selected_*` files.
+
+## Supported models
+
+| Model | Languages | Best for |
+| --- | --- | --- |
+| Parakeet TDT 0.6B v3 | 25 European languages (auto-detect; incl. en/de/ru/uk) | Default, strong accuracy/speed balance |
+| Moonshine | English | CPU-friendly local use |
+| Canary 1B v2 | 25 European languages (explicit en/de/ru/uk supported) | Multilingual NVIDIA/NeMo use |
+| Cohere Transcribe | 14 languages (dictation selector: en/de; tray keeps all 14) | High-accuracy gated model |
+| Granite 4.0 1B Speech | EN/FR/DE/ES/PT/JA | Multilingual Transformers use |
+| Qwen3-ASR 0.6B | 52 languages | Broad language coverage |
+| ARK-ASR 0.6B | 19 languages (auto) | Efficient multilingual Transformers; CPU/GPU |
+| Parakeet Redux 178 MB | 25 languages (auto) | Ternary Parakeet on Photon; **optional, see below** |
+
+Model weights are downloaded at runtime from Hugging Face and are not redistributed by this project. Set `SRS_MODEL_CACHE` to a directory on a fast local SSD if the project itself lives on a slower drive; the 2+ GB NeMo/Hugging Face cache is then read from that directory while the source tree stays where it is.
+
+### ARK-ASR (remote code)
+
+`Edge0/ARK-ASR-0.6B` is an audio-capable Qwen decoder with a
+Whisper-style encoder. It needs `trust_remote_code=True`, which runs the
+modeling code shipped in the Hugging Face repository (the upstream
+inference script does the same). It is prompted through the processor's
+chat template and chunked at 29 seconds, just under the model's
+30-second window. The 0.6B checkpoint uses roughly 4 GB of VRAM and is
+the only ARK variant offered. The 3B variant was removed: its ~4B
+parameters need roughly 10–11 GB of VRAM in FP16, it cannot load on an
+8 GB card, and it was never validated on this host. ARK is not the
+default; Parakeet v3 remains the recommended daily model.
+
+### Parakeet Redux (optional)
+
+`moondream/parakeet-redux` is a 1.58-bit ternary version of Parakeet v3:
+the same architecture and 25 languages in **178 MB** instead of 1.2 GB,
+running on Moondream's Photon runtime (`pip install moondream`) on CPU,
+Apple silicon or CUDA. It is **not** the default and does not replace
+Parakeet v3.
+
+It is not installed here on purpose: `moondream` depends on `kestrel`,
+which requires **torch>=2.8**, while this project's NeMo/Parakeet v3
+environment is pinned to torch 2.6. Installing it into the same venv
+would upgrade torch (and mismatch torchaudio), which is exactly the kind
+of change that breaks Parakeet v3. The model is therefore registered but
+**hidden from the tray menu** until the runtime exists:
+
+```powershell
+# only in an environment where torch>=2.8 is acceptable
+pip install "moondream>=2.4"
+```
+
+With `moondream` installed, **Model → Parakeet Redux** appears
+automatically; the default stays Parakeet v3. Without it, nothing changes.
+
+## Troubleshooting
+
+- **Model will not load:** confirm PyTorch/CUDA installation and available RAM/VRAM.
+- **No audio detected:** choose the correct microphone from the tray.
+- **Hotkey conflict:** change `hotkey.combo` in `config.yaml` or use the tray configuration.
+- **Slow transcription:** try Parakeet, Moonshine, or GPU-enabled PyTorch.
+- **API unreachable:** confirm host/port and firewall rules. From the laptop, also confirm that the host's tray still shows the **Host API Server** as enabled and that the endpoint matches what **Connect to Host...** was given. If you set `API_KEY` for headless use, the same value must be presented as the bearer token.
+- **Pairing fails:** PINs are short-lived (about two minutes) and lock after a few bad attempts. Just click **Pair New Device...** again on the host to mint a fresh one.
+
+## License
+
+This project is licensed under the **Polyform NonCommercial License 1.0.0**. See [LICENSE](LICENSE) for details.
+
+Third-party models have their own licenses; check each model page before use.

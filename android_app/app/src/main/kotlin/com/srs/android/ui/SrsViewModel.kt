@@ -1,0 +1,929 @@
+package com.srs.android.ui
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.srs.android.R
+import com.srs.android.SrsApplication
+import com.srs.android.audio.AudioChunker
+import com.srs.android.audio.AudioRecorder
+import com.srs.android.audio.AudioSourceSelector
+import com.srs.android.audio.CallMicAccess
+import com.srs.android.audio.MeetingRecorder
+import com.srs.android.data.CallAudioStore
+import com.srs.android.data.DebugLog
+import com.srs.android.data.AudioFormats
+import com.srs.android.data.HealthMonitor
+import com.srs.android.data.NoteEntry
+import com.srs.android.data.NotesStore
+import com.srs.android.data.PairCompleteResponse
+import com.srs.android.data.PendingStore
+import com.srs.android.data.PendingStore.PendingItem
+import com.srs.android.data.SrsApi
+import com.srs.android.data.SettingsStore
+import com.srs.android.data.TranscriptEntry
+import com.srs.android.data.TranscriptStore
+import com.srs.android.data.TranscriptText
+import com.srs.android.data.JobTarget
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+
+/**
+ * One ViewModel backing both the Pairing screen and the Main screen.
+ * Holds references to the shared singletons from [SrsApplication] and exposes
+ * state flows that Compose collects directly.
+ *
+ * The HealthMonitor is created here so its lifecycle matches the ViewModel
+ * (which outlives configuration changes but stops when the user leaves the
+ * activity). The RecordingPipeline is created per-screen because both the
+ * Main activity and the IME need their own pipeline instance with its own
+ * scope.
+ */
+class SrsViewModel(
+    val settings: SettingsStore,
+    val transcripts: TranscriptStore,
+    val api: SrsApi,
+    val recorder: AudioRecorder,
+    val chunker: AudioChunker,
+    val debugLog: DebugLog,
+    val pending: PendingStore,
+    private val notesStore: NotesStore,
+    /** Application context: used to read/copy user-picked audio files. */
+    private val appContext: Context,
+) : ViewModel() {
+
+    // --- Pairing ----------------------------------------------------------
+    sealed interface PairingState {
+        data object Idle : PairingState
+        data object InFlight : PairingState
+        data class Done(val deviceName: String) : PairingState
+        data class Failed(val message: String, val detail: String? = null) : PairingState
+    }
+
+    data class PairParams(val host: String, val port: Int, val deviceName: String, val pin: String)
+
+    private val _pairingState = MutableStateFlow<PairingState>(PairingState.Idle)
+    val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
+
+    fun pair(params: PairParams) {
+        if (params.host.isBlank()) { _pairingState.value = PairingState.Failed("Enter the host IP.") ; return }
+        if (params.pin.isBlank()) { _pairingState.value = PairingState.Failed("Enter the PIN.") ; return }
+        if (params.port !in 1..65535) { _pairingState.value = PairingState.Failed("Port must be 1..65535.") ; return }
+        _pairingState.value = PairingState.InFlight
+        debugLog.log(DebugLog.Tag.PAIR, "→ POST /pair/complete", "host=${params.host}:${params.port} dev=${params.deviceName}")
+        viewModelScope.launch {
+            try {
+                val resp: PairCompleteResponse = api.pair(
+                    params.host, params.port, params.pin, params.deviceName.ifBlank { "android" }
+                )
+                settings.saveToken(resp.token)
+                settings.setHost(params.host)
+                settings.setPort(params.port)
+                settings.setDeviceName(params.deviceName.ifBlank { "android" })
+                _pairingState.value = PairingState.Done(resp.name)
+                debugLog.log(DebugLog.Tag.PAIR, "← paired", "device_id=${resp.device_id.take(8)} name=${resp.name}")
+            } catch (e: SrsApi.HttpException) {
+                val authRejected = e.code == 401 || e.code == 403
+                val headline = if (authRejected) {
+                    "Wrong PIN or host rejected the request - check the PIN and host address"
+                } else {
+                    "HTTP ${e.code}: ${e.body.take(160)}"
+                }
+                _pairingState.value = PairingState.Failed(
+                    message = headline,
+                    detail = if (authRejected) "HTTP ${e.code}: ${e.body.take(160)}" else null,
+                )
+                debugLog.logError("pair failed (HTTP ${e.code})", e)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val reachable = e is java.net.UnknownHostException ||
+                    e is java.net.SocketTimeoutException ||
+                    e is java.net.ConnectException
+                val headline = if (reachable) {
+                    "Cannot reach the host - check the IP/port and Wi-Fi"
+                } else {
+                    e.message ?: "Pairing failed"
+                }
+                _pairingState.value = PairingState.Failed(
+                    message = headline,
+                    detail = if (reachable) (e.message ?: e.javaClass.simpleName) else null,
+                )
+                debugLog.logError("pair failed", e)
+            }
+        }
+    }
+
+    fun unpair() {
+        settings.clearToken()
+        _pairingState.value = PairingState.Idle
+    }
+
+    fun clearPairState() { _pairingState.value = PairingState.Idle }
+
+    // --- Live settings ----------------------------------------------------
+    val streaming: StateFlow<Boolean> = settings.streaming.stateIn(
+        viewModelScope, SharingStarted.Eagerly, false
+    )
+    fun setStreaming(value: Boolean) = viewModelScope.launch { settings.setStreaming(value) }
+
+    fun setSendingLogs(value: Boolean) = viewModelScope.launch { settings.setSendingLogs(value) }
+    fun setSendingQuality(value: Boolean) = viewModelScope.launch { settings.setSendingQuality(value) }
+
+    val history: StateFlow<List<TranscriptEntry>> =
+        transcripts.entries.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    // --- Notes ------------------------------------------------------------
+    val notes: StateFlow<List<NoteEntry>> =
+        notesStore.notes.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    fun addNote(text: String, title: String = "") = viewModelScope.launch {
+        runCatching { notesStore.add(text, title) }
+            .onFailure { debugLog.logError("Note add failed", it) }
+    }
+    fun updateNote(id: Long, text: String, title: String = "") = viewModelScope.launch {
+        runCatching { notesStore.update(id, text, title) }
+            .onFailure { debugLog.logError("Note update failed", it) }
+    }
+    fun deleteNote(id: Long) = viewModelScope.launch {
+        val note = notes.value.firstOrNull { it.id == id }
+        val callId = note?.callGroupId
+        if (callId != null) {
+            // Tombstone + clean call data (which also deletes the call note)
+            // BEFORE anything else, on IO. If the call is still recording,
+            // abort it first so it cannot keep uploading dead segments.
+            val app = SrsApplication.instance
+            withContext(Dispatchers.IO) {
+                val m = app.meeting
+                if (m.isCallRecording && m.meetingId == callId &&
+                    (m.isActive || m.status.value is MeetingRecorder.Status.Finishing)
+                ) {
+                    runCatching { m.abort() }
+                        .onFailure { debugLog.logError("Active call abort failed", it) }
+                }
+                runCatching { app.callSessions.deleteCallCompletely(callId) }
+                    .onFailure {
+                        debugLog.logError("Call cleanup failed", it)
+                        runCatching { notesStore.delete(id) }
+                    }
+            }
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { notesStore.delete(id) }
+                    .onFailure { debugLog.logError("Note delete failed", it) }
+            }
+        }
+    }
+    fun clearNotes() = viewModelScope.launch {
+        val app = SrsApplication.instance
+        withContext(Dispatchers.IO) {
+            val callIds = notes.value.mapNotNull { it.callGroupId }
+                .plus(runCatching { pending.callGroupIds() }.getOrDefault(emptyList()))
+                .distinct()
+            val m = app.meeting
+            if (m.isCallRecording && m.meetingId != null && m.meetingId in callIds &&
+                (m.isActive || m.status.value is MeetingRecorder.Status.Finishing)
+            ) {
+                runCatching { m.abort() }
+                    .onFailure { debugLog.logError("Active call abort failed", it) }
+            }
+            // Calls first: tombstone + delete call notes/audio/meta/pending,
+            // then clear the remaining ordinary notes. A crash between the two
+            // steps can never resurrect a call note.
+            if (callIds.isNotEmpty()) {
+                runCatching { app.callSessions.deleteAllCallData(callIds) }
+                    .onFailure { debugLog.logError("Call cleanup failed", it) }
+            }
+            runCatching { notesStore.clearAll() }
+                .onFailure { debugLog.logError("Notes clear failed", it) }
+        }
+    }
+
+    /** Snapshot for the share, export and email actions. */
+    fun notesMarkdown(): String = notesStore.exportText()
+
+    // --- Manual call transcription from retained audio ---------------------
+    private val _callTranscribing = MutableStateFlow<String?>(null)
+    val callTranscribing: StateFlow<String?> = _callTranscribing.asStateFlow()
+    private val _callTranscribeMessage = MutableStateFlow<String?>(null)
+    val callTranscribeMessage: StateFlow<String?> = _callTranscribeMessage.asStateFlow()
+    fun clearCallTranscribeMessage() { _callTranscribeMessage.value = null }
+
+    /**
+     * Transcribe a call note's retained OGG/Opus segments on the host and put
+     * the text into the call note (Calls tab, never typed/pasted on the PC).
+     * Used by the Transcribe button when a call has audio but no transcript.
+     */
+    fun transcribeCallAudio(note: NoteEntry) {
+        val callId = note.callGroupId ?: return
+        if (_callTranscribing.value != null) return
+        if (note.callAudio.isEmpty()) {
+            _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_no_audio)
+            return
+        }
+        _callTranscribing.value = callId
+        _callTranscribeMessage.value = null
+        viewModelScope.launch {
+            val app = SrsApplication.instance
+            val files = withContext(Dispatchers.IO) {
+                CallAudioStore(appContext.filesDir).existing(*note.callAudio.toTypedArray())
+            }
+            if (files.isEmpty()) {
+                _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_no_audio)
+                _callTranscribing.value = null
+                return@launch
+            }
+            val target = jobTarget().copy(destination = "phone")
+            val tok = settings.loadToken()
+            if (tok.isBlank() || target.host.isBlank()) {
+                _callTranscribeMessage.value = appContext.getString(R.string.ime_pair_to_continue)
+                _callTranscribing.value = null
+                return@launch
+            }
+            val parts = ArrayList<String>()
+            var lastError: String? = null
+            try {
+                for (file in files) {
+                    val requestId = UUID.randomUUID().toString()
+                    val response = api.transcribeFile(
+                        token = tok,
+                        host = target.host,
+                        port = target.port,
+                        audio = file,
+                        outputDestination = "phone",
+                        textFilters = target.textFilters,
+                        requestId = requestId,
+                        mediaType = "audio/ogg",
+                    )
+                    val text = TranscriptText.clean(response.text, target.textFilters)
+                    if (text.isNotBlank()) parts.add(text)
+                }
+            } catch (e: CancellationException) {
+                _callTranscribing.value = null
+                throw e
+            } catch (e: Exception) {
+                lastError = e.message ?: e.javaClass.simpleName
+                debugLog.logError("call manual transcription failed", e)
+            }
+            if (parts.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    runCatching { app.callSessions.appendManualCallTranscript(callId, parts.joinToString("\n")) }
+                        .onFailure { debugLog.logError("call note update failed", it) }
+                }
+                _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_done)
+            } else if (lastError != null) {
+                _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_failed, lastError)
+            } else {
+                _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_no_speech)
+            }
+            _callTranscribing.value = null
+        }
+    }
+
+    val language: StateFlow<String> = settings.language
+    fun setLanguage(value: String) = viewModelScope.launch { settings.setLanguage(value) }
+
+    val chunkMillis: StateFlow<Int> = settings.chunkMillis
+    fun setChunkMillis(value: Int) = viewModelScope.launch { settings.setChunkMillis(value) }
+
+    // --- Voice keyboard (IME v3) ------------------------------------------
+    val keyboardHeightFraction: StateFlow<Float> = settings.keyboardHeightFraction.stateIn(
+        viewModelScope, SharingStarted.Lazily, 0.32f
+    )
+    fun setKeyboardHeightFraction(value: Float) =
+        viewModelScope.launch { settings.setKeyboardHeightFraction(value) }
+
+    val compactKeyboard: StateFlow<Boolean> = settings.compactKeyboard.stateIn(
+        viewModelScope, SharingStarted.Lazily, false
+    )
+    fun setCompactKeyboard(value: Boolean) =
+        viewModelScope.launch { settings.setCompactKeyboard(value) }
+
+    val metadataRetentionDays: StateFlow<Int> = settings.metadataRetentionDays
+
+    /**
+     * The app UI language ("system", "en", "de", "ru", "uk"). This is the
+     * language of the screens and the keyboard, NOT the language the host
+     * transcribes in (see [language]).
+     */
+    val uiLanguage: StateFlow<String> = settings.uiLanguage
+
+    /**
+     * Switch the app language. The caller recreates the Activity on Android
+     * versions without a per-app language API.
+     */
+    fun setUiLanguage(tag: String) = settings.setUiLanguage(tag)
+
+    /** Length of one meeting segment in milliseconds. */
+    val meetingSegmentMillis: StateFlow<Int> = settings.meetingSegmentMillis
+
+    fun setMeetingSegmentMillis(millis: Int) =
+        viewModelScope.launch { settings.setMeetingSegmentMillis(millis) }
+
+    /** Record phone and VoIP calls automatically (opt-in). */
+    val recordCalls: StateFlow<Boolean> = settings.recordCalls
+
+    fun setRecordCalls(value: Boolean) =
+        viewModelScope.launch { settings.setRecordCalls(value) }
+
+    /** Pause playing media while a recording captures (default on). */
+    val pauseMediaOnRecord: StateFlow<Boolean> = settings.pauseMediaOnRecord.stateIn(
+        viewModelScope, SharingStarted.Lazily, true
+    )
+
+    fun setPauseMediaOnRecord(value: Boolean) =
+        viewModelScope.launch { settings.setPauseMediaOnRecord(value) }
+
+    /** Retained call audio retention (days, 0 = never) and storage cap (MB, 0 = unlimited). */
+    val callAudioRetentionDays: StateFlow<Int> = settings.callAudioRetentionDays.stateIn(
+        viewModelScope, SharingStarted.Lazily, 30
+    )
+    val callAudioMaxMb: StateFlow<Int> = settings.callAudioMaxMb.stateIn(
+        viewModelScope, SharingStarted.Lazily, 1024
+    )
+
+    suspend fun updateCallAudioRetentionDays(days: Int) {
+        settings.setCallAudioRetentionDays(days)
+        withContext(Dispatchers.IO) {
+            runCatching { SrsApplication.instance.callSessions.pruneCallAudioNow() }
+                .onFailure { debugLog.logError("Call audio pruning failed", it) }
+        }
+    }
+
+    suspend fun updateCallAudioMaxMb(mb: Int) {
+        settings.setCallAudioMaxMb(mb)
+        withContext(Dispatchers.IO) {
+            runCatching { SrsApplication.instance.callSessions.pruneCallAudioNow() }
+                .onFailure { debugLog.logError("Call audio pruning failed", it) }
+        }
+    }
+
+    suspend fun clearCallAudioNow() {
+        withContext(Dispatchers.IO) {
+            runCatching { SrsApplication.instance.callSessions.deleteAllCallAudio() }
+                .onFailure { debugLog.logError("Call audio clear failed", it) }
+        }
+    }
+
+    /** Opt-in floating microphone circle over other apps. */
+    val floatingBubble: StateFlow<Boolean> = settings.floatingBubble.stateIn(
+        viewModelScope, SharingStarted.Lazily, false
+    )
+
+    fun setFloatingBubble(value: Boolean) =
+        viewModelScope.launch { settings.setFloatingBubble(value) }
+
+    /**
+     * Persist the retention window and prune immediately. Transcripts and
+     * pending audio are never touched by pruning.
+     */
+    fun setMetadataRetentionDays(days: Int) = viewModelScope.launch {
+        settings.setMetadataRetentionDays(days)
+        if (days > 0) {
+            val cutoff = System.currentTimeMillis() - days * 86_400_000L
+            withContext(Dispatchers.IO) {
+                try {
+                    pending.pruneCompleted(cutoff)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                try {
+                    transcripts.pruneReceipts(cutoff)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+            refreshPending()
+        }
+    }
+
+    val autoStart: StateFlow<Boolean> = settings.autoStart.stateIn(
+        viewModelScope, SharingStarted.Lazily, true
+    )
+    fun setAutoStart(value: Boolean) = viewModelScope.launch { settings.setAutoStart(value) }
+
+    val livePreview: StateFlow<Boolean> = settings.livePreview.stateIn(
+        viewModelScope, SharingStarted.Lazily, true
+    )
+    fun setLivePreview(value: Boolean) = viewModelScope.launch { settings.setLivePreview(value) }
+
+    val fillerCleanup: StateFlow<Boolean> = settings.fillerCleanup.stateIn(
+        viewModelScope, SharingStarted.Lazily, true
+    )
+    fun setFillerCleanup(value: Boolean) = viewModelScope.launch { settings.setFillerCleanup(value) }
+
+    val isPaired: StateFlow<Boolean> = settings.isPaired.stateIn(
+        viewModelScope, SharingStarted.Lazily, false
+    )
+    val host: StateFlow<String> = settings.host
+    val port: StateFlow<Int> = settings.port
+    val deviceName: StateFlow<String> = settings.deviceName
+    val outputDestination: StateFlow<String> = settings.outputDestination.stateIn(
+        viewModelScope, SharingStarted.Lazily, "phone"
+    )
+    fun setOutputDestination(value: String) = viewModelScope.launch { settings.setOutputDestination(value) }
+
+    val ignoredCallApps: StateFlow<Set<String>> = settings.ignoredCallApps.stateIn(
+        viewModelScope, SharingStarted.Lazily, emptySet()
+    )
+    fun ignoreCallApp(pkg: String) = viewModelScope.launch { settings.ignoreCallApp(pkg) }
+    fun unignoreCallApp(pkg: String) = viewModelScope.launch { settings.unignoreCallApp(pkg) }
+    fun clearIgnoredCallApps() = viewModelScope.launch { settings.clearIgnoredCallApps() }
+
+    // --- History mutations ------------------------------------------------
+    fun deleteEntry(id: Long) = viewModelScope.launch {
+        try { withContext(Dispatchers.IO) { transcripts.delete(id) } }
+        catch (e: Exception) {
+            if (e is CancellationException) throw e
+            _pendingMessage.value = "Could not delete History entry: ${e.message}"
+        }
+    }
+    fun persistTranscript(text: String, lang: String, dev: String) =
+        viewModelScope.launch { transcripts.append(text, lang, dev) }
+    fun clearHistory() = viewModelScope.launch {
+        try { withContext(Dispatchers.IO) { transcripts.clearAll() } }
+        catch (e: Exception) {
+            if (e is CancellationException) throw e
+            _pendingMessage.value = "Could not clear History: ${e.message}"
+        }
+    }
+    fun setHostPortDevice(h: String, p: Int, d: String) = viewModelScope.launch {
+        settings.setHost(h); settings.setPort(p); settings.setDeviceName(d)
+    }
+
+    // --- Audio-file transcription ------------------------------------------
+    /**
+     * State of a user-picked audio file being transcribed on the host. The
+     * file is copied to durable storage (SAF grants are short-lived). Failed
+     * imports use exactly the same identity and recovery path as dictations.
+     */
+    sealed interface FileJob {
+        data object Idle : FileJob
+        data class Working(val name: String) : FileJob
+        data class Done(val name: String, val text: String) : FileJob
+        data class Empty(val name: String) : FileJob
+        data class Failed(val name: String, val message: String) : FileJob
+        data class Saved(val name: String, val message: String) : FileJob
+    }
+
+    private val _fileJob = MutableStateFlow<FileJob>(FileJob.Idle)
+    val fileJob: StateFlow<FileJob> = _fileJob.asStateFlow()
+
+    fun clearFileJob() { _fileJob.value = FileJob.Idle }
+
+    private fun target(): JobTarget = jobTarget()
+
+    /** Job target for a recording started now (PC only while allowed). */
+    fun jobTarget(): JobTarget = settings.jobTarget(
+        (health.status.value as? HealthMonitor.Status.Ok)?.addresses.orEmpty(),
+        health.status.value,
+    )
+
+    private suspend fun process(item: PendingItem, manual: Boolean = false): PendingStore.Outcome = try {
+        pending.process(item, api, token, target(), manual, persist = { job, text ->
+            SrsApplication.instance.persistJobTranscript(job, text)
+        })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        PendingStore.Outcome.Retained("Could not prepare retry - audio retained: ${e.message}")
+    }
+
+    /** Pick result handler: publish audio + immutable scope before any POST. */
+    fun transcribePickedFile(uri: Uri) {
+        if (_fileJob.value is FileJob.Working) return
+        _fileJob.value = FileJob.Working("Selected audio")
+        val scope = try { target() } catch (e: Exception) {
+            _fileJob.value = FileJob.Failed("Selected audio", "Could not read pairing; source retained")
+            return
+        }
+        viewModelScope.launch {
+            val name = withContext(Dispatchers.IO) { queryDisplayName(uri) }
+            _fileJob.value = FileJob.Working(name)
+            val item = try {
+                withContext(Dispatchers.IO) {
+                    // The container decides how the host decodes the upload.
+                    // SAF names often have no extension, so the MIME type is
+                    // the fallback (video/mp4 -> mp4, video/x-matroska -> mkv).
+                    val extension = AudioFormats.extensionFor(name, queryMimeType(uri))
+                    val input = appContext.contentResolver.openInputStream(uri)
+                        ?: throw IOException("Could not open the selected file")
+                    input.use { pending.importAudio(it, name, scope, extension) }
+                }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                _fileJob.value = FileJob.Failed(name, e.message ?: "Could not save audio; source retained")
+                return@launch
+            }
+            when (val outcome = withContext(Dispatchers.IO) { process(item) }) {
+                is PendingStore.Outcome.Completed -> _fileJob.value = if (outcome.response.text.isBlank())
+                    FileJob.Empty(name) else FileJob.Done(name, outcome.response.text)
+                is PendingStore.Outcome.Retained -> _fileJob.value = FileJob.Saved(name, outcome.message)
+                PendingStore.Outcome.Busy -> _fileJob.value = FileJob.Saved(name, "Saved - another audio job is processing")
+                PendingStore.Outcome.AlreadyCompleted -> _fileJob.value = FileJob.Saved(name, "Already saved to History")
+            }
+            refreshPending()
+        }
+    }
+
+    /** SAF display name, falling back to the URI's last path segment. */
+    private fun queryDisplayName(uri: Uri): String {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "media"
+        runCatching {
+            appContext.contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        c.getString(idx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                }
+            }
+        }
+        return name
+    }
+
+    /** Provider MIME type, used when the display name has no extension. */
+    private fun queryMimeType(uri: Uri): String? =
+        runCatching { appContext.contentResolver.getType(uri) }.getOrNull()
+
+    // --- Microphone self-test ---------------------------------------------
+    /**
+     * Result of a local 3 s capture test. It never touches the host or history:
+     * it only answers "does this app/device receive microphone audio at all,
+     * right now?" Use it before a call, then during a call, to distinguish a
+     * device/mic problem from Android's call concurrency policy.
+     */
+    sealed interface MicTest {
+        data object Idle : MicTest
+        data object Running : MicTest
+        data class Done(
+            val peak: Int,
+            val source: String,
+            val inCall: Boolean,
+            val callExemptionEnabled: Boolean,
+        ) : MicTest
+        data class Failed(val message: String) : MicTest
+    }
+
+    private val _micTest = MutableStateFlow<MicTest>(MicTest.Idle)
+    val micTest: StateFlow<MicTest> = _micTest.asStateFlow()
+
+    fun runMicTest() {
+        if (_micTest.value == MicTest.Running) return
+        if (recorder.isActive()) {
+            _micTest.value = MicTest.Failed("A recording is already active")
+            return
+        }
+        _micTest.value = MicTest.Running
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = File(appContext.cacheDir, "mic_selftest.ogg")
+            val focus = SrsApplication.instance.mediaFocus
+            val focusOwner = "mic_test"
+            try {
+                val am = appContext.getSystemService(android.media.AudioManager::class.java)
+                val inCall = AudioSourceSelector.isCallMode(
+                    am?.mode ?: android.media.AudioManager.MODE_NORMAL
+                )
+                recorder.start(file)
+                focus.acquire(focusOwner)
+                var peak = 0
+                val until = System.currentTimeMillis() + 3_000L
+                while (System.currentTimeMillis() < until) {
+                    peak = maxOf(peak, recorder.maxAmplitude())
+                    delay(100L)
+                }
+                val source = recorder.captureSource()
+                recorder.stop()
+                focus.release(focusOwner)
+                val bytes = file.length()
+                runCatching { file.delete() }
+                val exemption = CallMicAccess.isEnabled(appContext)
+                _micTest.value = MicTest.Done(peak, source, inCall, exemption)
+                debugLog.log(
+                    DebugLog.Tag.RECORDER,
+                    "mic self-test",
+                    "peak_amplitude=$peak source=$source in_call=$inCall " +
+                        "call_exemption=$exemption bytes=$bytes",
+                )
+            } catch (e: CancellationException) {
+                recorder.stopQuiet()
+                focus.release(focusOwner)
+                runCatching { file.delete() }
+                throw e
+            } catch (e: Exception) {
+                recorder.stopQuiet()
+                focus.release(focusOwner)
+                runCatching { file.delete() }
+                _micTest.value = MicTest.Failed(e.message ?: "Microphone test failed")
+                debugLog.logError("mic self-test failed", e)
+            }
+        }
+    }
+
+    fun clearMicTest() { _micTest.value = MicTest.Idle }
+
+    // --- Pending recordings (failed uploads) ------------------------------
+    private val _pendingItems = MutableStateFlow<List<PendingItem>>(emptyList())
+    val pendingItems: StateFlow<List<PendingItem>> = _pendingItems.asStateFlow()
+
+    private val _pendingMessage = MutableStateFlow<String?>(null)
+
+    /** Transient status line for the History Snackbar; cleared after showing. */
+    val pendingMessage: StateFlow<String?> = _pendingMessage.asStateFlow()
+
+    fun clearPendingMessage() { _pendingMessage.value = null }
+
+    /** Re-read the parked recordings from disk (oldest first). */
+    fun refreshPending() {
+        viewModelScope.launch(Dispatchers.IO) { refreshPendingFromDisk() }
+    }
+
+    private fun refreshPendingFromDisk() {
+        try {
+            pending.migrateIfNeeded(target())
+            _pendingItems.value = pending.list()
+        } catch (e: Exception) {
+            _pendingMessage.value = "Could not read saved audio - files retained: ${e.message}"
+        }
+    }
+
+    /**
+     * Upload one parked recording now. Serialized against the pipeline's
+     * automatic flush and the periodic loop via [PendingStore.sweepLock] so the
+     * same file can never be committed twice. The lock is always released.
+     */
+    fun retryPending(item: PendingItem) {
+        viewModelScope.launch {
+            _pendingMessage.value = when (val outcome = withContext(Dispatchers.IO) { process(item, manual = true) }) {
+                is PendingStore.Outcome.Completed -> if (outcome.response.text.isBlank())
+                    "No speech detected - audio job completed" else "Transcribed and saved to History"
+                is PendingStore.Outcome.Retained -> outcome.message
+                PendingStore.Outcome.Busy -> "Another audio job is processing - try again later"
+                PendingStore.Outcome.AlreadyCompleted -> "Already saved to History"
+            }
+            refreshPending()
+        }
+    }
+
+    /**
+     * Retry parked recordings toward a destination the user picked: "host"
+     * (paste on the PC, only when allowed), "phone" (transcript stays on the
+     * phone) or "notes" (saved as a note). Call recordings always go to Notes.
+     */
+    fun retryPendingTo(items: List<PendingItem>, destination: String) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val normalized = when (destination) {
+                "host" -> "host"
+                "notes" -> "notes"
+                else -> "phone"
+            }
+            val hasNonCall = items.any { it.job.source != PendingStore.SOURCE_CALL }
+            if (normalized == "host" && hasNonCall && !hostOutputAllowed.value) {
+                _pendingMessage.value = "The host has not allowed remote typing for this device"
+                return@launch
+            }
+            var saved = 0
+            var lastMessage: String? = null
+            for (item in items) {
+                // Calls are always notes, never PC or editor.
+                val dest = if (item.job.source == PendingStore.SOURCE_CALL) "notes" else normalized
+                val retargeted = withContext(Dispatchers.IO) { pending.retarget(item.requestId, dest) }
+                if (!retargeted) {
+                    lastMessage = "Could not switch this recording's destination"
+                    continue
+                }
+                when (val outcome = withContext(Dispatchers.IO) { process(item, manual = true) }) {
+                    is PendingStore.Outcome.Completed -> {
+                        if (outcome.response.text.isBlank()) {
+                            lastMessage = "No speech detected - audio job completed"
+                        } else {
+                            saved++
+                        }
+                    }
+                    is PendingStore.Outcome.Retained -> lastMessage = outcome.message
+                    PendingStore.Outcome.Busy -> lastMessage = "Another audio job is processing - try again later"
+                    PendingStore.Outcome.AlreadyCompleted -> saved++
+                }
+            }
+            _pendingMessage.value = if (items.size == 1) {
+                if (saved > 0) {
+                    val dest = if (items[0].job.source == PendingStore.SOURCE_CALL) "notes" else normalized
+                    when (dest) {
+                        "notes" -> "Saved to Notes"
+                        "host" -> "Sent to PC"
+                        else -> "Transcribed and saved"
+                    }
+                } else {
+                    lastMessage ?: "Could not transcribe this recording"
+                }
+            } else {
+                "Saved $saved of ${items.size}" + (lastMessage?.let { " ($it)" } ?: "")
+            }
+            refreshPending()
+        }
+    }
+
+    fun retryPendingTo(item: PendingItem, destination: String) = retryPendingTo(listOf(item), destination)
+
+    /** Retry a parked job that was bound for the PC, this time with phone output. */
+    fun retryPendingOnPhone(item: PendingItem) = retryPendingTo(listOf(item), "phone")
+
+    fun deletePending(item: PendingItem) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            if (!pending.delete(item)) {
+                _pendingMessage.value = "Could not delete - recording may be in use"
+            } else if (item.job.source == PendingStore.SOURCE_CALL) {
+                runCatching { SrsApplication.instance.callSessions.forgetCallSegment(item.job) }
+            }
+            refreshPendingFromDisk()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            _pendingMessage.value = "Could not delete saved audio: ${e.message}"
+        }
+    }
+
+    fun deleteAllPending() = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val callJobs = _pendingItems.value.filter { it.job.source == PendingStore.SOURCE_CALL }
+            val removed = pending.deleteAll()
+            callJobs.forEach { item ->
+                runCatching { SrsApplication.instance.callSessions.forgetCallSegment(item.job) }
+            }
+            _pendingMessage.value = if (removed == 0 && _pendingItems.value.isNotEmpty())
+                "Could not delete saved audio - a job may be processing" else "Deleted $removed saved recordings"
+            refreshPendingFromDisk()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            _pendingMessage.value = "Could not delete saved audio: ${e.message}"
+        }
+    }
+
+    /**
+     * Periodic background retry for parked recordings.
+     *
+     * Every tick waits [backoffMs] (30s base, doubling on failure, capped at
+     * 10min). It only acts when there is something to upload AND the host is
+     * currently [HealthMonitor.Status.Ok]; an empty queue or an unhealthy host
+     * resets the backoff so recovery is quick once the host returns. The oldest
+     * recording is always tried first, under the same shared lock as
+     * [retryPending], with job-ID-based History deduplication.
+     */
+    private fun startPendingRetryLoop() {
+        if (retryJob != null) return
+        retryJob = viewModelScope.launch {
+            var backoffMs = 30_000L
+            while (true) {
+                delay(backoffMs)
+                withContext(Dispatchers.IO) { refreshPendingFromDisk() }
+                val items = _pendingItems.value
+                if (items.isEmpty()) { backoffMs = 30_000L; continue }
+                val ready = (health.status.value as? HealthMonitor.Status.Ok)?.ready == true
+                if (!ready && items.none { it.job.response != null }) {
+                    backoffMs = 30_000L
+                    continue
+                }
+                val succeeded = try {
+                    val identity = target().hostIdentity
+                    val item = items.firstOrNull { it.job.response != null ||
+                        (ready && it.job.target.hostIdentity == identity && it.job.automaticRetry &&
+                            it.job.nextAttemptAtMs <= System.currentTimeMillis()) }
+                    if (item == null) {
+                        false
+                    } else {
+                        withContext(Dispatchers.IO) { process(item) } is PendingStore.Outcome.Completed
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    false
+                }
+                refreshPending()
+                backoffMs = if (succeeded) 30_000L else (backoffMs * 2).coerceAtMost(600_000L)
+            }
+        }
+    }
+
+    private fun stopPendingRetryLoop() {
+        retryJob?.cancel()
+        retryJob = null
+    }
+
+    /**
+     * Foreground: resume the health poll and the durable-queue retry loop.
+     * Called when the activity reaches ON_START.
+     */
+    fun onUiVisible() {
+        health.start()
+        startPendingRetryLoop()
+        refreshPending()
+    }
+
+    /**
+     * Background: stop /health polling and disk/retry work. Nothing is lost:
+     * the IME's own pipeline still retries while the keyboard is in use, and
+     * the queue is durable. Called when the activity reaches ON_STOP.
+     */
+    fun onUiHidden() {
+        health.stop()
+        stopPendingRetryLoop()
+    }
+
+
+    /** Retry-loop job; stopped while the UI is in the background. */
+    private var retryJob: Job? = null
+
+    // --- Pipeline + health -----------------------------------------------
+    val token: String get() = settings.loadToken()
+
+    val health = HealthMonitor(
+        api = api,
+        token = { token },
+        host = { host.value },
+        port = { port.value },
+    )
+
+    /**
+     * Whether "To: PC" may be selected right now: the host's live per-device
+     * answer when reachable, or the last remembered grant while it is not.
+     * Without a grant the PC destination is not offered at all.
+     */
+    val hostOutputAllowed: StateFlow<Boolean> =
+        kotlinx.coroutines.flow.combine(health.status, settings.remoteOutputGranted) { st, granted ->
+            (st as? HealthMonitor.Status.Ok)?.remoteOutputAllowed ?: granted
+        }.stateIn(viewModelScope, SharingStarted.Lazily, false)
+
+    init {
+        // Poll /health while the ViewModel is alive. The monitor self-throttles
+        // when no host is configured (returns Idle) and speeds up via boost()
+        // from MainScreen while recording.
+        health.start()
+        // Remember the host's remote-typing answer; if it says no, do not
+        // leave the user pointing at the PC.
+        viewModelScope.launch {
+            health.status.collect { st ->
+                if (st is HealthMonitor.Status.Ok) {
+                    runCatching { settings.setRemoteOutputGranted(st.remoteOutputAllowed) }
+                    if (!st.remoteOutputAllowed && settings.outputDestination.value == "host") {
+                        runCatching { settings.setOutputDestination("phone") }
+                    }
+                }
+            }
+        }
+        // Move any recordings from the old cacheDir location, list what's
+        // parked, then keep retrying them in the background.
+        refreshPending()
+        viewModelScope.launch {
+            pending.problems.collect { problems ->
+                if (problems.isNotEmpty()) _pendingMessage.value = problems.last()
+            }
+        }
+        startPendingRetryLoop()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        stopPendingRetryLoop()
+        health.shutdown()
+    }
+}
+
+/**
+ * Factory that injects the singletons from SrsApplication so the ViewModel
+ * has no Android framework dependencies beyond what the Compose lifecycle
+ * provides.
+ */
+class SrsViewModelFactory(private val app: SrsApplication) : ViewModelProvider.Factory {
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        val chunker = AudioChunker(app.chunkDir)
+        @Suppress("UNCHECKED_CAST")
+        return SrsViewModel(
+            settings = app.settings,
+            transcripts = app.transcripts,
+            api = app.api,
+            recorder = app.recorder,
+            chunker = chunker,
+            debugLog = app.debugLog,
+            pending = app.pending,
+            notesStore = app.notes,
+            appContext = app.applicationContext,
+        ) as T
+    }
+}

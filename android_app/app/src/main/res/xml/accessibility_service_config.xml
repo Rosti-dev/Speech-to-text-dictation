@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Two narrowly scoped jobs:
+  1. Android's concurrent-capture exemption for accessibility services, so
+     dictation keeps receiving the microphone during a call.
+  2. Insert the floating bubble's finished transcript into the focused field
+     of the active app. Window content is requested only at that moment; no
+     key events or text-change events are subscribed to and no gestures are
+     performed.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_service_description"
+    android:notificationTimeout="100" />

@@ -1,0 +1,9 @@
+# Additional dependencies for API server mode.
+# Core deps (numpy, soundfile, torch, etc.) live in requirements.txt.
+# python-multipart >= 0.0.27 fixes form/file parsing edge cases for large
+# uploads and is required for safe multipart handling.
+fastapi>=0.115.0
+uvicorn[standard]>=0.34.0
+python-multipart>=0.0.27
+pydantic>=2.0
+librosa>=0.10.0

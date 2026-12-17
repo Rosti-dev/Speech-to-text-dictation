@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Рядки, що належать напрямку робіт з налаштувань і екранів застосунку (S).
+  З префіксом `kb_settings_`, щоб вони ніколи не конфліктували з res/values/strings.xml,
+  який належить іншому напрямку робіт.
+-->
+<resources>
+    <!-- Налаштування: розділ голосової клавіатури -->
+    <string name="kb_settings_section">Голосова клавіатура</string>
+    <string name="kb_settings_height">Висота клавіатури</string>
+    <string name="kb_settings_height_desc">Менша - отже, більше видно екран. 55% - колишній розмір. Надкомпактний режим нижче ігнорує це й займає один рядок.</string>
+    <string name="kb_settings_compact">Надкомпактна клавіатура</string>
+    <string name="kb_settings_compact_desc">Клавіатура в один рядок лише з найпотрібнішим: мікрофон, пробіл, ввід, видалення, скасування та перемикання клавіатури. Займає близько 10% екрана й ігнорує повзунок висоти.</string>
+    <string name="kb_settings_autostart">Починати слухати, коли відкривається клавіатура</string>
+    <string name="kb_settings_autostart_desc">Запис починається автоматично, коли з’являється голосова клавіатура. Поля паролів пропускаються.</string>
+    <string name="kb_settings_livepreview">Попередній перегляд під час запису</string>
+    <string name="kb_settings_livepreview_desc">Показує, що чує хост, поки ви диктуєте. Остаточний текст усе одно надходить з якістю batch.</string>
+    <string name="kb_settings_filler">Прибирати слова-заповнювачі</string>
+    <string name="kb_settings_filler_desc">Прибирає слова-заповнювачі (uh, um, äh, ähm) із захистом для німецької: er і фрази на кшталт um 8 Uhr ніколи не змінюються.</string>
+    <string name="kb_settings_stream_desc">Проміжний текст друкується, поки ви говорите, а фінальний результат batch доповнює його. Коли вимкнено, уся фраза розпізнається один раз після зупинки.</string>
+    <!-- Налаштування: термін зберігання -->
+    <string name="settings_retention">Термін зберігання</string>
+    <string name="settings_retention_desc">Видаляє метадані завершених завдань і записи дедуплікації історії, старші за цей термін. Транскрипції та збережені записи при цьому ніколи не видаляються.</string>
+    <string name="settings_retention_never">Ніколи</string>
+    <string name="settings_retention_days">%1$d дн.</string>
+    <string name="settings_ignored_call_apps">Ігноровані застосунки дзвінків</string>
+    <string name="settings_ignored_call_apps_desc">Дзвінки з цих застосунків ніколи не записуються автоматично. Скористайтеся «Ігнорувати цей застосунок» у сповіщенні про дзвінок або видаліть запис тут.</string>
+    <string name="settings_no_ignored_call_apps">Немає ігнорованих застосунків.</string>
+    <string name="settings_remove">Видалити</string>
+    <string name="settings_clear_ignored_call_apps">Очистити список</string>
+    <!-- Налаштування: плаваючий мікрофон -->
+    <string name="settings_bubble_section">Плаваюча кнопка мікрофона</string>
+    <string name="settings_bubble_desc">Перетягуване коло поверх інших застосунків. Натисніть на нього, щоб диктувати звичайною клавіатурою; готовий транскрипт вставляється в активне поле. Перемикати клавіатури не потрібно. Поки функція ввімкнена, видно одне малопріоритетне сповіщення; у простої жодних опитувань немає.</string>
+    <string name="settings_bubble_toggle">Показувати плаваючий мікрофон</string>
+    <string name="settings_bubble_on">Увімк. - перетягуване коло залишається поверх інших застосунків</string>
+    <string name="settings_bubble_off">Вимк. - немає кола й зайвого сповіщення</string>
+    <string name="settings_bubble_needs_overlay">Дозвольте «Поверх інших застосунків», щоб показувати коло.</string>
+    <string name="settings_bubble_open_overlay">Дозволити поверх інших застосунків</string>
+    <string name="settings_bubble_needs_mic">Потрібен дозвіл на мікрофон.</string>
+    <string name="settings_bubble_needs_accessibility">Увімкніть службу доступності VoxNote для автоматичного вставлення транскриптів. Без неї транскрипти зберігаються в Історії, щоб ви могли їх скопіювати.</string>
+    <string name="settings_bubble_open_accessibility">Відкрити налаштування доступності</string>
+    <string name="settings_bubble_insert_on">Автоматичне вставлення ввімкнено.</string>
+
+    <!-- Налаштування: запис, запис дзвінків за застосунками, дані абонента, діагностика -->
+    <string name="settings_recording_section">Запис</string>
+    <string name="settings_pause_media">Ставити медіа на паузу під час запису</string>
+    <string name="settings_pause_media_desc">Ставить музику й подкасти на паузу на початку будь-якого запису та відновлює їх після зупинки.</string>
+    <string name="settings_call_recording_section">Запис дзвінків</string>
+    <string name="settings_call_apps_title">Запис дзвінків за застосунками</string>
+    <string name="settings_call_apps_desc">Дзвінки із застосунків, вимкнених тут, ніколи не записуються. Це важливо для таких застосунків, як Discord або WhatsApp. Також можна скористатися «Ігнорувати цей застосунок» у сповіщенні про дзвінок.</string>
+    <string name="settings_call_apps_choose">Вибрати застосунки</string>
+    <string name="settings_call_apps_search">Пошук застосунків</string>
+    <string name="settings_call_apps_record">Записувати дзвінки</string>
+    <string name="settings_call_apps_none">Відповідних застосунків немає.</string>
+    <string name="settings_close">Закрити</string>
+    <string name="settings_call_metadata_title">Доступ до даних абонента (необов’язково)</string>
+    <string name="settings_call_metadata_desc">Дозволяє VoxNote читати журнал дзвінків і контакти, щоб підписати, з ким був дзвінок. На деяких телефонах доступ до журналу дзвінків для застосунків, встановлених не з магазину, обмежений; ім’я все ще може зчитуватися з екрана дзвінка, коли увімкнено службу доступності.</string>
+    <string name="settings_call_metadata_grant">Дозволити доступ до даних абонента</string>
+    <string name="settings_call_metadata_status">Журнал дзвінків: %1$s, контакти: %2$s</string>
+    <string name="settings_call_diagnostics_title">Діагностика дзвінків</string>
+    <string name="settings_call_diagnostics_desc">Збирає лише локальні метадані дзвінків для налаштування, особливо дзвінків WhatsApp: застосунок на передньому плані, аудіорежим, текстові кандидати з екрана дзвінка та рядки журналу дзвінків. Автоматично нічого не надсилається.</string>
+    <string name="settings_call_diagnostics_export">Експорт</string>
+    <string name="settings_call_diagnostics_stats">Записів: %1$d, %2$d КБ</string>
+    <string name="settings_call_diagnostics_empty">Діагностики дзвінків ще немає.</string>
+    <string name="settings_call_diagnostics_copied">Діагностику дзвінків скопійовано</string>
+    <string name="settings_call_diagnostics_exported">%1$s збережено в Downloads/VoxNote</string>
+    <string name="settings_call_diagnostics_failed">Не вдалося виконати дію з діагностикою дзвінків</string>
+    <string name="settings_call_audio_title">Сховище аудіо дзвінків</string>
+    <string name="settings_call_audio_desc">Зберігає стиснене аудіо дзвінків для відтворення разом із нотаткою. Старіше аудіо видаляється автоматично, а загальний розмір можна обмежити.</string>
+    <string name="settings_call_audio_usage">Займає %1$s у %2$d файл(ах).</string>
+    <string name="settings_call_audio_retention">Видаляти аудіо дзвінків через</string>
+    <string name="settings_call_audio_limit">Ліміт сховища</string>
+    <string name="settings_call_audio_unlimited">Без обмеження</string>
+    <string name="settings_call_audio_clear">Видалити все аудіо дзвінків зараз</string>
+    <string name="settings_call_audio_cleared">Аудіо дзвінків видалено</string>
+</resources>

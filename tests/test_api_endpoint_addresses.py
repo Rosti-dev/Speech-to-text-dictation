@@ -1,0 +1,284 @@
+"""Alternate client routes for the API endpoint model."""
+
+from __future__ import annotations
+
+import textwrap
+
+from src.config import load_config
+from src.models.api_endpoint import parse_endpoint_urls
+from src.pairing_ui import PairingClientError
+
+
+def test_parse_alternates_accepts_commas_spaces_and_semicolons():
+    assert parse_endpoint_urls(
+        "100.64.0.5, http://192.168.1.5:9100; 10.0.0.2\notherhost",
+        9000,
+    ) == [
+        "http://100.64.0.5:9000",
+        "http://192.168.1.5:9100",
+        "http://10.0.0.2:9000",
+        "http://otherhost:9000",
+    ]
+
+
+def test_parse_alternates_excludes_primary_and_deduplicates():
+    assert parse_endpoint_urls(
+        "192.168.1.5, 192.168.1.5, http://192.168.1.5:9000, 100.64.0.5",
+        9000,
+        exclude="http://192.168.1.5",
+    ) == ["http://100.64.0.5:9000"]
+
+
+def test_parse_alternates_empty_input():
+    assert parse_endpoint_urls("", 9000) == []
+    assert parse_endpoint_urls(" , ; \n", 9000) == []
+
+
+def test_pairing_error_exposes_http_status():
+    assert PairingClientError("network down").status is None
+    assert PairingClientError("bad pin", status=401).status == 401
+
+
+def _config(tmp_path, body: str):
+    path = tmp_path / "config.yaml"
+    path.write_text(textwrap.dedent(body), encoding="utf-8")
+    return load_config(str(path))
+
+
+def test_config_accepts_fallback_url_list(tmp_path):
+    cfg = _config(
+        tmp_path,
+        """
+        model:
+          active: api_endpoint
+          api_endpoint:
+            url: "http://192.0.2.9"
+            fallback_urls:
+              - "100.64.0.5"
+              - "http://192.0.2.9:9000"
+        """,
+    )
+
+    assert cfg.model.api_endpoint.fallback_urls == [
+        "100.64.0.5",
+        "http://192.0.2.9:9000",
+    ]
+
+
+def test_config_accepts_comma_separated_fallback_urls(tmp_path):
+    cfg = _config(
+        tmp_path,
+        """
+        model:
+          active: api_endpoint
+          api_endpoint:
+            fallback_urls: "100.64.0.5, 10.0.0.2"
+        """,
+    )
+
+    assert cfg.model.api_endpoint.fallback_urls == [
+        "100.64.0.5",
+        "10.0.0.2",
+    ]
+
+
+def test_all_fallbacks_use_persisted_when_present():
+    import json
+    from types import SimpleNamespace
+
+    from src.main import Application
+
+    app = Application.__new__(Application)
+    app._load_persisted = lambda key, default="": (
+        json.dumps(["http://100.64.0.5:9000"])
+        if key == "api_endpoint_urls"
+        else default
+    )
+    app.config = SimpleNamespace(
+        model=SimpleNamespace(
+            api_endpoint=SimpleNamespace(
+                fallback_urls=["http://10.0.0.2:9000"]
+            )
+        )
+    )
+
+    # A saved list is authoritative; config defaults are only the seed.
+    assert app._all_api_endpoint_fallback_urls() == [
+        "http://100.64.0.5:9000"
+    ]
+
+
+def test_all_fallbacks_seed_from_config_without_persisted_list():
+    from types import SimpleNamespace
+
+    from src.main import Application
+
+    app = Application.__new__(Application)
+    app._load_persisted = lambda key, default="": default
+    app.config = SimpleNamespace(
+        model=SimpleNamespace(
+            api_endpoint=SimpleNamespace(
+                fallback_urls=["http://10.0.0.2:9000"]
+            )
+        )
+    )
+
+    assert app._all_api_endpoint_fallback_urls() == [
+        "http://10.0.0.2:9000"
+    ]
+
+
+def _app_for_endpoint_settings(*, active="parakeet"):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from src.main import Application
+
+    app = Application.__new__(Application)
+    store: dict[str, str] = {}
+    app._load_persisted = lambda key, default="": store.get(key, default)
+    app._persist = lambda key, value: store.__setitem__(key, value)
+    app.config = SimpleNamespace(
+        model=SimpleNamespace(
+            active=active,
+            api_endpoint=SimpleNamespace(
+                url="http://127.0.0.1",
+                port=9000,
+                token="",
+                timeout_seconds=120.0,
+                fallback_urls=[],
+            ),
+        )
+    )
+    app.state = SimpleNamespace(state="idle")
+    app.logger = MagicMock()
+    app.tray = MagicMock()
+    app._select_model = MagicMock()
+    app._store = store
+    return app
+
+
+def test_set_api_endpoint_settings_normalizes_and_persists():
+    import json
+
+    app = _app_for_endpoint_settings()
+
+    result = app._set_api_endpoint_settings(
+        "192.0.2.9",
+        "9000",
+        ["100.64.0.5", "http://192.0.2.9"],
+        source="test",
+    )
+
+    assert result == (
+        "http://192.0.2.9",
+        9000,
+        ["http://100.64.0.5:9000"],
+    )
+    assert app._store["api_endpoint_url"] == "http://192.0.2.9"
+    assert app._store["api_endpoint_port"] == "9000"
+    assert json.loads(app._store["api_endpoint_urls"]) == [
+        "http://100.64.0.5:9000"
+    ]
+    app._select_model.assert_not_called()
+
+
+def test_set_api_endpoint_settings_reconnects_when_active():
+    app = _app_for_endpoint_settings(active="api_endpoint")
+
+    app._set_api_endpoint_settings("100.64.0.5", 9000, [], source="test")
+
+    app._select_model.assert_called_once_with("api_endpoint")
+
+
+def test_set_api_endpoint_settings_rejects_bad_port():
+    import pytest
+
+    app = _app_for_endpoint_settings()
+
+    with pytest.raises(ValueError, match="Port must be"):
+        app._set_api_endpoint_settings("192.0.2.9", "abc", [])
+
+
+def test_build_api_endpoint_section_shape():
+    from src.settings_dialog import build_api_endpoint_section
+
+    section = build_api_endpoint_section(
+        lambda: ("http://192.0.2.9", 9000, []),
+        lambda url, port, fallbacks: (url, port, fallbacks),
+    )
+
+    assert section.title == "Remote Host (API Endpoint)"
+    assert len(section.controls) == 1
+    assert section.controls[0]["kind"] == "endpoint"
+
+
+def test_build_host_output_section_shape():
+    from src.settings_dialog import build_host_output_section
+
+    section = build_host_output_section(
+        lambda: False,
+        lambda enabled: None,
+    )
+
+    assert section.title == "Host API (This Machine)"
+    assert len(section.controls) == 1
+    assert section.controls[0]["kind"] == "checkbox"
+    assert "dangerous" in section.controls[0]["label"].lower()
+
+
+def test_host_output_pref_is_applied_at_startup(monkeypatch):
+    from types import SimpleNamespace
+
+    from src import api_server
+    from src.main import Application
+
+    app = Application.__new__(Application)
+    app.config = SimpleNamespace(
+        api_host=SimpleNamespace(allow_remote_host_output=False)
+    )
+    app.logger = SimpleNamespace(info=lambda *a, **k: None)
+    fake_prefs = SimpleNamespace(
+        api_host=SimpleNamespace(allow_remote_host_output=True)
+    )
+    monkeypatch.setattr(
+        "src.main.load_user_prefs", lambda: fake_prefs
+    )
+    monkeypatch.setattr(api_server, "_allow_remote_host_output", None)
+
+    assert app._apply_remote_host_output_pref() is True
+    assert app.config.api_host.allow_remote_host_output is True
+    assert api_server._remote_host_output_allowed() is True
+
+
+def test_host_remote_output_defaults_off(tmp_path):
+    cfg = _config(
+        tmp_path,
+        """
+        api_host:
+          enabled: true
+        """,
+    )
+    assert cfg.api_host.allow_remote_host_output is False
+
+
+def test_host_remote_output_string_false_is_off(tmp_path):
+    cfg = _config(
+        tmp_path,
+        """
+        api_host:
+          allow_remote_host_output: "false"
+        """,
+    )
+    assert cfg.api_host.allow_remote_host_output is False
+
+
+def test_host_remote_output_true_is_on(tmp_path):
+    cfg = _config(
+        tmp_path,
+        """
+        api_host:
+          allow_remote_host_output: true
+        """,
+    )
+    assert cfg.api_host.allow_remote_host_output is True

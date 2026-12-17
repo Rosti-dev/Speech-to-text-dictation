@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings extracted from the Compose screens (MainScreen, SettingsScreen,
+  HistoryScreen, PairingScreen, UiComponents).
+  Names are prefixed `ui_` so they never collide with res/values/strings.xml,
+  settings_strings.xml or history_strings.xml, which other workstreams own.
+-->
+<resources>
+    <!-- Main screen: actions and feedback -->
+    <string name="ui_stop_recording_first">Спочатку зупиніть запис</string>
+    <string name="ui_cd_transcribe_media">Транскрибувати медіафайл</string>
+    <string name="ui_clipboard_write_failed">Не вдалося записати до буфера обміну</string>
+    <string name="ui_transcribing_file">Транскрипція %1$s…</string>
+    <string name="ui_uploading_to_host">Надсилання на хост</string>
+    <string name="ui_copied_chars">Скопійовано символів: %1$d</string>
+    <string name="ui_file_transcription_failed">Не вдалося транскрибувати файл: %1$s</string>
+    <string name="ui_saved_open_history">%1$s. Відкрийте «Історію», щоб повторити або видалити.</string>
+    <string name="ui_no_speech_audio_job_completed">Мовлення не розпізнано - аудіозавдання завершено</string>
+    <string name="ui_no_speech_silent_mic">Мовлення не розпізнано - мікрофон передав тишу (пік 0). Перевірте вимкнення мікрофона й обмеження приватності.</string>
+    <string name="ui_debug_log_copied">Журнал налагодження скопійовано</string>
+    <string name="ui_debug_log_copy_failed">Не вдалося скопіювати журнал налагодження</string>
+
+    <!-- Main screen: cards -->
+    <string name="ui_live_transcription">Транскрипція в реальному часі</string>
+    <string name="ui_file_transcript">Транскрипція файлу</string>
+    <string name="ui_cd_dismiss">Сховати</string>
+
+    <!-- Settings: streaming -->
+    <string name="ui_streamed_chunk_transcription">Транскрипція потокових фрагментів</string>
+    <string name="ui_section_chunk_length">Довжина фрагмента потоку</string>
+    <string name="ui_chunk_length_desc">Якою є довжина кожного фрагмента потоку перед надсиланням. Коротші фрагменти дають меншу затримку, довші дають моделі більше контексту. Типово 4 с.</string>
+
+    <!-- Settings: language -->
+    <string name="ui_section_language">Мова</string>
+    <string name="ui_language_label_history_only">Позначка мови (лише в історії)</string>
+    <string name="ui_save_language">Зберегти мову</string>
+
+    <!-- Settings: microphone test -->
+    <string name="ui_section_mic_test">Перевірка мікрофона</string>
+    <string name="ui_mic_test_desc">Записує 3 секунди локально й показує піковий рівень. Хост при цьому не використовується. Запустіть перевірку один раз без виклику, а потім під час виклику: через виклик Android може передавати цьому застосунку тишу.</string>
+    <string name="ui_test_microphone_3s">Перевірити мікрофон (3 с)</string>
+    <string name="ui_listening_speak_normally">Слухаю… говоріть звичайним голосом.</string>
+    <string name="ui_mic_ok">Мікрофон працює - пік %1$d (джерело %2$s%3$s, виняток для викликів %4$s).</string>
+    <string name="ui_mic_no_signal">Немає сигналу (пік 0, джерело %1$s%2$s, виняток для викликів %3$s). Перевірте системний перемикач приватності мікрофона, дозвіл на мікрофон у цього застосунку, чохол, що закриває мікрофон, або політику Android щодо викликів.</string>
+    <string name="ui_mic_call_active">, триває виклик</string>
+    <string name="ui_mic_test_failed">Перевірка не вдалася: %1$s</string>
+    <string name="ui_toggle_on">УВІМК</string>
+    <string name="ui_toggle_off">ВИМК</string>
+
+    <!-- Settings: diagnostic sharing -->
+    <string name="ui_section_diagnostic_sharing">Передавання діагностики</string>
+    <string name="ui_send_debug_logs">Надсилати журнали налагодження на хост</string>
+    <string name="ui_send_debug_logs_desc">Коли ввімкнено, журнал налагодження застосунку надсилається на хост, з яким виконано сполучення (через POST /client/logs), щоб оператор міг з’ясувати проблеми зі сполученням і транскрипцією. Типово вимкнено, щоб не надсилати зайвих даних.</string>
+    <string name="ui_send_quality_reports">Надсилати звіти про якість транскрипції</string>
+    <string name="ui_send_quality_reports_desc">Коли ввімкнено, метрики за кожним фрагментом (довжина аудіо, затримка, модель, довжина тексту) надсилаються на хост разом із журналами. Корисно для налаштування; типово вимкнено.</string>
+
+    <!-- Shared actions -->
+    <string name="ui_cd_back">Назад</string>
+    <string name="ui_copy">Копіювати</string>
+    <string name="ui_clear">Очистити</string>
+
+    <!-- Pairing screen -->
+    <string name="ui_pair_title">Сполучення з VoxNote</string>
+    <string name="ui_pair_desc">Укажіть адресу хоста й PIN, показаний у діалозі «Сполучити новий пристрій» на хості.</string>
+    <string name="ui_pair_host_label">URL/IP хоста</string>
+    <string name="ui_pair_device_label">Назва пристрою (необов’язково)</string>
+    <string name="ui_pair_pin_label">PIN (12 символів від хоста)</string>
+    <string name="ui_pair_success">Сполучено як «%1$s». Перемкнено на живий екран.</string>
+    <string name="ui_pairing_in_progress">Триває сполучення…</string>
+    <string name="ui_pair">Сполучити</string>
+    <string name="ui_pair_host_hint">На хості: клацніть правою кнопкою по значку в лотку → «Сполучити новий пристрій…». PIN показується один раз і діє близько двох хвилин. Прострочений PIN створюється заново натисканням «Сполучити новий пристрій…».</string>
+
+    <!-- Diagnostics panel -->
+    <string name="ui_diagnostics">Діагностика</string>
+    <string name="ui_label_state">Стан</string>
+    <string name="ui_label_health">Працездатність</string>
+    <string name="ui_label_health_detail">Подробиці працездатності</string>
+    <string name="ui_label_last_error">Остання помилка</string>
+    <string name="ui_label_last_asr">Останній /asr</string>
+    <string name="ui_label_chunk_index">Індекс фрагмента</string>
+    <string name="ui_health_idle">IDLE</string>
+    <string name="ui_health_down">DOWN</string>
+    <string name="ui_health_http">HTTP %1$d</string>
+    <string name="ui_health_auth">AUTH %1$d</string>
+    <string name="ui_health_auth_short">AUTH</string>
+    <string name="ui_health_not_polled">не опитувалося</string>
+    <string name="ui_health_server_response">сервер відповів %1$d</string>
+    <string name="ui_health_token_expired">токен прострочено/відкликано (HTTP %1$d)</string>
+
+    <!-- Record toggle -->
+    <string name="ui_cd_record">Запис</string>
+    <string name="ui_cd_stop">Стоп</string>
+
+    <!-- Debug log panel -->
+    <string name="ui_debug_log_title">Журнал налагодження (%1$d)</string>
+    <string name="ui_debug_auto_send">Автонадисання: %1$s</string>
+    <string name="ui_debug_sent_ago">надіслано %1$d с тому</string>
+    <string name="ui_debug_no_events">Подій ще немає. Торкніться мікрофона, щоб почати запис.</string>
+    <string name="ui_crash_title">VoxNote завершився минулого разу</string>
+    <string name="ui_crash_body">Скопіюйте цей текст і надішліть його, щоб помилку можна було виправити. Він також є в розділі «Налаштування», «Діагностика».</string>
+    <string name="ui_crash_copy">Копіювати помилку</string>
+    <string name="ui_crash_close">Закрити</string>
+    <string name="ui_crash_saved_hint">Копію також збережено в Завантаження/VoxNote як VoxNote-crash-....txt</string>
+</resources>

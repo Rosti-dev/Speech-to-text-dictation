@@ -1,0 +1,119 @@
+/*
+  VoxNote - English strings.
+
+  Every user-visible string lives here. The other languages are the same
+  file under de.lproj, ru.lproj and uk.lproj. Nothing is hardcoded in a view.
+*/
+
+/* Tabs and titles */
+"tab.dictation" = "Dictation";
+"tab.meeting" = "Meeting";
+"tab.history" = "History";
+"app.title" = "VoxNote";
+
+/* Pairing */
+"pair.title" = "Pair with your host";
+"pair.intro" = "Open VoxNote on the computer, choose \"Pair new device\" and enter the PIN it shows.";
+"pair.host" = "Host address";
+"pair.host.placeholder" = "192.168.1.50";
+"pair.port" = "Port";
+"pair.device" = "Device name";
+"pair.device.placeholder" = "iPhone";
+"pair.pin" = "PIN";
+"pair.action" = "Pair";
+"pair.working" = "Pairing…";
+"pair.success" = "Paired as %@.";
+"pair.error.unreachable" = "Cannot reach the host - check the address and Wi-Fi";
+"pair.error.unauthorized" = "Wrong PIN or the host rejected the request";
+"pair.error.detail" = "Details";
+
+/* Dictation */
+"dictation.title" = "Dictation";
+"dictation.start" = "Record";
+"dictation.stop" = "Stop";
+"dictation.cancel" = "Discard";
+"dictation.copy" = "Copy";
+"dictation.copied" = "Copied to the clipboard";
+"dictation.empty" = "Speak, then stop. The text is copied to the clipboard.";
+"dictation.import" = "Transcribe a file";
+"dictation.destination" = "Send the text to";
+"dictation.destination.phone" = "This phone";
+"dictation.destination.host" = "The computer";
+"dictation.status.recording" = "Recording…";
+"dictation.status.uploading" = "Sending…";
+"dictation.status.saved" = "Saved - it will be sent when the host is back";
+
+/* Meeting */
+"meeting.title" = "Meeting";
+"meeting.intro" = "Records a long session in segments. Each segment is sent on its own, so a failure never loses more than one part.";
+"meeting.start" = "Start recording";
+"meeting.stop" = "Stop";
+"meeting.pause" = "Pause";
+"meeting.resume" = "Resume";
+"meeting.discard" = "Discard";
+"meeting.idle" = "Not recording";
+"meeting.segments" = "%d segments";
+"meeting.elapsed" = "Recording time";
+"meeting.transcript" = "Transcript";
+"meeting.transcript.empty" = "The first segment appears once it has been transcribed.";
+"meeting.copy" = "Copy the transcript";
+"meeting.segmentLength" = "Segment length";
+"meeting.segmentLength.hint" = "How long one piece is before it is sent. Shorter pieces arrive sooner.";
+"meeting.minutes" = "%d min";
+"meeting.recordCalls" = "Record calls";
+"meeting.recordCalls.hint" = "Starts a recording when a phone or VoIP call starts.";
+
+/* History */
+"history.title" = "History";
+"history.empty" = "No transcripts yet";
+"history.copy" = "Copy";
+"history.delete" = "Delete";
+"history.clearAll" = "Clear all";
+"history.pending" = "Saved recordings";
+"history.transcripts" = "Transcripts";
+"history.transcribeNow" = "Transcribe now";
+"history.deleteAll" = "Delete all";
+"history.confirmClear.title" = "Clear the history?";
+"history.confirmClear.text" = "Every transcript is removed. This cannot be undone.";
+"history.confirmDeleteAll.title" = "Delete every saved recording?";
+"history.confirmDeleteAll.text" = "The audio is removed from this phone.";
+"history.meeting" = "Meeting recording";
+"history.meeting.segments" = "%d segments";
+"history.cancel" = "Cancel";
+
+/* Settings */
+"settings.title" = "Settings";
+"settings.hosts" = "Hosts";
+"settings.hosts.hint" = "Add the computer that runs the host. You can switch between them.";
+"settings.hosts.add" = "Add a host";
+"settings.hosts.active" = "In use";
+"settings.hosts.paired" = "Paired";
+"settings.hosts.notPaired" = "Not paired";
+"settings.hosts.remove" = "Remove";
+"settings.keyboard" = "Keyboard";
+"settings.language" = "App language";
+"settings.language.hint" = "The language of the app. Dictation still transcribes the language you speak.";
+"settings.language.system" = "System";
+"settings.retention" = "Storage retention";
+"settings.retention.hint" = "Removes finished job information and history receipts older than this. Transcripts are never deleted.";
+"settings.retention.never" = "Never";
+"settings.retention.days" = "%d days";
+"settings.destination" = "Dictation target";
+"settings.filler" = "Remove filler sounds";
+"settings.filler.hint" = "Removes filler sounds such as uh, um, äh and ähm. German words like er are never touched.";
+"settings.disconnect" = "Disconnect";
+"settings.version" = "Version";
+
+/* Status messages */
+"ui.status.transcribed" = "Done";
+"ui.status.no_speech" = "No speech detected";
+"ui.status.busy" = "Another job is running";
+"ui.status.no_audio" = "No audio was captured";
+"ui.status.offline" = "The host is not reachable";
+"ui.status.checking" = "Checking…";
+"ui.status.ready" = "Host ready";
+"ui.status.loading" = "The host is loading its model";
+"ui.status.unknown" = "Not paired";
+"ui.error.copy" = "Could not write to the clipboard";
+"ui.close" = "Close";
+"ui.back" = "Back";

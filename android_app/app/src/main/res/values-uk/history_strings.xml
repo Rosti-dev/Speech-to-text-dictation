@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Рядки, що належать напрямку робіт з історії та відкладених записів.
+  Усі імена мають префікс `history_`, щоб вони ніколи не конфліктували з
+  res/values/strings.xml або res/values/settings_strings.xml, які належать іншим
+  напрямкам робіт.
+-->
+<resources>
+    <!-- Збережені записи (відкладені невдалі надсилання) -->
+    <string name="history_saved_section">Збережені записи (%1$d)</string>
+    <string name="history_transcribe_now">Розпізнати зараз</string>
+    <string name="history_delete_all">Видалити всі</string>
+    <string name="history_pending_duration_fmt">~%1$s</string>
+
+    <!-- Розділ транскрипцій -->
+    <string name="history_transcripts_section">Транскрипції</string>
+    <string name="history_clear_all">Очистити все</string>
+
+    <!-- Діалоги підтвердження -->
+    <string name="history_confirm_clear_title">Очистити всі транскрипції?</string>
+    <string name="history_confirm_clear_text">Це назавжди видалить усі збережені транскрипції. Скасувати це неможливо.</string>
+    <string name="history_confirm_delete_all_title">Видалити всі збережені записи?</string>
+    <string name="history_confirm_delete_all_text">Це назавжди видалить усі збережені записи, які не вдалося надіслати. Скасувати це неможливо.</string>
+
+    <!-- Спільні дії -->
+    <string name="history_cancel">Скасувати</string>
+    <string name="history_delete">Видалити</string>
+    <string name="history_send_to_phone">На телефон</string>
+    <string name="history_selected_count">Вибрано: %1$d</string>
+    <string name="history_clear_selection">Скасувати вибір</string>
+    <string name="history_transcribe_pc">ПК</string>
+    <string name="history_transcribe_phone">Телефон</string>
+    <string name="history_transcribe_notes">Нотатки</string>
+</resources>

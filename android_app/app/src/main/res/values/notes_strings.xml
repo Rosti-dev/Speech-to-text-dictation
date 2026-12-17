@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings owned by the Notes workstream.
+  All names are prefixed `notes_` so they never collide with the other
+  resource files. Kept in a separate file so the four locales can be checked
+  for identical key sets.
+-->
+<resources>
+    <string name="notes_title">Notes</string>
+    <string name="notes_new">New note</string>
+    <string name="notes_empty">No notes yet. Tap New note to write one.</string>
+    <string name="notes_editor_new_title">New note</string>
+    <string name="notes_editor_edit_title">Edit note</string>
+    <string name="notes_editor_hint">Write anything. Notes stay on this phone.</string>
+    <string name="notes_save">Save</string>
+    <string name="notes_cancel">Cancel</string>
+    <string name="notes_edit">Edit</string>
+    <string name="notes_delete">Delete note</string>
+    <string name="notes_delete_all">Delete all notes</string>
+    <string name="notes_confirm_delete_all_title">Delete all notes?</string>
+    <string name="notes_confirm_delete_all_text">This permanently removes every note. This can\'t be undone.</string>
+    <string name="notes_export_file">Export to Downloads</string>
+    <string name="notes_export_saved">Saved to Downloads/VoxNote/%1$s</string>
+    <string name="notes_export_failed">Could not export the notes.</string>
+    <string name="notes_share">Share</string>
+    <string name="notes_share_failed">No app could share the notes.</string>
+    <string name="notes_email">Email notes</string>
+    <string name="notes_no_mail_app">No email app found.</string>
+    <string name="notes_edited">edited</string>
+    <string name="notes_more">More actions</string>
+    <string name="notes_save_as_note">Save as note</string>
+    <string name="notes_saved_as_note">Saved to Notes</string>
+    <string name="notes_headline_label">Headline (optional)</string>
+    <string name="notes_voice_hint">The microphone records a voice note and saves the transcript here.</string>
+    <string name="notes_voice_saved">Voice note saved</string>
+    <string name="notes_call_title">Call %1$s</string>
+    <string name="notes_tab_calls">Calls</string>
+    <string name="notes_calls_empty">No call transcripts yet.</string>
+</resources>

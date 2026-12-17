@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Строки рабочего потока заметок.
+  Все имена начинаются с `notes_`, чтобы не пересекаться с другими файлами
+  ресурсов. Отдельный файл нужен для проверки одинакового набора ключей в
+  четырёх языках.
+-->
+<resources>
+    <string name="notes_title">Заметки</string>
+    <string name="notes_new">Новая заметка</string>
+    <string name="notes_empty">Заметок пока нет. Нажмите «Новая заметка».</string>
+    <string name="notes_editor_new_title">Новая заметка</string>
+    <string name="notes_editor_edit_title">Изменить заметку</string>
+    <string name="notes_editor_hint">Пишите что угодно. Заметки остаются на этом телефоне.</string>
+    <string name="notes_save">Сохранить</string>
+    <string name="notes_cancel">Отмена</string>
+    <string name="notes_edit">Изменить</string>
+    <string name="notes_delete">Удалить заметку</string>
+    <string name="notes_delete_all">Удалить все заметки</string>
+    <string name="notes_confirm_delete_all_title">Удалить все заметки?</string>
+    <string name="notes_confirm_delete_all_text">Все заметки будут удалены без возможности восстановления.</string>
+    <string name="notes_export_file">Экспорт в Загрузки</string>
+    <string name="notes_export_saved">Сохранено в Загрузки/VoxNote/%1$s</string>
+    <string name="notes_export_failed">Не удалось экспортировать заметки.</string>
+    <string name="notes_share">Поделиться</string>
+    <string name="notes_share_failed">Нет приложения, которое может поделиться заметками.</string>
+    <string name="notes_email">Отправить заметки по почте</string>
+    <string name="notes_no_mail_app">Почтовое приложение не найдено.</string>
+    <string name="notes_edited">изменено</string>
+    <string name="notes_more">Другие действия</string>
+    <string name="notes_save_as_note">Сохранить как заметку</string>
+    <string name="notes_saved_as_note">Сохранено в Заметки</string>
+    <string name="notes_headline_label">Заголовок (необязательно)</string>
+    <string name="notes_voice_hint">Микрофон записывает голосовую заметку и сохраняет транскрипт здесь.</string>
+    <string name="notes_voice_saved">Голосовая заметка сохранена</string>
+    <string name="notes_call_title">Звонок %1$s</string>
+    <string name="notes_tab_calls">Звонки</string>
+    <string name="notes_calls_empty">Транскриптов звонков пока нет.</string>
+</resources>

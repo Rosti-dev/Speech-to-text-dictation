@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VoxNote</string>
+    <string name="ime_name">VoxNote Spracheingabe</string>
+    <string name="ime_subtype">Sprachtranskription</string>
+    <string name="ime_pair_to_continue">Öffne zuerst VoxNote, um mit dem Host zu koppeln.</string>
+    <string name="ime_mic_permission_needed">Mikrofonberechtigung nötig - App wird geöffnet…</string>
+    <string name="ime_return_to_keyboard">Kehre hierher zurück und wähle VoxNote Keyboard erneut als Tastatur</string>
+    <string name="ime_working">Läuft…</string>
+    <string name="ime_switch_keyboard">Tastatur wechseln</string>
+    <string name="ime_hide_keyboard">Tastatur ausblenden</string>
+    <string name="ime_host_online">Host online</string>
+    <string name="ime_host_loading">Host lädt Modell…</string>
+    <string name="ime_host_offline">Host offline</string>
+    <string name="ime_host_checking">Prüfe…</string>
+    <string name="ime_pair_again">Neu koppeln</string>
+    <string name="ime_to_phone">An: Telefon</string>
+    <string name="ime_to_pc">An: PC</string>
+    <string name="ime_batch">Batch</string>
+    <string name="ime_stream">Stream</string>
+    <string name="ime_no_other_keyboard">Keine andere Tastatur aktiviert - Tastatureinstellungen werden geöffnet</string>
+    <string name="ime_start_recording">Aufnahme starten</string>
+    <string name="ime_stop_recording">Aufnahme stoppen</string>
+    <string name="ime_start_meeting">Meeting-Aufnahme starten</string>
+    <string name="ime_meeting_started">Meeting-Aufnahme gestartet - die Tastatur kann geschlossen werden</string>
+    <string name="ime_meeting_stopped">Meeting-Aufnahme beendet</string>
+    <string name="ime_meeting_busy">Es läuft bereits eine Aufnahme</string>
+    <string name="cancel_recording">Aufnahme abbrechen</string>
+    <string name="recording_discarded">Abgebrochen - Aufnahme verworfen</string>
+    <string name="recording_cancel_unavailable">Abbruch jetzt nicht möglich - der finale Upload hat evtl. schon begonnen</string>
+    <string name="ime_backspace">Rücktaste</string>
+    <string name="ime_space_key">Leertaste</string>
+    <string name="ime_cursor_hint">Gedrückt halten und ziehen, um den Cursor zu bewegen</string>
+    <string name="ime_saved_for_retry">Gespeichert - wird automatisch erneut versucht</string>
+    <string name="ime_retrying">Sendeversuch… (%1$d/%2$d)</string>
+    <string name="ime_recovered_sent">Gespeicherte Aufnahme gesendet</string>
+    <string name="ime_ready">Bereit</string>
+    <string name="ime_recording">Aufnahme läuft…</string>
+    <string name="ime_recording_offline">Host offline - Aufnahme läuft, wird gesendet, sobald er wieder da ist</string>
+    <string name="ime_recording_host_loading">Host lädt sein Modell - Aufnahme läuft, wird gesendet, sobald er bereit ist</string>
+    <string name="ime_recording_unanchored">Aufnahme läuft… (Hintergrund kann Audio stoppen)</string>
+    <string name="ime_uploading">Wird hochgeladen…</string>
+    <string name="ime_no_speech">Keine Sprache erkannt - versuche es erneut</string>
+    <string name="ime_no_speech_silent">Keine Sprache - das Mikrofon lieferte Stille. Prüfe Stummschaltung/Datenschutz und versuche es erneut.</string>
+    <string name="ime_mic_muted">Mikrofon ist im System stummgeschaltet - vor dem Sprechen aktivieren</string>
+    <string name="ime_call_active">Anruf aktiv - Android kann das Mikrofon dieser App stummschalten</string>
+    <string name="accessibility_service_label">VoxNote Anruf-Audio und Texteinfügung</string>
+    <string name="accessibility_service_description">Hält das Diktat während Telefon- und VoIP-Anrufen am Laufen. Fügt das Transkript der schwebenden Mikrofontaste in das fokussierte Textfeld ein. Während eines Anrufs kann der Dienst den sichtbaren Text der aktiven Anruf-App lesen (zum Beispiel den Namen des Anrufers), um die Anrufnotiz zu beschriften und lokale Anrufdiagnosen zu sammeln; editierbare und Passwortfelder werden übersprungen, Gesten führt er nicht aus.</string>
+    <string name="settings_call_mic">Anrufe und Einfügen per schwebendem Mikrofon</string>
+    <string name="settings_call_mic_desc">Android gibt einem aktiven Anruf das Mikrofon und schaltet andere Apps stumm. Dieser Bedienungshilfen-Dienst liefert Androids dokumentierte Ausnahme für die Anrufaufnahme. Außerdem fügt er das Transkript der schwebenden Mikrofontaste in das fokussierte Feld ein und liest während Anrufen den sichtbaren Text der aktiven Anruf-App für Anrufernamen und lokale Diagnosen. Inhalte aus dem Bubble-Feld werden nie gespeichert oder gesendet; Anrufbildschirm-Text landet nur in der lokalen Anrufdiagnose. Gesten führt er nicht aus.</string>
+    <string name="settings_call_mic_open">Bedienungshilfen öffnen</string>
+    <string name="settings_call_mic_enabled">Aktiviert - Anrufaufnahme und automatisches Einfügen können laufen</string>
+    <string name="settings_call_mic_disabled">Nicht aktiviert - Anrufe schalten das Diktat stumm und Bubble-Text wird nicht automatisch eingefügt</string>
+    <string name="settings_call_mic_restricted">Wenn „VoxNote Anruf-Audio und Texteinfügung“ ausgegraut ist oder fehlt, öffne App-Info → ⋮ → Eingeschränkte Einstellungen zulassen (Android 13+) und versuche es erneut.</string>
+    <string name="settings_call_mic_app_info">App-Info öffnen</string>
+    <string name="ime_host_unreachable">Host nicht erreichbar - Kopplung prüfen</string>
+    <string name="ime_history">Verlauf</string>
+    <string name="ime_enter_key">Eingabe</string>
+
+    <!-- Hauptbildschirm -->
+    <string name="main_title">VoxNote Diktat</string>
+    <string name="streaming_mode">Streaming-Modus</string>
+    <string name="streaming_mode_desc">Wenn AN, wird Audio in Blöcken von ~4 s hochgeladen und die Transkription erscheint nahezu in Echtzeit. Wenn AUS, wird die gesamte Äußerung beim Stoppen auf einmal gesendet.</string>
+    <string name="show_debug_log">Debug-Log anzeigen</string>
+
+    <!-- Einstellungen: Diktat-Ziel -->
+    <string name="settings_dictation_target">Diktat-Ziel</string>
+    <string name="dictation_phone">Dieses Telefon</string>
+    <string name="dictation_phone_desc">Text wird in das fokussierte Feld des Telefons eingefügt.</string>
+    <string name="dictation_host">Host-PC</string>
+    <string name="dictation_host_desc">Der Host fügt in sein aktives Desktop-Fenster ein; das Telefon überspringt das lokale Einfügen.</string>
+
+    <!-- Einstellungen: Tastatur einrichten -->
+    <string name="settings_keyboard_setup">Tastatur einrichten</string>
+    <string name="enable_srs_voice_input">VoxNote Keyboard aktivieren</string>
+    <string name="keyboard_step_two">Wechsle dann über die Tastaturauswahl des Systems dorthin (tippe in einem Textfeld auf die Globus- oder Leertaste).</string>
+
+    <!-- Einstellungen: Verbindung bearbeiten -->
+    <string name="connection">Verbindung</string>
+    <string name="host">Host</string>
+    <string name="port">Port</string>
+    <string name="device_name">Gerätename</string>
+    <string name="save_connection">Verbindung speichern</string>
+    <string name="disconnect">Trennen</string>
+
+    <!-- Einstellungen: Beschriftungen -->
+    <string name="settings_title">Einstellungen</string>
+    <string name="history_title">Verlauf</string>
+    <string name="paired">Gekoppelt</string>
+    <string name="yes">ja</string>
+    <string name="no">nein</string>
+
+    <!-- Verlauf leer -->
+    <string name="no_transcripts_yet">Noch keine Transkripte</string>
+
+    <!-- Meeting-Recorder -->
+    <string name="meeting_notification_title">Meeting-Aufnahme</string>
+    <string name="meeting_notification_text">Die Aufnahme läuft auch bei ausgeschaltetem Bildschirm weiter</string>
+    <string name="meeting_title">Meeting-Recorder</string>
+    <string name="meeting_desc">Nimmt eine lange Sitzung in Segmenten auf. Jedes Segment wird einzeln gesendet, sodass ein Fehler nie mehr als einen Teil verliert. Die Aufnahme läuft auch bei ausgeschaltetem Bildschirm weiter.</string>
+    <string name="meeting_start">Meeting-Aufnahme starten</string>
+    <string name="meeting_stop">Stoppen</string>
+    <string name="meeting_pause">Pause</string>
+    <string name="meeting_resume">Fortsetzen</string>
+    <string name="meeting_discard">Verwerfen</string>
+    <string name="meeting_idle">Keine Aufnahme</string>
+    <string name="meeting_segments">%1$d Segmente</string>
+    <string name="meeting_transcript">Meeting-Transkript</string>
+    <string name="meeting_waiting_first_segment">Das erste Segment erscheint, sobald es transkribiert wurde.</string>
+    <string name="meeting_copy">Transkript kopieren</string>
+    <string name="meeting_copied">Transkript kopiert</string>
+    <string name="meeting_segment_length">Segmentlänge</string>
+    <string name="meeting_segment_length_desc">Wie lang ein Teil ist, bevor er gesendet wird. Kürzere Teile kommen früher an und verlieren weniger, wenn etwas schiefgeht.</string>
+    <string name="meeting_segment_minutes">%1$d Min.</string>
+    <string name="meeting_record_calls">Anrufe aufnehmen</string>
+    <string name="meeting_record_calls_desc">Startet automatisch eine Aufnahme, wenn ein Telefon- oder VoIP-Anruf beginnt. Dafür ist die Mikrofon-Ausnahme oben nötig; solange sie aktiv ist, bleibt eine kleine Benachrichtigung sichtbar.</string>
+    <string name="meeting_call_detected">Anruf erkannt - Aufnahme gestartet</string>
+    <string name="meeting_call_ended">Anruf beendet - Aufnahme gestoppt</string>
+    <string name="meeting_mode">Modus</string>
+    <string name="meeting_mode_dictation">Diktat</string>
+    <string name="meeting_mode_meeting">Meeting</string>
+
+    <!-- Einstellungen: App-Sprache (UI), nicht die Transkriptionssprache -->
+    <string name="settings_ui_language">App-Sprache</string>
+    <string name="settings_ui_language_desc">Sprache der App und der Tastatur. Das Diktat transkribiert weiterhin in der Sprache, die du sprichst.</string>
+    <string name="settings_ui_language_system">System</string>
+    <string name="settings_ui_language_en">English</string>
+    <string name="settings_ui_language_de">Deutsch</string>
+    <string name="settings_ui_language_ru">Русский</string>
+    <string name="settings_ui_language_uk">Українська</string>
+
+    <!-- Über die App -->
+    <string name="settings_version">Version</string>
+
+    <!-- Verlauf: Meeting-Gruppen -->
+    <string name="history_meeting_title">Meeting-Aufnahme</string>
+    <string name="history_meeting_segments">%1$d Segmente</string>
+    <string name="history_meeting_copy">Ganzes Meeting kopieren</string>
+
+<!-- Kopplungsfehler -->
+    <string name="pair_error_auth">Falsche PIN oder Host hat die Anfrage abgelehnt - prüfe PIN und Host-Adresse</string>
+    <string name="pair_error_reach">Host nicht erreichbar - prüfe IP/Port und WLAN</string>
+    <string name="pair_error_detail_label">Details</string>
+    <string name="dictation_host_not_allowed">Der Host hat Remote-Tippen für dieses Gerät nicht erlaubt.</string>
+    <string name="ime_remote_not_allowed">Der Host hat Remote-Tippen für dieses Gerät nicht erlaubt</string>
+    <string name="dictation_notes">Notizen</string>
+    <string name="dictation_notes_desc">Transkripte werden als Notizen gespeichert und nicht eingetippt.</string>
+    <string name="ime_to_notes">An: Notizen</string>
+    <string name="ime_saved_to_notes">In Notizen gespeichert</string>
+    <string name="call_notification_title">Anrufaufnahme</string>
+    <string name="call_notification_text">Automatisch aufgenommen; Transkript landet in Notizen</string>
+    <string name="notif_stop">Stopp</string>
+    <string name="notif_cancel">Verwerfen</string>
+    <string name="notif_ignore_app">Diese App ignorieren</string>
+
+    <!-- Schwebende Mikrofon-Bubble -->
+    <string name="bubble_cd_idle">VoxNote Mikrofon-Bubble. Tippen zum Diktieren, ziehen zum Verschieben.</string>
+    <string name="bubble_cd_recording">Aufnahme läuft. Tippen zum Stoppen.</string>
+    <string name="bubble_cd_working">Wird transkribiert.</string>
+    <string name="bubble_cd_done">Eingefügt.</string>
+    <string name="bubble_notif_channel">Schwebendes Mikrofon</string>
+    <string name="bubble_notif_title_idle">Schwebendes Mikrofon bereit</string>
+    <string name="bubble_notif_title_recording">Diktat wird aufgenommen</string>
+    <string name="bubble_notif_title_working">Diktat wird transkribiert</string>
+    <string name="bubble_notif_text_idle">Tippe auf den Kreis über einer beliebigen App, um zu diktieren</string>
+    <string name="bubble_notif_text_recording">Tippe auf den Kreis, um zu stoppen</string>
+    <string name="bubble_notif_text_working">Wird an den Host hochgeladen</string>
+    <string name="bubble_notif_turn_off">Ausschalten</string>
+    <string name="bubble_insert_failed">Automatisches Einfügen nicht möglich. Das Transkript ist im Verlauf gespeichert.</string>
+    <string name="bubble_start_failed">Schwebendes Mikrofon konnte nicht starten. Prüfe die Berechtigungen und versuche es erneut.</string>
+    <string name="bubble_busy">Eine andere Aufnahme läuft bereits.</string>
+    <string name="ime_choose_keyboard">Tastatur auswählen</string>
+
+    <!-- Anrufnotizen und Benachrichtigung -->
+    <string name="notif_abort_call">Aufn. abbrechen</string>
+    <string name="notes_call_with">Mit: %1$s</string>
+    <string name="notes_call_unknown">Unbekannt</string>
+    <string name="notes_call_audio_kept">Audio gespeichert: %1$d Teil(e), %2$s</string>
+    <string name="notes_call_play">Abspielen</string>
+    <string name="notes_call_stop_audio">Stopp</string>
+    <string name="notes_call_no_text">Keine Sprache transkribiert.</string>
+    <string name="notes_call_audio_failed">Anrufaudio konnte nicht abgespielt werden</string>
+    <string name="notes_call_transcribe">Transkribieren</string>
+    <string name="notes_call_transcribing">Wird transkribiert…</string>
+    <string name="call_transcribe_done">Anruf transkribiert</string>
+    <string name="call_transcribe_failed">Transkription des Anrufs fehlgeschlagen: %1$s</string>
+    <string name="call_transcribe_no_speech">Keine Sprache im Anrufaudio gefunden</string>
+    <string name="call_transcribe_no_audio">Anrufaudiodateien fehlen</string>
+    <string name="call_needs_accessibility">Für die Anrufaufnahme wird der VoxNote-Bedienungshilfen-Dienst benötigt. Aktiviere ihn in den Einstellungen.</string>
+</resources>

@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings des Workstreams für Einstellungen und App-Bildschirme (S).
+  Mit `kb_settings_` präfixiert, damit sie nie mit res/values/strings.xml
+  kollidieren, das ein anderer Workstream verantwortet.
+-->
+<resources>
+    <!-- Einstellungen: Abschnitt Sprach-Tastatur -->
+    <string name="kb_settings_section">Sprach-Tastatur</string>
+    <string name="kb_settings_height">Tastaturhöhe</string>
+    <string name="kb_settings_height_desc">Kleiner zeigt mehr vom Bildschirm. 55 % ist die alte Größe. Der superkompakte Modus unten ignoriert das und belegt nur eine Zeile.</string>
+    <string name="kb_settings_compact">Superkompakte Tastatur</string>
+    <string name="kb_settings_compact_desc">Einzeilige Tastatur mit nur dem Nötigsten: Mikrofon, Leertaste, Eingabe, Rücktaste, Abbrechen und Tastaturwechsel. Belegt etwa 10 % des Bildschirms und ignoriert den Höhenregler.</string>
+    <string name="kb_settings_autostart">Beim Öffnen der Tastatur zuhören</string>
+    <string name="kb_settings_autostart_desc">Die Aufnahme startet automatisch, wenn die Sprach-Tastatur erscheint. Passwortfelder werden übersprungen.</string>
+    <string name="kb_settings_livepreview">Live-Vorschau während der Aufnahme</string>
+    <string name="kb_settings_livepreview_desc">Zeigt, was der Host hört, während du diktierst. Der endgültige Text kommt trotzdem in Batch-Qualität.</string>
+    <string name="kb_settings_filler">Fülllaute entfernen</string>
+    <string name="kb_settings_filler_desc">Entfernt Fülllaute (äh, ähm, uh, um) mit deutschbewusstem Schutz: er und Wendungen wie „um 8 Uhr“ werden nie angetastet.</string>
+    <string name="kb_settings_stream_desc">Vorläufiger Text wird während des Sprechens getippt und das finale Batch-Ergebnis vervollständigt ihn. Wenn AUS, wird die gesamte Äußerung beim Stoppen einmal transkribiert.</string>
+    <!-- Einstellungen: Aufbewahrung im Speicher -->
+    <string name="settings_retention">Aufbewahrung im Speicher</string>
+    <string name="settings_retention_desc">Entfernt abgeschlossene Job-Metadaten und History-Dedupe-Belege, die älter als diese Frist sind. Transkripte und gespeicherte Aufnahmen werden dabei nie gelöscht.</string>
+    <string name="settings_retention_never">Nie</string>
+    <string name="settings_retention_days">%1$d Tage</string>
+    <string name="settings_ignored_call_apps">Ignorierte Anruf-Apps</string>
+    <string name="settings_ignored_call_apps_desc">Anrufe dieser Apps werden nie automatisch aufgenommen. Nutze „Diese App ignorieren“ in der Anrufbenachrichtigung oder entferne hier einen Eintrag.</string>
+    <string name="settings_no_ignored_call_apps">Keine ignorierten Apps.</string>
+    <string name="settings_remove">Entfernen</string>
+    <string name="settings_clear_ignored_call_apps">Liste leeren</string>
+    <!-- Einstellungen: schwebende Mikrofon-Bubble -->
+    <string name="settings_bubble_section">Schwebende Mikrofontaste</string>
+    <string name="settings_bubble_desc">Ein verschiebbarer Kreis über anderen Apps. Tippe darauf, um mit deiner normalen Tastatur zu diktieren; das fertige Transkript wird in das fokussierte Feld eingefügt. Du musst die Tastatur nicht wechseln. Solange die Funktion an ist, bleibt eine Benachrichtigung mit niedriger Priorität sichtbar; im Leerlauf wird nichts abgefragt.</string>
+    <string name="settings_bubble_toggle">Schwebendes Mikrofon anzeigen</string>
+    <string name="settings_bubble_on">An - verschiebbarer Kreis bleibt über anderen Apps</string>
+    <string name="settings_bubble_off">Aus - kein Kreis und keine zusätzliche Benachrichtigung</string>
+    <string name="settings_bubble_needs_overlay">Erlaube „Über anderen Apps anzeigen“, um den Kreis einzublenden.</string>
+    <string name="settings_bubble_open_overlay">Über anderen Apps anzeigen erlauben</string>
+    <string name="settings_bubble_needs_mic">Mikrofonberechtigung ist erforderlich.</string>
+    <string name="settings_bubble_needs_accessibility">Aktiviere den VoxNote-Bedienungshilfen-Dienst, um Transkripte automatisch einzufügen. Ohne ihn werden Transkripte im Verlauf gespeichert, damit du sie kopieren kannst.</string>
+    <string name="settings_bubble_open_accessibility">Bedienungshilfen öffnen</string>
+    <string name="settings_bubble_insert_on">Automatisches Einfügen ist an.</string>
+
+    <!-- Einstellungen: Aufnahme, Anrufaufnahme pro App, Anruferdaten, Diagnose -->
+    <string name="settings_recording_section">Aufnahme</string>
+    <string name="settings_pause_media">Medien während der Aufnahme pausieren</string>
+    <string name="settings_pause_media_desc">Pausiert Musik und Podcasts beim Start einer Aufnahme und lässt sie danach weiterlaufen.</string>
+    <string name="settings_call_recording_section">Anrufaufnahme</string>
+    <string name="settings_call_apps_title">Anrufaufnahme pro App</string>
+    <string name="settings_call_apps_desc">Anrufe von Apps, die hier ausgeschaltet sind, werden nie aufgenommen. Das ist wichtig für Apps wie Discord oder WhatsApp. Du kannst auch „Diese App ignorieren“ in der Anrufbenachrichtigung nutzen.</string>
+    <string name="settings_call_apps_choose">Apps auswählen</string>
+    <string name="settings_call_apps_search">Apps suchen</string>
+    <string name="settings_call_apps_record">Anrufe aufnehmen</string>
+    <string name="settings_call_apps_none">Keine passenden Apps.</string>
+    <string name="settings_close">Schließen</string>
+    <string name="settings_call_metadata_title">Zugriff auf Anruferdaten (optional)</string>
+    <string name="settings_call_metadata_desc">Erlaubt VoxNote, Anrufliste und Kontakte zu lesen, um den Namen des Gesprächspartners anzuzeigen. Manche Telefone beschränken den Zugriff auf die Anrufliste für per Sideload installierte Apps; Namen können bei aktivem Bedienungshilfen-Dienst weiterhin vom Anrufbildschirm gelesen werden.</string>
+    <string name="settings_call_metadata_grant">Zugriff auf Anruferdaten erlauben</string>
+    <string name="settings_call_metadata_status">Anrufliste: %1$s, Kontakte: %2$s</string>
+    <string name="settings_call_diagnostics_title">Anrufdiagnose</string>
+    <string name="settings_call_diagnostics_desc">Sammelt nur lokal gespeicherte Anruf-Metadaten zum Abstimmen, besonders für WhatsApp-Anrufe: Vordergrund-App, Audiomodus, Textkandidaten vom Anrufbildschirm und Zeilen der Anrufliste. Nichts wird automatisch gesendet.</string>
+    <string name="settings_call_diagnostics_export">Exportieren</string>
+    <string name="settings_call_diagnostics_stats">%1$d Einträge, %2$d KB</string>
+    <string name="settings_call_diagnostics_empty">Noch keine Anrufdiagnose.</string>
+    <string name="settings_call_diagnostics_copied">Anrufdiagnose kopiert</string>
+    <string name="settings_call_diagnostics_exported">%1$s in Downloads/VoxNote gespeichert</string>
+    <string name="settings_call_diagnostics_failed">Aktion für Anrufdiagnose fehlgeschlagen</string>
+    <string name="settings_call_audio_title">Anrufaudio-Speicher</string>
+    <string name="settings_call_audio_desc">Speichert komprimiertes Anrufaudio zur Wiedergabe mit der Anrufnotiz. Älteres Audio wird automatisch gelöscht und die Gesamtgröße kann begrenzt werden.</string>
+    <string name="settings_call_audio_usage">Belegt %1$s in %2$d Datei(en).</string>
+    <string name="settings_call_audio_retention">Anrufaudio löschen nach</string>
+    <string name="settings_call_audio_limit">Speicherlimit</string>
+    <string name="settings_call_audio_unlimited">Unbegrenzt</string>
+    <string name="settings_call_audio_clear">Jetzt alles Anrufaudio löschen</string>
+    <string name="settings_call_audio_cleared">Anrufaudio gelöscht</string>
+</resources>

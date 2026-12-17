@@ -1,0 +1,119 @@
+/*
+  VoxNote - Deutsche Strings.
+
+  Jeder sichtbare Text steht hier. Die anderen Sprachen sind dieselbe Datei
+  unter ru.lproj und uk.lproj. In den Ansichten ist nichts fest verdrahtet.
+*/
+
+/* Tabs und Titel */
+"tab.dictation" = "Diktat";
+"tab.meeting" = "Meeting";
+"tab.history" = "Verlauf";
+"app.title" = "VoxNote";
+
+/* Kopplung */
+"pair.title" = "Mit dem Host koppeln";
+"pair.intro" = "Öffne VoxNote auf dem Computer, wähle „Neues Gerät koppeln“ und gib die angezeigte PIN ein.";
+"pair.host" = "Host-Adresse";
+"pair.host.placeholder" = "192.168.1.50";
+"pair.port" = "Port";
+"pair.device" = "Gerätename";
+"pair.device.placeholder" = "iPhone";
+"pair.pin" = "PIN";
+"pair.action" = "Koppeln";
+"pair.working" = "Kopplung läuft…";
+"pair.success" = "Gekoppelt als %@.";
+"pair.error.unreachable" = "Host nicht erreichbar - prüfe Adresse und WLAN";
+"pair.error.unauthorized" = "Falsche PIN oder der Host hat die Anfrage abgelehnt";
+"pair.error.detail" = "Details";
+
+/* Diktat */
+"dictation.title" = "Diktat";
+"dictation.start" = "Aufnehmen";
+"dictation.stop" = "Stopp";
+"dictation.cancel" = "Verwerfen";
+"dictation.copy" = "Kopieren";
+"dictation.copied" = "In die Zwischenablage kopiert";
+"dictation.empty" = "Sprich und stoppe dann. Der Text landet in der Zwischenablage.";
+"dictation.import" = "Datei transkribieren";
+"dictation.destination" = "Text senden an";
+"dictation.destination.phone" = "Dieses iPhone";
+"dictation.destination.host" = "Den Computer";
+"dictation.status.recording" = "Nimmt auf…";
+"dictation.status.uploading" = "Wird gesendet…";
+"dictation.status.saved" = "Gespeichert - wird gesendet, sobald der Host wieder da ist";
+
+/* Meeting */
+"meeting.title" = "Meeting";
+"meeting.intro" = "Nimmt eine lange Sitzung in Segmenten auf. Jedes Segment wird einzeln gesendet, sodass ein Fehler nie mehr als einen Teil verliert.";
+"meeting.start" = "Aufnahme starten";
+"meeting.stop" = "Stopp";
+"meeting.pause" = "Pause";
+"meeting.resume" = "Weiter";
+"meeting.discard" = "Verwerfen";
+"meeting.idle" = "Nimmt nicht auf";
+"meeting.segments" = "%d Segmente";
+"meeting.elapsed" = "Aufnahmezeit";
+"meeting.transcript" = "Transkript";
+"meeting.transcript.empty" = "Das erste Segment erscheint, sobald es transkribiert wurde.";
+"meeting.copy" = "Transkript kopieren";
+"meeting.segmentLength" = "Segmentlänge";
+"meeting.segmentLength.hint" = "Wie lange ein Stück ist, bevor es gesendet wird. Kürzere Stücke kommen schneller an.";
+"meeting.minutes" = "%d Min.";
+"meeting.recordCalls" = "Anrufe aufnehmen";
+"meeting.recordCalls.hint" = "Startet eine Aufnahme, sobald ein Telefon- oder VoIP-Anruf beginnt.";
+
+/* Verlauf */
+"history.title" = "Verlauf";
+"history.empty" = "Noch keine Transkripte";
+"history.copy" = "Kopieren";
+"history.delete" = "Löschen";
+"history.clearAll" = "Alles löschen";
+"history.pending" = "Gespeicherte Aufnahmen";
+"history.transcripts" = "Transkripte";
+"history.transcribeNow" = "Jetzt transkribieren";
+"history.deleteAll" = "Alle löschen";
+"history.confirmClear.title" = "Verlauf leeren?";
+"history.confirmClear.text" = "Alle Transkripte werden entfernt. Das lässt sich nicht rückgängig machen.";
+"history.confirmDeleteAll.title" = "Alle gespeicherten Aufnahmen löschen?";
+"history.confirmDeleteAll.text" = "Das Audio wird von diesem iPhone entfernt.";
+"history.meeting" = "Meeting-Aufnahme";
+"history.meeting.segments" = "%d Segmente";
+"history.cancel" = "Abbrechen";
+
+/* Einstellungen */
+"settings.title" = "Einstellungen";
+"settings.hosts" = "Hosts";
+"settings.hosts.hint" = "Füge den Computer hinzu, auf dem der Host läuft. Du kannst zwischen ihnen wechseln.";
+"settings.hosts.add" = "Host hinzufügen";
+"settings.hosts.active" = "In Verwendung";
+"settings.hosts.paired" = "Gekoppelt";
+"settings.hosts.notPaired" = "Nicht gekoppelt";
+"settings.hosts.remove" = "Entfernen";
+"settings.keyboard" = "Tastatur";
+"settings.language" = "App-Sprache";
+"settings.language.hint" = "Die Sprache der App. Das Diktat erkennt weiterhin die Sprache, die du sprichst.";
+"settings.language.system" = "System";
+"settings.retention" = "Aufbewahrungsdauer";
+"settings.retention.hint" = "Entfernt abgeschlossene Auftragsdaten und Verlaufsbelege, die älter als diese Frist sind. Transkripte werden nie gelöscht.";
+"settings.retention.never" = "Nie";
+"settings.retention.days" = "%d Tage";
+"settings.destination" = "Diktatziel";
+"settings.filler" = "Füllwörter entfernen";
+"settings.filler.hint" = "Entfernt Füllwörter wie äh, ähm, uh und um. Deutsche Wörter wie er bleiben unangetastet.";
+"settings.disconnect" = "Trennen";
+"settings.version" = "Version";
+
+/* Statusmeldungen */
+"ui.status.transcribed" = "Fertig";
+"ui.status.no_speech" = "Keine Sprache erkannt";
+"ui.status.busy" = "Ein anderer Auftrag läuft";
+"ui.status.no_audio" = "Es wurde kein Ton aufgenommen";
+"ui.status.offline" = "Der Host ist nicht erreichbar";
+"ui.status.checking" = "Prüfe…";
+"ui.status.ready" = "Host bereit";
+"ui.status.loading" = "Der Host lädt sein Modell";
+"ui.status.unknown" = "Nicht gekoppelt";
+"ui.error.copy" = "Kopieren in die Zwischenablage fehlgeschlagen";
+"ui.close" = "Schließen";
+"ui.back" = "Zurück";

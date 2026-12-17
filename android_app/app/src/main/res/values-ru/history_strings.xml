@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Строки, принадлежащие потоку работ по истории и отложенным записям.
+  У всех имён префикс `history_`, чтобы они не конфликтовали с
+  res/values/strings.xml или res/values/settings_strings.xml, которые
+  принадлежат другим потокам работ.
+-->
+<resources>
+    <!-- Сохранённые записи (отложенные неудачные отправки) -->
+    <string name="history_saved_section">Сохранённые записи (%1$d)</string>
+    <string name="history_transcribe_now">Распознать сейчас</string>
+    <string name="history_delete_all">Удалить все</string>
+    <string name="history_pending_duration_fmt">~%1$s</string>
+
+    <!-- Раздел транскрипций -->
+    <string name="history_transcripts_section">Транскрипции</string>
+    <string name="history_clear_all">Очистить всё</string>
+
+    <!-- Диалоги подтверждения -->
+    <string name="history_confirm_clear_title">Очистить все транскрипции?</string>
+    <string name="history_confirm_clear_text">Все сохранённые транскрипции будут удалены навсегда. Отменить это нельзя.</string>
+    <string name="history_confirm_delete_all_title">Удалить все сохранённые записи?</string>
+    <string name="history_confirm_delete_all_text">Все сохранённые записи, которые не удалось отправить, будут удалены навсегда. Отменить это нельзя.</string>
+
+    <!-- Общие действия -->
+    <string name="history_cancel">Отмена</string>
+    <string name="history_delete">Удалить</string>
+    <string name="history_send_to_phone">На телефон</string>
+    <string name="history_selected_count">Выбрано: %1$d</string>
+    <string name="history_clear_selection">Снять выделение</string>
+    <string name="history_transcribe_pc">ПК</string>
+    <string name="history_transcribe_phone">Телефон</string>
+    <string name="history_transcribe_notes">Заметки</string>
+</resources>

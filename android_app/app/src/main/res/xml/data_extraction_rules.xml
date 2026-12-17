@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <exclude domain="sharedpref" path="srs_secure_prefs.xml" />
+        <exclude domain="file" path="audio_chunks/" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="srs_settings.preferences_pb" />
+        <include domain="sharedpref" path="srs_history.preferences_pb" />
+    </device-transfer>
+</data-extraction-rules>

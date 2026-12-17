@@ -1,0 +1,1229 @@
+package com.srs.android.ui
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.srs.android.R
+import com.srs.android.SrsApplication
+import com.srs.android.audio.CallAppCatalog
+import com.srs.android.audio.CallMicAccess
+import com.srs.android.data.LocaleHelper
+import com.srs.android.data.NotesExporter
+import com.srs.android.data.SettingsStore
+import com.srs.android.overlay.FloatingBubbleService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/**
+ * Lightweight in-app settings surface: dictation target, keyboard setup,
+ * streaming toggle, language code, editable host/port/device, re-pair /
+ * disconnect.
+ *
+ * Most of the time the user lives on MainScreen. Settings opens via the
+ * overflow menu when the user wants to change the streaming mode, the
+ * language, where dictation lands (this phone vs the host PC), how to set the
+ * app up as a keyboard, or re-pair after the host's PIN expired/changed.
+ */
+@Composable
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+fun SettingsScreen(
+    vm: SrsViewModel,
+    onBack: () -> Unit,
+    onUnpair: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val language by vm.language.collectAsState(initial = "auto")
+    val host by vm.host.collectAsState()
+    val port by vm.port.collectAsState()
+    val deviceName by vm.deviceName.collectAsState()
+    val isPaired by vm.isPaired.collectAsState()
+    val outputDestination by vm.outputDestination.collectAsState("phone")
+    val hostOutputAllowed by vm.hostOutputAllowed.collectAsState(false)
+    val ignoredCallApps by vm.ignoredCallApps.collectAsState(emptySet())
+    val recordCalls by vm.recordCalls.collectAsState(false)
+    val pauseMediaOnRecord by vm.pauseMediaOnRecord.collectAsState(true)
+    val callAudioRetentionDays by vm.callAudioRetentionDays.collectAsState(30)
+    val callAudioMaxMb by vm.callAudioMaxMb.collectAsState(1024)
+    val sendingLogs by vm.settings.sendingLogs.collectAsState()
+    val sendingQuality by vm.settings.sendingQuality.collectAsState()
+    val keyboardHeightFraction by vm.keyboardHeightFraction.collectAsState()
+    val autoStart by vm.autoStart.collectAsState()
+    val livePreview by vm.livePreview.collectAsState()
+    val compactKeyboard by vm.compactKeyboard.collectAsState()
+    val metadataRetentionDays by vm.metadataRetentionDays.collectAsState()
+    val uiLanguage by vm.uiLanguage.collectAsState()
+    val fillerCleanup by vm.fillerCleanup.collectAsState()
+    val micTest by vm.micTest.collectAsState()
+    val bubbleEnabled by vm.floatingBubble.collectAsState(false)
+
+    var languageDraft by remember(language) { mutableStateOf(language) }
+
+    var hostDraft by remember(host) { mutableStateOf(host) }
+    var portDraft by remember(port) { mutableStateOf(port.toString()) }
+    var deviceDraft by remember(deviceName) { mutableStateOf(deviceName) }
+    var heightDraft by remember(keyboardHeightFraction) { mutableStateOf(keyboardHeightFraction) }
+
+    val context = LocalContext.current
+
+    // Changing the app language has to rebuild the whole UI. On Android 13+
+    // the platform does it for us; on older releases we recreate the Activity
+    // ourselves, because only the Activity can be rebuilt.
+    fun selectLanguage(tag: String) {
+        vm.setUiLanguage(tag)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            context.findActivity()?.recreate()
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    val app = SrsApplication.instance
+    val uiScope = rememberCoroutineScope()
+    var callExemptionEnabled by remember { mutableStateOf(CallMicAccess.isEnabled(context)) }
+    var overlayAllowed by remember { mutableStateOf(FloatingBubbleService.hasOverlayPermission(context)) }
+    var micAllowed by remember { mutableStateOf(FloatingBubbleService.hasMicPermission(context)) }
+    var callLogAllowed by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var contactsAllowed by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var showAppPicker by remember { mutableStateOf(false) }
+    var appList by remember { mutableStateOf<List<CallAppCatalog.AppChoice>>(emptyList()) }
+    var appQuery by remember { mutableStateOf("") }
+    var diagRecords by remember { mutableStateOf(0) }
+    var diagBytes by remember { mutableStateOf(0L) }
+    var callAudioBytes by remember { mutableStateOf(0L) }
+    var callAudioFiles by remember { mutableStateOf(0) }
+    // True while the user asked for the bubble and we are walking them through
+    // microphone and overlay permissions before the service may start. Saveable
+    // so rotating in the system permission screen does not lose the request.
+    var bubbleWanted by rememberSaveable { mutableStateOf(false) }
+    // True while the system "display over other apps" screen was opened for
+    // the enable flow. On return, a still-missing permission cancels the
+    // abandoned request instead of auto-enabling on a later unrelated grant.
+    var awaitingOverlay by rememberSaveable { mutableStateOf(false) }
+
+    fun refreshDiagStats() {
+        diagRecords = app.callDiagnostics.lineCount()
+        diagBytes = app.callDiagnostics.sizeBytes()
+    }
+    fun refreshCallAudioStats() {
+        uiScope.launch {
+            val (bytes, files) = withContext(Dispatchers.IO) {
+                app.callAudio.totalBytes() to app.callAudio.totalFileCount()
+            }
+            callAudioBytes = bytes
+            callAudioFiles = files
+        }
+    }
+    fun refreshPermissions() {
+        callExemptionEnabled = CallMicAccess.isEnabled(context)
+        overlayAllowed = FloatingBubbleService.hasOverlayPermission(context)
+        micAllowed = FloatingBubbleService.hasMicPermission(context)
+        callLogAllowed = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.READ_CALL_LOG
+        ) == PackageManager.PERMISSION_GRANTED
+        contactsAllowed = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+    val callMetadataLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { refreshPermissions() }
+    LaunchedEffect(showAppPicker) {
+        if (showAppPicker && appList.isEmpty()) {
+            appList = withContext(Dispatchers.IO) {
+                CallAppCatalog.launchableApps(context, ignoredCallApps)
+            }
+        }
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    resumed = true
+                    if (awaitingOverlay) {
+                        awaitingOverlay = false
+                        if (!FloatingBubbleService.hasOverlayPermission(context)) {
+                            bubbleWanted = false
+                        }
+                    }
+                    refreshPermissions()
+                }
+                Lifecycle.Event.ON_PAUSE -> resumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val openOverlaySettings: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        micAllowed = granted
+        if (!granted) {
+            bubbleWanted = false
+        } else if (bubbleWanted && !FloatingBubbleService.hasOverlayPermission(context)) {
+            // Continue straight to "display over other apps" after the mic grant.
+            overlayAllowed = false
+            awaitingOverlay = true
+            openOverlaySettings()
+        }
+    }
+
+    LaunchedEffect(resumed) {
+        // Poll only while the screen is actually resumed. While the system
+        // permission screen is on top, no binder polling and no FGS start can
+        // happen from the background.
+        if (!resumed) return@LaunchedEffect
+        refreshDiagStats()
+        refreshCallAudioStats()
+        while (true) {
+            refreshPermissions()
+            delay(1_000L)
+        }
+    }
+    LaunchedEffect(resumed, bubbleWanted, overlayAllowed, micAllowed) {
+        if (!resumed || !bubbleWanted || !overlayAllowed || !micAllowed) return@LaunchedEffect
+        bubbleWanted = false
+        // Persist first, then start, so a quick off-toggle can never race an
+        // old pending "on" preference into an unintended restart. If the
+        // service cannot be started, roll the preference back.
+        runCatching { vm.settings.setFloatingBubble(true) }
+        if (!FloatingBubbleService.start(context)) {
+            runCatching { vm.settings.setFloatingBubble(false) }
+            Toast.makeText(context, R.string.bubble_start_failed, Toast.LENGTH_LONG).show()
+        }
+    }
+    val enableBubble: () -> Unit = {
+        bubbleWanted = true
+        if (!micAllowed) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else if (!overlayAllowed) {
+            awaitingOverlay = true
+            openOverlaySettings()
+        }
+        // All permissions present: the resumed LaunchedEffect persists and starts.
+    }
+    val disableBubble: () -> Unit = {
+        bubbleWanted = false
+        vm.setFloatingBubble(false)
+        FloatingBubbleService.stop(context)
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.settings_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.ui_cd_back))
+                    }
+                },
+            )
+        },
+        modifier = modifier.fillMaxSize(),
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Section(stringResource(R.string.settings_dictation_target)) {
+                val effectiveDestination =
+                    if (outputDestination == "host" && !hostOutputAllowed) "phone" else outputDestination
+                RadioButtonRow(
+                    selected = effectiveDestination == "phone",
+                    title = stringResource(R.string.dictation_phone),
+                    subtitle = stringResource(R.string.dictation_phone_desc),
+                    onSelect = { vm.setOutputDestination("phone") },
+                )
+                RadioButtonRow(
+                    selected = effectiveDestination == "host",
+                    title = stringResource(R.string.dictation_host),
+                    subtitle = if (hostOutputAllowed) stringResource(R.string.dictation_host_desc)
+                    else stringResource(R.string.dictation_host_not_allowed),
+                    onSelect = { if (hostOutputAllowed) vm.setOutputDestination("host") },
+                    enabled = hostOutputAllowed,
+                )
+                RadioButtonRow(
+                    selected = effectiveDestination == "notes",
+                    title = stringResource(R.string.dictation_notes),
+                    subtitle = stringResource(R.string.dictation_notes_desc),
+                    onSelect = { vm.setOutputDestination("notes") },
+                )
+            }
+
+            Section(stringResource(R.string.settings_recording_section)) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_pause_media)) },
+                    supportingContent = { Text(stringResource(R.string.settings_pause_media_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = pauseMediaOnRecord,
+                            onCheckedChange = { vm.setPauseMediaOnRecord(it) },
+                        )
+                    },
+                )
+            }
+
+            Section(stringResource(R.string.settings_call_recording_section)) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.meeting_record_calls)) },
+                    supportingContent = { Text(stringResource(R.string.meeting_record_calls_desc)) },
+                    trailingContent = {
+                        Switch(checked = recordCalls, onCheckedChange = { vm.setRecordCalls(it) })
+                    },
+                )
+                if (!callExemptionEnabled) {
+                    // Android silences the microphone in call mode without the
+                    // accessibility-service exemption; recording would be silent.
+                    Text(
+                        stringResource(R.string.settings_call_mic_disabled),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.settings_call_mic_open))
+                    }
+                }
+                Text(
+                    stringResource(R.string.settings_call_apps_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    stringResource(R.string.settings_call_apps_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                if (ignoredCallApps.isEmpty()) {
+                    Text(
+                        stringResource(R.string.settings_no_ignored_call_apps),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                } else {
+                    ignoredCallApps
+                        .sortedBy { (CallAppCatalog.appLabel(context, it) ?: it).lowercase() }
+                        .forEach { pkg ->
+                            val label = CallAppCatalog.appLabel(context, pkg) ?: pkg
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(label, style = MaterialTheme.typography.bodyMedium)
+                                    if (label != pkg) {
+                                        Text(
+                                            pkg,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { vm.unignoreCallApp(pkg) }) {
+                                    Text(stringResource(R.string.settings_remove))
+                                }
+                            }
+                        }
+                    TextButton(onClick = { vm.clearIgnoredCallApps() }) {
+                        Text(stringResource(R.string.settings_clear_ignored_call_apps))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { showAppPicker = true }) {
+                        Text(stringResource(R.string.settings_call_apps_choose))
+                    }
+                }
+                Text(
+                    stringResource(R.string.settings_call_metadata_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    stringResource(R.string.settings_call_metadata_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                Text(
+                    stringResource(
+                        R.string.settings_call_metadata_status,
+                        stringResource(if (callLogAllowed) R.string.yes else R.string.no),
+                        stringResource(if (contactsAllowed) R.string.yes else R.string.no),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                if (!callLogAllowed || !contactsAllowed) {
+                    OutlinedButton(
+                        onClick = {
+                            callMetadataLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_CALL_LOG,
+                                    Manifest.permission.READ_CONTACTS,
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.settings_call_metadata_grant))
+                    }
+                }
+            }
+
+            Section(stringResource(R.string.settings_call_audio_title)) {
+                Text(
+                    stringResource(R.string.settings_call_audio_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                Text(
+                    stringResource(
+                        R.string.settings_call_audio_usage,
+                        formatCallAudioSize(callAudioBytes),
+                        callAudioFiles,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    stringResource(R.string.settings_call_audio_retention),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (days in listOf(30, 90, 180, 365, 0)) {
+                        val label = if (days == 0) {
+                            stringResource(R.string.settings_retention_never)
+                        } else {
+                            stringResource(R.string.settings_retention_days, days)
+                        }
+                        if (callAudioRetentionDays == days) {
+                            Button(onClick = {}) { Text(label) }
+                        } else {
+                            OutlinedButton(onClick = {
+                                uiScope.launch {
+                                    vm.updateCallAudioRetentionDays(days)
+                                    refreshCallAudioStats()
+                                }
+                            }) { Text(label) }
+                        }
+                    }
+                }
+                Text(
+                    stringResource(R.string.settings_call_audio_limit),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (mb in listOf(100, 250, 500, 1024, 2048, 5120, 0)) {
+                        val label = if (mb == 0) {
+                            stringResource(R.string.settings_call_audio_unlimited)
+                        } else {
+                            callAudioLimitLabel(mb)
+                        }
+                        if (callAudioMaxMb == mb) {
+                            Button(onClick = {}) { Text(label) }
+                        } else {
+                            OutlinedButton(onClick = {
+                                uiScope.launch {
+                                    vm.updateCallAudioMaxMb(mb)
+                                    refreshCallAudioStats()
+                                }
+                            }) { Text(label) }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        uiScope.launch {
+                            vm.clearCallAudioNow()
+                            refreshCallAudioStats()
+                            Toast.makeText(
+                                context,
+                                R.string.settings_call_audio_cleared,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_call_audio_clear))
+                }
+            }
+
+            Section(stringResource(R.string.settings_call_diagnostics_title)) {
+                Text(
+                    stringResource(R.string.settings_call_diagnostics_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                if (diagRecords == 0) {
+                    Text(
+                        stringResource(R.string.settings_call_diagnostics_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                } else {
+                    Text(
+                        stringResource(
+                            R.string.settings_call_diagnostics_stats,
+                            diagRecords,
+                            (diagBytes / 1024L).coerceAtLeast(1L).toInt(),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            uiScope.launch {
+                                val text = withContext(Dispatchers.IO) {
+                                    app.callDiagnostics.loadText()
+                                }
+                                if (text.isBlank()) {
+                                    Toast.makeText(
+                                        context,
+                                        R.string.settings_call_diagnostics_empty,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    val ok = runCatching {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                            as ClipboardManager
+                                        cm.setPrimaryClip(
+                                            ClipData.newPlainText("VoxNote call diagnostics", text)
+                                        )
+                                        true
+                                    }.getOrDefault(false)
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) R.string.settings_call_diagnostics_copied
+                                        else R.string.settings_call_diagnostics_failed,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.ui_copy))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            uiScope.launch {
+                                val text = withContext(Dispatchers.IO) {
+                                    app.callDiagnostics.loadText()
+                                }
+                                if (text.isBlank()) {
+                                    Toast.makeText(
+                                        context,
+                                        R.string.settings_call_diagnostics_empty,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    val name = withContext(Dispatchers.IO) {
+                                        NotesExporter.saveCallDiagnosticsToDownloads(
+                                            context, text, System.currentTimeMillis()
+                                        )
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (name != null) {
+                                            context.getString(
+                                                R.string.settings_call_diagnostics_exported, name
+                                            )
+                                        } else {
+                                            context.getString(R.string.settings_call_diagnostics_failed)
+                                        },
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    refreshDiagStats()
+                                }
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.settings_call_diagnostics_export))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            app.callDiagnostics.clear()
+                            refreshDiagStats()
+                        },
+                    ) {
+                        Text(stringResource(R.string.ui_clear))
+                    }
+                }
+            }
+
+            Section(stringResource(R.string.settings_keyboard_setup)) {
+                Button(
+                    onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.enable_srs_voice_input))
+                }
+                Text(
+                    stringResource(R.string.keyboard_step_two),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+            }
+
+            Section(stringResource(R.string.kb_settings_section)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.kb_settings_height),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "${(heightDraft * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+                Slider(
+                    value = heightDraft,
+                    onValueChange = { heightDraft = it },
+                    onValueChangeFinished = { vm.setKeyboardHeightFraction(heightDraft) },
+                    valueRange = 0.15f..0.55f,
+                    steps = 39,
+                    enabled = !compactKeyboard,
+                )
+                Text(
+                    stringResource(R.string.kb_settings_height_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.kb_settings_compact)) },
+                    supportingContent = { Text(stringResource(R.string.kb_settings_compact_desc)) },
+                    trailingContent = {
+                        Switch(checked = compactKeyboard, onCheckedChange = { vm.setCompactKeyboard(it) })
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.kb_settings_autostart)) },
+                    supportingContent = { Text(stringResource(R.string.kb_settings_autostart_desc)) },
+                    trailingContent = {
+                        Switch(checked = autoStart, onCheckedChange = { vm.setAutoStart(it) })
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.kb_settings_livepreview)) },
+                    supportingContent = { Text(stringResource(R.string.kb_settings_livepreview_desc)) },
+                    trailingContent = {
+                        Switch(checked = livePreview, onCheckedChange = { vm.setLivePreview(it) })
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.kb_settings_filler)) },
+                    supportingContent = { Text(stringResource(R.string.kb_settings_filler_desc)) },
+                    trailingContent = {
+                        Switch(checked = fillerCleanup, onCheckedChange = { vm.setFillerCleanup(it) })
+                    },
+                )
+            }
+
+            Section(stringResource(R.string.settings_bubble_section)) {
+                Text(
+                    stringResource(R.string.settings_bubble_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_bubble_toggle)) },
+                    supportingContent = {
+                        Text(
+                            stringResource(
+                                if (bubbleEnabled) R.string.settings_bubble_on
+                                else R.string.settings_bubble_off
+                            )
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = bubbleEnabled,
+                            onCheckedChange = { want ->
+                                if (want) enableBubble() else disableBubble()
+                            },
+                        )
+                    },
+                )
+                if (!micAllowed) {
+                    Text(
+                        stringResource(R.string.settings_bubble_needs_mic),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (!overlayAllowed) {
+                    Text(
+                        stringResource(R.string.settings_bubble_needs_overlay),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Button(
+                        onClick = {
+                            // This standalone button only grants the permission;
+                            // it must not turn an abandoned enable request back on.
+                            bubbleWanted = false
+                            awaitingOverlay = false
+                            openOverlaySettings()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.settings_bubble_open_overlay))
+                    }
+                }
+                if (callExemptionEnabled) {
+                    Text(
+                        stringResource(R.string.settings_bubble_insert_on),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Text(
+                        stringResource(R.string.settings_bubble_needs_accessibility),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.settings_bubble_open_accessibility))
+                    }
+                }
+            }
+
+            Section(stringResource(R.string.settings_ui_language)) {
+                Text(
+                    stringResource(R.string.settings_ui_language_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    LanguageButton(
+                        label = stringResource(R.string.settings_ui_language_system),
+                        selected = uiLanguage == LocaleHelper.SYSTEM,
+                    ) { selectLanguage(LocaleHelper.SYSTEM) }
+                    for (tag in LocaleHelper.SUPPORTED) {
+                        LanguageButton(
+                            label = stringResource(languageLabelFor(tag)),
+                            selected = uiLanguage == tag,
+                        ) { selectLanguage(tag) }
+                    }
+                }
+            }
+
+            Section(stringResource(R.string.connection)) {
+                OutlinedTextField(
+                    value = hostDraft,
+                    onValueChange = { hostDraft = it },
+                    label = { Text(stringResource(R.string.host)) },
+                    placeholder = { Text("192.168.1.50") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = portDraft,
+                    onValueChange = { portDraft = it.filter(Char::isDigit).take(5) },
+                    label = { Text(stringResource(R.string.port)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = deviceDraft,
+                    onValueChange = { deviceDraft = it },
+                    label = { Text(stringResource(R.string.device_name)) },
+                    placeholder = { Text("android") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.paired),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        stringResource(if (isPaired) R.string.yes else R.string.no),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    )
+                    Spacer(Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            vm.setHostPortDevice(
+                                h = hostDraft,
+                                p = portDraft.toIntOrNull() ?: port,
+                                d = deviceDraft,
+                            )
+                        },
+                        enabled = hostDraft.isNotBlank(),
+                    ) {
+                        Text(stringResource(R.string.save_connection))
+                    }
+                    OutlinedButton(onClick = onUnpair, enabled = isPaired) {
+                        Text(stringResource(R.string.disconnect))
+                    }
+                }
+            }
+
+            Section(stringResource(R.string.ui_section_language)) {
+                OutlinedTextField(
+                    value = languageDraft,
+                    onValueChange = { languageDraft = it.take(8).lowercase() },
+                    label = { Text(stringResource(R.string.ui_language_label_history_only)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row {
+                    Button(onClick = { vm.setLanguage(languageDraft) }) {
+                        Text(stringResource(R.string.ui_save_language))
+                    }
+                }
+            }
+
+            Section(stringResource(R.string.ui_section_chunk_length)) {
+                Text(
+                    stringResource(R.string.ui_chunk_length_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                val chunk by vm.chunkMillis.collectAsState()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (opt in listOf(2000, 4000, 8000)) {
+                        val selected = chunk == opt
+                        OutlinedButton(
+                            onClick = { vm.setChunkMillis(opt) },
+                            enabled = !selected,
+                        ) {
+                            Text("${opt / 1000}s")
+                        }
+                    }
+                }
+            }
+
+            Section(stringResource(R.string.settings_call_mic)) {
+                Text(
+                    stringResource(R.string.settings_call_mic_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    stringResource(
+                        if (callExemptionEnabled) R.string.settings_call_mic_enabled
+                        else R.string.settings_call_mic_disabled
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (callExemptionEnabled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.error,
+                )
+                Button(
+                    onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_call_mic_open))
+                }
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:${context.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_call_mic_app_info))
+                }
+                if (!callExemptionEnabled) {
+                    Text(
+                        stringResource(R.string.settings_call_mic_restricted),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                }
+            }
+
+            Section(stringResource(R.string.ui_section_mic_test)) {
+                Text(
+                    stringResource(R.string.ui_mic_test_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { vm.runMicTest() },
+                        enabled = micTest !is SrsViewModel.MicTest.Running,
+                    ) {
+                        Text(
+                            if (micTest is SrsViewModel.MicTest.Running) {
+                                stringResource(R.string.ime_recording)
+                            } else {
+                                stringResource(R.string.ui_test_microphone_3s)
+                            }
+                        )
+                    }
+                    if (micTest is SrsViewModel.MicTest.Done || micTest is SrsViewModel.MicTest.Failed) {
+                        OutlinedButton(onClick = { vm.clearMicTest() }) {
+                            Text(stringResource(R.string.ui_clear))
+                        }
+                    }
+                }
+                when (val result = micTest) {
+                    SrsViewModel.MicTest.Idle -> Unit
+                    SrsViewModel.MicTest.Running -> Text(
+                        stringResource(R.string.ui_listening_speak_normally),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    is SrsViewModel.MicTest.Done -> Text(
+                        if (result.peak > 0)
+                            stringResource(
+                                R.string.ui_mic_ok,
+                                result.peak,
+                                result.source,
+                                if (result.inCall) stringResource(R.string.ui_mic_call_active) else "",
+                                if (result.callExemptionEnabled) stringResource(R.string.ui_toggle_on)
+                                else stringResource(R.string.ui_toggle_off),
+                            )
+                        else
+                            stringResource(
+                                R.string.ui_mic_no_signal,
+                                result.source,
+                                if (result.inCall) stringResource(R.string.ui_mic_call_active) else "",
+                                if (result.callExemptionEnabled) stringResource(R.string.ui_toggle_on)
+                                else stringResource(R.string.ui_toggle_off),
+                            ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (result.peak > 0) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.error,
+                    )
+                    is SrsViewModel.MicTest.Failed -> Text(
+                        stringResource(R.string.ui_mic_test_failed, result.message),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            Section(stringResource(R.string.settings_retention)) {
+                Text(
+                    stringResource(R.string.settings_retention_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (days in listOf(30, 90, 180)) {
+                        RetentionButton(days, metadataRetentionDays) { vm.setMetadataRetentionDays(it) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (days in listOf(365, 0)) {
+                        RetentionButton(days, metadataRetentionDays) { vm.setMetadataRetentionDays(it) }
+                    }
+                }
+            }
+
+            Section(stringResource(R.string.ui_section_diagnostic_sharing)) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.ui_send_debug_logs)) },
+                    supportingContent = {
+                        Text(stringResource(R.string.ui_send_debug_logs_desc))
+                    },
+                    trailingContent = {
+                        Switch(checked = sendingLogs, onCheckedChange = { vm.setSendingLogs(it) })
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.ui_send_quality_reports)) },
+                    supportingContent = {
+                        Text(stringResource(R.string.ui_send_quality_reports_desc))
+                    },
+                    trailingContent = {
+                        Switch(checked = sendingQuality, onCheckedChange = { vm.setSendingQuality(it) })
+                    },
+                )
+            }
+
+            // The build number, so a bug report says which APK is installed.
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.settings_version)) },
+                supportingContent = { Text(appVersionText(context)) },
+            )
+        }
+    }
+
+    if (showAppPicker) {
+        val query = appQuery.trim().lowercase()
+        val filteredApps = if (query.isEmpty()) appList else appList.filter {
+            it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query)
+        }
+        AlertDialog(
+            onDismissRequest = { showAppPicker = false },
+            title = { Text(stringResource(R.string.settings_call_apps_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = appQuery,
+                        onValueChange = { appQuery = it },
+                        label = { Text(stringResource(R.string.settings_call_apps_search)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (appList.isEmpty()) {
+                        Text(
+                            stringResource(R.string.settings_call_apps_none),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        )
+                    } else if (filteredApps.isEmpty()) {
+                        Text(
+                            stringResource(R.string.settings_call_apps_none),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            items(filteredApps, key = { it.packageName }) { choice ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            choice.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            choice.packageName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = choice.packageName !in ignoredCallApps,
+                                        onCheckedChange = { record ->
+                                            if (record) vm.unignoreCallApp(choice.packageName)
+                                            else vm.ignoreCallApp(choice.packageName)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAppPicker = false }) {
+                    Text(stringResource(R.string.settings_close))
+                }
+            },
+        )
+    }
+}
+
+private fun formatCallAudioSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L ->
+        String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L ->
+        String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${(bytes / 1024L).coerceAtLeast(1L)} KB"
+    else -> "$bytes B"
+}
+
+private fun callAudioLimitLabel(mb: Int): String =
+    if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
+
+/** "1.1 (2)" - the version name and the version code. */
+private fun appVersionText(context: Context): String = try {
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    val name = info.versionName ?: "?"
+    val code = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        info.longVersionCode.toString()
+    } else {
+        @Suppress("DEPRECATION") info.versionCode.toString()
+    }
+    "$name ($code)"
+} catch (_: Exception) {
+    "?"
+}
+
+@Composable
+private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        content()
+    }
+}
+
+/** Maps a language tag to the string that shows that language's own name. */
+private fun languageLabelFor(tag: String): Int = when (tag) {
+    "de" -> R.string.settings_ui_language_de
+    "ru" -> R.string.settings_ui_language_ru
+    "uk" -> R.string.settings_ui_language_uk
+    else -> R.string.settings_ui_language_en
+}
+
+/**
+ * One app-language option. The selected one is disabled so the row shows
+ * where the app currently is without an extra "selected" indicator.
+ */
+@Composable
+private fun LanguageButton(label: String, selected: Boolean, onSelect: () -> Unit) {
+    OutlinedButton(onClick = onSelect, enabled = !selected) {
+        Text(label)
+    }
+}
+
+@Composable
+private fun RetentionButton(days: Int, selected: Int, onSelect: (Int) -> Unit) {
+    OutlinedButton(onClick = { onSelect(days) }, enabled = days != selected) {
+        Text(
+            if (days == 0) stringResource(R.string.settings_retention_never)
+            else stringResource(R.string.settings_retention_days, days)
+        )
+    }
+}
+
+@Composable
+private fun RadioButtonRow(
+    selected: Boolean,
+    title: String,
+    subtitle: String,
+    onSelect: () -> Unit,
+    enabled: Boolean = true,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                onClick = onSelect,
+            )
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onSelect, enabled = enabled)
+        Spacer(Modifier.width(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.7f else 0.38f),
+            )
+        }
+    }
+}

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings owned by the History/pending-recordings workstream.
+  All names are prefixed `history_` so they never collide with
+  res/values/strings.xml or res/values/settings_strings.xml, which other
+  workstreams own.
+-->
+<resources>
+    <!-- Saved recordings (parked failed uploads) -->
+    <string name="history_saved_section">Saved recordings (%1$d)</string>
+    <string name="history_transcribe_now">Transcribe now</string>
+    <string name="history_delete_all">Delete all</string>
+    <string name="history_pending_duration_fmt">~%1$s</string>
+
+    <!-- Transcripts section -->
+    <string name="history_transcripts_section">Transcripts</string>
+    <string name="history_clear_all">Clear all</string>
+
+    <!-- Confirmation dialogs -->
+    <string name="history_confirm_clear_title">Clear all transcripts?</string>
+    <string name="history_confirm_clear_text">This permanently removes every saved transcript. This can\'t be undone.</string>
+    <string name="history_confirm_delete_all_title">Delete all saved recordings?</string>
+    <string name="history_confirm_delete_all_text">This permanently deletes every saved recording that could not be uploaded. This can\'t be undone.</string>
+
+    <!-- Shared actions -->
+    <string name="history_cancel">Cancel</string>
+    <string name="history_delete">Delete</string>
+    <string name="history_send_to_phone">To phone</string>
+    <string name="history_selected_count">%1$d selected</string>
+    <string name="history_clear_selection">Clear selection</string>
+    <string name="history_transcribe_pc">PC</string>
+    <string name="history_transcribe_phone">Phone</string>
+    <string name="history_transcribe_notes">Notes</string>
+</resources>

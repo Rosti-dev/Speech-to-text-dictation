@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VoxNote</string>
+    <string name="ime_name">VoxNote Keyboard</string>
+    <string name="ime_subtype">Voice transcription</string>
+    <string name="ime_pair_to_continue">Open VoxNote to pair with the host first.</string>
+    <string name="ime_mic_permission_needed">Microphone permission needed - opening app…</string>
+    <string name="ime_return_to_keyboard">Return here and re-select VoxNote Keyboard as your keyboard</string>
+    <string name="ime_working">Working…</string>
+    <string name="ime_switch_keyboard">Switch keyboard</string>
+    <string name="ime_hide_keyboard">Hide keyboard</string>
+    <string name="ime_host_online">Host online</string>
+    <string name="ime_host_loading">Host loading model…</string>
+    <string name="ime_host_offline">Host offline</string>
+    <string name="ime_host_checking">Checking…</string>
+    <string name="ime_pair_again">Pair again</string>
+    <string name="ime_to_phone">To: Phone</string>
+    <string name="ime_to_pc">To: PC</string>
+    <string name="ime_batch">Batch</string>
+    <string name="ime_stream">Stream</string>
+    <string name="ime_no_other_keyboard">No other keyboard enabled - opening keyboard settings</string>
+    <string name="ime_start_recording">Start recording</string>
+    <string name="ime_stop_recording">Stop recording</string>
+    <string name="ime_start_meeting">Start a meeting recording</string>
+    <string name="ime_meeting_started">Meeting recording started - the keyboard can be closed</string>
+    <string name="ime_meeting_stopped">Meeting recording stopped</string>
+    <string name="ime_meeting_busy">Another recording is already running</string>
+    <string name="cancel_recording">Cancel recording</string>
+    <string name="recording_discarded">Canceled - recording discarded</string>
+    <string name="recording_cancel_unavailable">Cannot cancel now - final upload may have started</string>
+    <string name="ime_backspace">Backspace</string>
+    <string name="ime_space_key">space</string>
+    <string name="ime_cursor_hint">Hold and slide to move the cursor</string>
+    <string name="ime_saved_for_retry">Saved - will retry automatically</string>
+    <string name="ime_retrying">Retrying to send… (%1$d/%2$d)</string>
+    <string name="ime_recovered_sent">Sent a saved recording</string>
+    <string name="ime_ready">Ready</string>
+    <string name="ime_recording">Recording…</string>
+    <string name="ime_recording_offline">Host offline - recording, will send when it\'s back</string>
+    <string name="ime_recording_host_loading">Host loading its model - recording, will send when ready</string>
+    <string name="ime_recording_unanchored">Recording… (backgrounding may stop audio)</string>
+    <string name="ime_uploading">Uploading…</string>
+    <string name="ime_no_speech">No speech detected - try again</string>
+    <string name="ime_no_speech_silent">No speech - the microphone delivered silence. Check mic mute/privacy, then retry.</string>
+    <string name="ime_mic_muted">Microphone is muted in the system - unmute it before speaking</string>
+    <string name="ime_call_active">Call active - Android may mute this app\'s mic</string>
+    <string name="accessibility_service_label">VoxNote call audio and text insertion</string>
+    <string name="accessibility_service_description">Keeps dictation working during phone and VoIP calls. Inserts the floating mic button\'s transcript into the focused text field. During a call it may read the active call app\'s visible call-screen text (for example the caller name) to label the call note and collect local call diagnostics; it skips editable and password fields and performs no gestures.</string>
+    <string name="settings_call_mic">Calls and floating mic insertion</string>
+    <string name="settings_call_mic_desc">Android gives an active call the microphone and silences other apps. This accessibility service provides Android\'s documented call-capture exemption. It also inserts the floating mic button\'s transcript into the focused field and, during calls, reads the active call app\'s visible call-screen text for caller labels and local diagnostics. Bubble field content is never stored or sent; call-screen text is saved only in local call diagnostics. It performs no gestures.</string>
+    <string name="settings_call_mic_open">Open accessibility settings</string>
+    <string name="settings_call_mic_enabled">Enabled - call capture and automatic insertion can run</string>
+    <string name="settings_call_mic_disabled">Not enabled - calls silence dictation and bubble text is not inserted automatically</string>
+    <string name="settings_call_mic_restricted">If “VoxNote call audio and text insertion” is greyed out or missing, open App info → ⋮ → Allow restricted settings (Android 13+), then try again.</string>
+    <string name="settings_call_mic_app_info">Open app info</string>
+    <string name="ime_host_unreachable">Host unreachable - check pairing</string>
+    <string name="ime_history">History</string>
+    <string name="ime_enter_key">Enter</string>
+
+    <!-- Main screen -->
+    <string name="main_title">VoxNote Dictation</string>
+    <string name="streaming_mode">Streaming mode</string>
+    <string name="streaming_mode_desc">When ON, audio is uploaded in ~4s chunks and transcription rolls in near real-time. When OFF, the whole utterance is sent at once on stop.</string>
+    <string name="show_debug_log">Show debug log</string>
+
+    <!-- Settings: dictation target -->
+    <string name="settings_dictation_target">Dictation target</string>
+    <string name="dictation_phone">This phone</string>
+    <string name="dictation_phone_desc">Text is committed into the phone\'s focused field.</string>
+    <string name="dictation_host">Host PC</string>
+    <string name="dictation_host_desc">The host pastes into its active desktop window; the phone skips local commit.</string>
+
+    <!-- Settings: keyboard setup -->
+    <string name="settings_keyboard_setup">Keyboard setup</string>
+    <string name="enable_srs_voice_input">Enable VoxNote Keyboard</string>
+    <string name="keyboard_step_two">Then switch to it from the system keyboard picker (tap the globe/spacebar key on any text field).</string>
+
+    <!-- Settings: connection edit -->
+    <string name="connection">Connection</string>
+    <string name="host">Host</string>
+    <string name="port">Port</string>
+    <string name="device_name">Device name</string>
+    <string name="save_connection">Save connection</string>
+    <string name="disconnect">Disconnect</string>
+
+    <!-- Settings: labels -->
+    <string name="settings_title">Settings</string>
+    <string name="history_title">History</string>
+    <string name="paired">Paired</string>
+    <string name="yes">yes</string>
+    <string name="no">no</string>
+
+    <!-- History empty -->
+    <string name="no_transcripts_yet">No transcripts yet</string>
+
+    <!-- Meeting recorder -->
+    <string name="meeting_notification_title">Meeting recording</string>
+    <string name="meeting_notification_text">Recording continues with the screen off</string>
+    <string name="meeting_title">Meeting recorder</string>
+    <string name="meeting_desc">Records a long session in segments. Every segment is sent on its own, so a failure never loses more than one part. Recording keeps running with the screen off.</string>
+    <string name="meeting_start">Start meeting recording</string>
+    <string name="meeting_stop">Stop</string>
+    <string name="meeting_pause">Pause</string>
+    <string name="meeting_resume">Resume</string>
+    <string name="meeting_discard">Discard</string>
+    <string name="meeting_idle">Not recording</string>
+    <string name="meeting_segments">%1$d segments</string>
+    <string name="meeting_transcript">Meeting transcript</string>
+    <string name="meeting_waiting_first_segment">The first segment appears after it has been transcribed.</string>
+    <string name="meeting_copy">Copy transcript</string>
+    <string name="meeting_copied">Transcript copied</string>
+    <string name="meeting_segment_length">Segment length</string>
+    <string name="meeting_segment_length_desc">How long one piece is before it is sent. Shorter pieces arrive sooner and lose less when something fails.</string>
+    <string name="meeting_segment_minutes">%1$d min</string>
+    <string name="meeting_record_calls">Record calls</string>
+    <string name="meeting_record_calls_desc">Starts a recording automatically when a phone or VoIP call starts. It needs the microphone exemption above and keeps a small notification while it is armed.</string>
+    <string name="meeting_call_detected">Call detected - recording started</string>
+    <string name="meeting_call_ended">Call ended - recording stopped</string>
+    <string name="meeting_mode">Mode</string>
+    <string name="meeting_mode_dictation">Dictation</string>
+    <string name="meeting_mode_meeting">Meeting</string>
+
+    <!-- Settings: app language (UI), not the transcription language -->
+    <string name="settings_ui_language">App language</string>
+    <string name="settings_ui_language_desc">Language of the app and the keyboard. Dictation still transcribes in the language you speak.</string>
+    <string name="settings_ui_language_system">System</string>
+    <string name="settings_ui_language_en">English</string>
+    <string name="settings_ui_language_de">Deutsch</string>
+    <string name="settings_ui_language_ru">Русский</string>
+    <string name="settings_ui_language_uk">Українська</string>
+
+    <!-- Settings: about -->
+    <string name="settings_version">Version</string>
+
+    <!-- History: meeting groups -->
+    <string name="history_meeting_title">Meeting recording</string>
+    <string name="history_meeting_segments">%1$d segments</string>
+    <string name="history_meeting_copy">Copy the whole meeting</string>
+
+    <!-- Pairing errors -->
+    <string name="pair_error_auth">Wrong PIN or host rejected the request - check the PIN and host address</string>
+    <string name="pair_error_reach">Cannot reach the host - check the IP/port and Wi-Fi</string>
+    <string name="pair_error_detail_label">Details</string>
+    <string name="dictation_host_not_allowed">The host has not allowed remote typing for this device.</string>
+    <string name="ime_remote_not_allowed">Host has not allowed remote typing for this device</string>
+    <string name="dictation_notes">Notes</string>
+    <string name="dictation_notes_desc">Transcripts are saved as notes instead of being typed.</string>
+    <string name="ime_to_notes">To: Notes</string>
+    <string name="ime_saved_to_notes">Saved to Notes</string>
+    <string name="call_notification_title">Call recording</string>
+    <string name="call_notification_text">Automatically recorded; transcript goes to Notes</string>
+    <string name="notif_stop">Stop</string>
+    <string name="notif_cancel">Cancel</string>
+    <string name="notif_ignore_app">Ignore this app</string>
+
+    <!-- Floating microphone bubble -->
+    <string name="bubble_cd_idle">VoxNote floating mic. Tap to dictate, drag to move.</string>
+    <string name="bubble_cd_recording">Recording. Tap to stop.</string>
+    <string name="bubble_cd_working">Transcribing.</string>
+    <string name="bubble_cd_done">Inserted.</string>
+    <string name="bubble_notif_channel">Floating mic</string>
+    <string name="bubble_notif_title_idle">Floating mic ready</string>
+    <string name="bubble_notif_title_recording">Recording dictation</string>
+    <string name="bubble_notif_title_working">Transcribing dictation</string>
+    <string name="bubble_notif_text_idle">Tap the circle over any app to dictate</string>
+    <string name="bubble_notif_text_recording">Tap the circle to stop</string>
+    <string name="bubble_notif_text_working">Uploading to the host</string>
+    <string name="bubble_notif_turn_off">Turn off</string>
+    <string name="bubble_insert_failed">Could not insert automatically. The transcript is saved in History.</string>
+    <string name="bubble_start_failed">Floating mic could not start. Check permissions and try again.</string>
+    <string name="bubble_busy">Another recording is already active.</string>
+    <string name="ime_choose_keyboard">Choose a keyboard</string>
+
+    <!-- Call recording notes and notification -->
+    <string name="notif_abort_call">Abort rec</string>
+    <string name="notes_call_with">With: %1$s</string>
+    <string name="notes_call_unknown">Unknown</string>
+    <string name="notes_call_audio_kept">Audio kept: %1$d part(s), %2$s</string>
+    <string name="notes_call_play">Play</string>
+    <string name="notes_call_stop_audio">Stop</string>
+    <string name="notes_call_no_text">No speech transcribed.</string>
+    <string name="notes_call_audio_failed">Could not play call audio</string>
+    <string name="notes_call_transcribe">Transcribe</string>
+    <string name="notes_call_transcribing">Transcribing…</string>
+    <string name="call_transcribe_done">Call transcribed</string>
+    <string name="call_transcribe_failed">Call transcription failed: %1$s</string>
+    <string name="call_transcribe_no_speech">No speech found in call audio</string>
+    <string name="call_transcribe_no_audio">Call audio files are missing</string>
+    <string name="call_needs_accessibility">Call recording needs the VoxNote accessibility service. Enable it in Settings.</string>
+</resources>

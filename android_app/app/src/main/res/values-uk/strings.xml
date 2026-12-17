@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VoxNote</string>
+    <string name="ime_name">VoxNote Голосове введення</string>
+    <string name="ime_subtype">Голосова транскрипція</string>
+    <string name="ime_pair_to_continue">Спочатку відкрийте VoxNote і виконайте сполучення з хостом.</string>
+    <string name="ime_mic_permission_needed">Потрібен дозвіл на мікрофон - відкриваємо застосунок…</string>
+    <string name="ime_return_to_keyboard">Поверніться сюди й знову виберіть VoxNote Голосове введення як клавіатуру</string>
+    <string name="ime_working">Виконується…</string>
+    <string name="ime_switch_keyboard">Змінити клавіатуру</string>
+    <string name="ime_hide_keyboard">Сховати клавіатуру</string>
+    <string name="ime_host_online">Хост у мережі</string>
+    <string name="ime_host_loading">Хост завантажує модель…</string>
+    <string name="ime_host_offline">Хост не в мережі</string>
+    <string name="ime_host_checking">Перевірка…</string>
+    <string name="ime_pair_again">Сполучити знову</string>
+    <string name="ime_to_phone">Куди: телефон</string>
+    <string name="ime_to_pc">Куди: ПК</string>
+    <string name="ime_batch">Batch</string>
+    <string name="ime_stream">Stream</string>
+    <string name="ime_no_other_keyboard">Інших клавіатур не ввімкнено - відкриваємо налаштування клавіатури</string>
+    <string name="ime_start_recording">Почати запис</string>
+    <string name="ime_stop_recording">Зупинити запис</string>
+    <string name="ime_start_meeting">Почати запис зустрічі</string>
+    <string name="ime_meeting_started">Запис зустрічі почався - клавіатуру можна закрити</string>
+    <string name="ime_meeting_stopped">Запис зустрічі зупинено</string>
+    <string name="ime_meeting_busy">Триває інший запис</string>
+    <string name="cancel_recording">Скасувати запис</string>
+    <string name="recording_discarded">Скасовано - запис відкинуто</string>
+    <string name="recording_cancel_unavailable">Зараз не можна скасувати - можливо, фінальне надсилання вже почалося</string>
+    <string name="ime_backspace">Видалити</string>
+    <string name="ime_space_key">пробіл</string>
+    <string name="ime_cursor_hint">Утримуйте й проведіть, щоб перемістити курсор</string>
+    <string name="ime_saved_for_retry">Збережено - надішлемо повторно автоматично</string>
+    <string name="ime_retrying">Повторне надсилання… (%1$d/%2$d)</string>
+    <string name="ime_recovered_sent">Збережений запис надіслано</string>
+    <string name="ime_ready">Готово</string>
+    <string name="ime_recording">Запис…</string>
+    <string name="ime_recording_offline">Хост не в мережі - триває запис, надішлемо, коли він повернеться</string>
+    <string name="ime_recording_host_loading">Хост завантажує модель - триває запис, надішлемо, коли буде готово</string>
+    <string name="ime_recording_unanchored">Запис… (у фоновому режимі звук може перерватися)</string>
+    <string name="ime_uploading">Надсилання…</string>
+    <string name="ime_no_speech">Мовлення не розпізнано - спробуйте ще раз</string>
+    <string name="ime_no_speech_silent">Мовлення немає - мікрофон передав тишу. Перевірте, чи не вимкнено мікрофон і чи немає обмежень приватності, потім повторіть.</string>
+    <string name="ime_mic_muted">Мікрофон вимкнено в системі - увімкніть його перед тим, як говорити</string>
+    <string name="ime_call_active">Триває виклик - Android може вимкнути мікрофон цьому застосунку</string>
+    <string name="accessibility_service_label">VoxNote: звук дзвінків і вставлення тексту</string>
+    <string name="accessibility_service_description">Дає змогу диктувати під час телефонних викликів і викликів VoIP. Вставляє транскрипт плаваючої кнопки мікрофона в активне текстове поле. Під час дзвінка служба може читати видимий текст активного застосунку дзвінка (наприклад, ім’я абонента), щоб підписати нотатку про дзвінок і зібрати локальну діагностику дзвінків; редаговані поля та поля паролів пропускаються, жести не виконуються.</string>
+    <string name="settings_call_mic">Дзвінки та вставлення через плаваючий мікрофон</string>
+    <string name="settings_call_mic_desc">Android надає мікрофон активному виклику й заглушує інші застосунки. Ця служба доступності дає задокументований виняток Android для запису під час виклику. Вона також вставляє транскрипт плаваючої кнопки мікрофона в активне поле й під час дзвінків читає видимий текст активного застосунку дзвінка для імені співрозмовника й локальної діагностики. Вміст поля з bubble ніколи не зберігається й не надсилається; текст екрана дзвінка зберігається лише в локальній діагностиці. Жести не виконуються.</string>
+    <string name="settings_call_mic_open">Відкрити налаштування доступності</string>
+    <string name="settings_call_mic_enabled">Увімкнено - запис під час виклику та автоматичне вставлення можливі</string>
+    <string name="settings_call_mic_disabled">Не ввімкнено - виклики заглушують диктування, а текст bubble не вставляється автоматично</string>
+    <string name="settings_call_mic_restricted">Якщо «VoxNote: звук дзвінків і вставлення тексту» неактивний або відсутній, відкрийте «Про застосунок» → ⋮ → «Дозволити обмежені налаштування» (Android 13+) і спробуйте ще раз.</string>
+    <string name="settings_call_mic_app_info">Відкрити відомості про застосунок</string>
+    <string name="ime_host_unreachable">Хост недоступний - перевірте сполучення</string>
+    <string name="ime_history">Історія</string>
+    <string name="ime_enter_key">Ввід</string>
+
+    <!-- Головний екран -->
+    <string name="main_title">VoxNote Диктування</string>
+    <string name="streaming_mode">Режим Streaming</string>
+    <string name="streaming_mode_desc">Коли ввімкнено, звук надсилається частинами приблизно по 4 с, і текст з’являється майже в реальному часі. Коли вимкнено, уся фраза надсилається одразу після зупинки.</string>
+    <string name="show_debug_log">Показувати журнал налагодження</string>
+
+    <!-- Налаштування: куди диктувати -->
+    <string name="settings_dictation_target">Куди диктувати</string>
+    <string name="dictation_phone">На цей телефон</string>
+    <string name="dictation_phone_desc">Текст вставляється в активне поле на телефоні.</string>
+    <string name="dictation_host">Хост-ПК</string>
+    <string name="dictation_host_desc">Хост вставляє текст в активне вікно на комп’ютері; телефон пропускає локальне вставляння.</string>
+
+    <!-- Налаштування: налаштування клавіатури -->
+    <string name="settings_keyboard_setup">Налаштування клавіатури</string>
+    <string name="enable_srs_voice_input">Увімкнути VoxNote Голосове введення</string>
+    <string name="keyboard_step_two">Потім перемкніться на неї через системний вибір клавіатури (натисніть клавішу з глобусом або пробілом у будь-якому текстовому полі).</string>
+
+    <!-- Налаштування: зміна з’єднання -->
+    <string name="connection">З’єднання</string>
+    <string name="host">Хост</string>
+    <string name="port">Порт</string>
+    <string name="device_name">Назва пристрою</string>
+    <string name="save_connection">Зберегти з’єднання</string>
+    <string name="disconnect">Від’єднатися</string>
+
+    <!-- Налаштування: підписи -->
+    <string name="settings_title">Налаштування</string>
+    <string name="history_title">Історія</string>
+    <string name="paired">Сполучено</string>
+    <string name="yes">так</string>
+    <string name="no">ні</string>
+
+    <!-- Історія порожня -->
+    <string name="no_transcripts_yet">Транскрипцій ще немає</string>
+
+    <!-- Диктофон зустрічей -->
+    <string name="meeting_notification_title">Запис зустрічі</string>
+    <string name="meeting_notification_text">Запис триває при вимкненому екрані</string>
+    <string name="meeting_title">Диктофон зустрічей</string>
+    <string name="meeting_desc">Записує довгу сесію уривками. Кожен уривок надсилається окремо, тому збій ніколи не втрачає більше ніж одну частину. Запис триває при вимкненому екрані.</string>
+    <string name="meeting_start">Почати запис зустрічі</string>
+    <string name="meeting_stop">Стоп</string>
+    <string name="meeting_pause">Пауза</string>
+    <string name="meeting_resume">Продовжити</string>
+    <string name="meeting_discard">Відкинути</string>
+    <string name="meeting_idle">Запис не триває</string>
+    <string name="meeting_segments">Уривків: %1$d</string>
+    <string name="meeting_transcript">Транскрипція зустрічі</string>
+    <string name="meeting_waiting_first_segment">Перший уривок з’явиться після розпізнавання.</string>
+    <string name="meeting_copy">Копіювати транскрипцію</string>
+    <string name="meeting_copied">Транскрипцію скопійовано</string>
+    <string name="meeting_segment_length">Довжина уривка</string>
+    <string name="meeting_segment_length_desc">Якої довжини один уривок до надсилання. Коротші уривки надходять швидше й втрачають менше, коли щось збоїть.</string>
+    <string name="meeting_segment_minutes">%1$d хв</string>
+    <string name="meeting_record_calls">Записувати виклики</string>
+    <string name="meeting_record_calls_desc">Автоматично починає запис, коли починається телефонний виклик або виклик VoIP. Потрібен виняток для мікрофона, зазначений вище, і поки функція ввімкнена, висить невелике сповіщення.</string>
+    <string name="meeting_call_detected">Виявлено виклик - запис розпочато</string>
+    <string name="meeting_call_ended">Виклик завершено - запис зупинено</string>
+    <string name="meeting_mode">Режим</string>
+    <string name="meeting_mode_dictation">Диктування</string>
+    <string name="meeting_mode_meeting">Зустріч</string>
+
+    <!-- Налаштування: мова застосунку (інтерфейсу), а не мова транскрипції -->
+    <string name="settings_ui_language">Мова застосунку</string>
+    <string name="settings_ui_language_desc">Мова застосунку й клавіатури. Диктування, як і раніше, розпізнає ту мову, якою ви говорите.</string>
+    <string name="settings_ui_language_system">Системна</string>
+    <string name="settings_ui_language_en">English</string>
+    <string name="settings_ui_language_de">Deutsch</string>
+    <string name="settings_ui_language_ru">Русский</string>
+    <string name="settings_ui_language_uk">Українська</string>
+
+    <!-- Про застосунок -->
+    <string name="settings_version">Версія</string>
+
+    <!-- Історія: групи зустрічей -->
+    <string name="history_meeting_title">Запис зустрічі</string>
+    <string name="history_meeting_segments">Уривків: %1$d</string>
+    <string name="history_meeting_copy">Скопіювати всю зустріч</string>
+
+    <!-- Помилки сполучення -->
+    <string name="pair_error_auth">Неправильний PIN або хост відхилив запит - перевірте PIN і адресу хоста</string>
+    <string name="pair_error_reach">Не вдається зв’язатися з хостом - перевірте IP/порт і Wi-Fi</string>
+    <string name="pair_error_detail_label">Подробиці</string>
+    <string name="dictation_host_not_allowed">Хост не дозволив віддалене введення для цього пристрою.</string>
+    <string name="ime_remote_not_allowed">Хост не дозволив віддалене введення для цього пристрою</string>
+    <string name="dictation_notes">Нотатки</string>
+    <string name="dictation_notes_desc">Транскрипти зберігаються як нотатки і не вводяться в поле.</string>
+    <string name="ime_to_notes">В: Нотатки</string>
+    <string name="ime_saved_to_notes">Збережено в Нотатки</string>
+    <string name="call_notification_title">Запис дзвінка</string>
+    <string name="call_notification_text">Записано автоматично; транскрипт потрапить у Нотатки</string>
+    <string name="notif_stop">Стоп</string>
+    <string name="notif_cancel">Скасувати</string>
+    <string name="notif_ignore_app">Ігнорувати цей застосунок</string>
+
+    <!-- Плаваючий мікрофон -->
+    <string name="bubble_cd_idle">Плаваючий мікрофон VoxNote. Натисніть, щоб диктувати; перетягніть, щоб перемістити.</string>
+    <string name="bubble_cd_recording">Триває запис. Натисніть, щоб зупинити.</string>
+    <string name="bubble_cd_working">Розпізнавання.</string>
+    <string name="bubble_cd_done">Вставлено.</string>
+    <string name="bubble_notif_channel">Плаваючий мікрофон</string>
+    <string name="bubble_notif_title_idle">Плаваючий мікрофон готовий</string>
+    <string name="bubble_notif_title_recording">Запис диктування</string>
+    <string name="bubble_notif_title_working">Розпізнавання диктування</string>
+    <string name="bubble_notif_text_idle">Натисніть на коло поверх будь-якого застосунку, щоб диктувати</string>
+    <string name="bubble_notif_text_recording">Натисніть на коло, щоб зупинити</string>
+    <string name="bubble_notif_text_working">Надсилання на хост</string>
+    <string name="bubble_notif_turn_off">Вимкнути</string>
+    <string name="bubble_insert_failed">Не вдалося вставити автоматично. Транскрипт збережено в Історії.</string>
+    <string name="bubble_start_failed">Не вдалося запустити плаваючий мікрофон. Перевірте дозволи й спробуйте ще раз.</string>
+    <string name="bubble_busy">Інший запис уже триває.</string>
+    <string name="ime_choose_keyboard">Виберіть клавіатуру</string>
+
+    <!-- Нотатки про дзвінки та сповіщення -->
+    <string name="notif_abort_call">Перервати зап.</string>
+    <string name="notes_call_with">Співрозмовник: %1$s</string>
+    <string name="notes_call_unknown">Невідомо</string>
+    <string name="notes_call_audio_kept">Аудіо збережено: %1$d част(ин), %2$s</string>
+    <string name="notes_call_play">Слухати</string>
+    <string name="notes_call_stop_audio">Стоп</string>
+    <string name="notes_call_no_text">Мовлення не розпізнано.</string>
+    <string name="notes_call_audio_failed">Не вдалося відтворити аудіо дзвінка</string>
+    <string name="notes_call_transcribe">Розпізнати</string>
+    <string name="notes_call_transcribing">Розпізнавання…</string>
+    <string name="call_transcribe_done">Дзвінок розшифровано</string>
+    <string name="call_transcribe_failed">Не вдалося розшифрувати дзвінок: %1$s</string>
+    <string name="call_transcribe_no_speech">В аудіо дзвінка не знайдено мовлення</string>
+    <string name="call_transcribe_no_audio">Файли аудіо дзвінка відсутні</string>
+    <string name="call_needs_accessibility">Для запису дзвінків потрібна служба доступності VoxNote. Увімкніть її в налаштуваннях.</string>
+</resources>

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings des Notes-Workstreams.
+  Alle Namen sind mit `notes_` präfixiert, damit sie nie mit den anderen
+  Ressourcendateien kollidieren. Getrennte Datei, damit die vier Sprachen auf
+  identische Schlüssel geprüft werden können.
+-->
+<resources>
+    <string name="notes_title">Notizen</string>
+    <string name="notes_new">Neue Notiz</string>
+    <string name="notes_empty">Noch keine Notizen. Tippe auf Neue Notiz.</string>
+    <string name="notes_editor_new_title">Neue Notiz</string>
+    <string name="notes_editor_edit_title">Notiz bearbeiten</string>
+    <string name="notes_editor_hint">Schreib etwas. Notizen bleiben auf diesem Telefon.</string>
+    <string name="notes_save">Speichern</string>
+    <string name="notes_cancel">Abbrechen</string>
+    <string name="notes_edit">Bearbeiten</string>
+    <string name="notes_delete">Notiz löschen</string>
+    <string name="notes_delete_all">Alle Notizen löschen</string>
+    <string name="notes_confirm_delete_all_title">Alle Notizen löschen?</string>
+    <string name="notes_confirm_delete_all_text">Dadurch werden alle Notizen dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.</string>
+    <string name="notes_export_file">In Downloads exportieren</string>
+    <string name="notes_export_saved">Gespeichert unter Downloads/VoxNote/%1$s</string>
+    <string name="notes_export_failed">Die Notizen konnten nicht exportiert werden.</string>
+    <string name="notes_share">Teilen</string>
+    <string name="notes_share_failed">Keine App konnte die Notizen teilen.</string>
+    <string name="notes_email">Notizen per E-Mail senden</string>
+    <string name="notes_no_mail_app">Keine E-Mail-App gefunden.</string>
+    <string name="notes_edited">bearbeitet</string>
+    <string name="notes_more">Weitere Aktionen</string>
+    <string name="notes_save_as_note">Als Notiz speichern</string>
+    <string name="notes_saved_as_note">In Notizen gespeichert</string>
+    <string name="notes_headline_label">Überschrift (optional)</string>
+    <string name="notes_voice_hint">Das Mikrofon nimmt eine Sprachnotiz auf und speichert das Transkript hier.</string>
+    <string name="notes_voice_saved">Sprachnotiz gespeichert</string>
+    <string name="notes_call_title">Anruf %1$s</string>
+    <string name="notes_tab_calls">Anrufe</string>
+    <string name="notes_calls_empty">Noch keine Anruf-Transkripte.</string>
+</resources>

@@ -1,0 +1,71 @@
+# XcodeGen project specification for the VoxNote iOS app.
+#
+# Generate the Xcode project with:
+#
+#     brew install xcodegen
+#     cd ios && xcodegen generate
+#
+# Then open VoxNote.xcodeproj and run on a device. The project file is
+# generated, never committed, so there is nothing to merge by hand.
+
+name: VoxNote
+options:
+  bundleIdPrefix: com.voxnote
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "16.0"
+  groupSortPosition: top
+  generateEmptyDirectories: false
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+    SWIFT_STRICT_CONCURRENCY: minimal
+
+targets:
+  VoxNote:
+    type: application
+    platform: iOS
+    sources:
+      - path: VoxNote
+        excludes:
+          - "Info.plist"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.voxnote.app
+        PRODUCT_NAME: VoxNote
+        INFOPLIST_FILE: VoxNote/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.0"
+
+  VoxNoteTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: VoxNoteTests
+    dependencies:
+      - target: VoxNote
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.voxnote.app.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+
+schemes:
+  VoxNote:
+    build:
+      targets:
+        VoxNote: all
+        VoxNoteTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: true
+      targets:
+        - VoxNoteTests

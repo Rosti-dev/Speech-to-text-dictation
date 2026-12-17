@@ -1,0 +1,173 @@
+# SpeechRecognitionSystem Configuration
+# All settings require restart to take effect
+
+# Application settings
+app:
+  # Log level: INFO, WARNING, ERROR (DEBUG is not the public default to avoid
+  # accidentally logging sensitive transcript content at first run).
+  log_level: "INFO"
+  # Auto-update: when true, the app checks GitHub on startup and pulls the
+  # latest version (fast-forward only). Default is false for development.
+  autoupdate: false
+
+# Hotkey configuration
+hotkey:
+  # Primary hotkey to toggle recording
+  # Supported modifiers: ctrl, alt, shift, win
+  # Examples: "ctrl+shift+y", "ctrl+alt+space", "f13"
+  combo: "ctrl+shift+y"
+  # Secondary hotkey (optional) - single keys like "f13" work well
+  # Examples: "alt_gr" (right Alt key), "f13", "page down"
+  # Note: avoid "alt_gr" on European keyboards as it conflicts with special chars
+  combo2: "alt_gr"
+  # Configurable via tray menu
+  combo3: "ctrl+<"
+  # Push-to-talk hotkey (optional, off by default): hold to record,
+  # release to stop. Also configurable via tray menu.
+  # Examples: "f9", "ctrl+shift+u", "pause"
+  # Note: bare "alt_gr" is not allowed here (it is tap-detected).
+  # ptt_combo: null
+
+# Audio capture settings
+audio:
+  # Sample rate in Hz (all models expect 16000)
+  sample_rate: 16000
+  # Microphone device name (null = system default)
+  device: null
+
+# Voice Activity Detection settings
+vad:
+  # Seconds of silence before stopping recording
+  silence_threshold: 10.0
+  # VAD sensitivity (0.0 = least sensitive, 1.0 = most sensitive)
+  sensitivity: 0.5
+  # Frame size for VAD processing in samples (512, 1024, 1536, or 2048)
+  frame_size: 1536
+
+# Model configuration
+model:
+  # Active model: "moonshine", "cohere", "qwen", "canary", "parakeet", or "granite"
+  # Last used model is persisted in .selected_model
+  # moonshine = ~500MB, English, CPU-friendly, smallest default
+  # cohere = 14 langs, ~4GB, Transformers, GPU/CPU
+  # qwen = 52 languages, ~1.8GB, CPU/GPU
+  # canary = 25 languages, ~2GB, NeMo, GPU preferred
+  # parakeet = 25 European languages, auto-detect, ~1.2GB, NeMo, CPU/GPU
+  # granite = 6 languages, ~2.5GB, Transformers, GPU preferred
+  active: "parakeet"
+  # Device: "auto", "cuda", "cpu"
+  device: "auto"
+  # Minutes of inactivity before unloading model from memory (0 = never unload)
+  auto_unload_minutes: 360
+  # Canary settings (25 European languages, NeMo)
+  canary:
+    model_id: "nvidia/canary-1b-v2"
+    language: "en"
+  # Parakeet settings (25 European languages, auto-detect, NeMo)
+  parakeet:
+    model_id: "nvidia/parakeet-tdt-0.6b-v3"
+    # Long audio is transcribed in bounded chunks to reduce RAM/VRAM spikes.
+    chunk_seconds: 30.0
+    chunk_overlap_seconds: 0.25
+  # Experimental: Parakeet transcription + speaker diarization.
+  # Adds "Speaker N: ..." lines with timestamps to recordings longer
+  # than min_seconds. The diarizer runs in an isolated worker process;
+  # if it fails, transcription falls back to plain Parakeet text.
+  # The normal "parakeet" model above is unchanged and remains the
+  # recommended default.
+  parakeet_speakers:
+    diarization_model: "nvidia/diar_streaming_sortformer_4spk-v2.1"
+    min_seconds: 60.0
+    include_timestamps: true
+  # Granite 4.0 1B settings (6 languages, Transformers)
+  granite:
+    model_id: "ibm-granite/granite-4.0-1b-speech"
+  # Cohere Transcribe settings (14 languages, Transformers)
+  cohere:
+    model_id: "CohereLabs/cohere-transcribe-03-2026"
+    language: "en"
+  # Remote API endpoint client mode (for laptops without NVIDIA GPUs).
+  # The committed default points at 127.0.0.1 so a fresh checkout does not
+  # broadcast to a private LAN host. To target another machine, override
+  # locally via the tray's "Set API Endpoint..." action (persisted in
+  # .selected_api_endpoint_url / .selected_api_endpoint_port) or per-machine
+  # config. The default port is the same as api_host.port below.
+  api_endpoint:
+    url: "http://127.0.0.1"
+    port: 9000
+    # Do NOT commit a real token. Prefer .selected_api_endpoint_token or env-specific config.
+    token: ""
+    timeout_seconds: 120
+    # Optional alternate routes to the same host (Tailscale, WireGuard,
+    # a second LAN address). Tried in order after ``url``. A bare IP gets
+    # ``port``; an explicit ``http://ip:port`` is kept as written.
+    # The client also learns these from the host's /health response and
+    # persists them in .selected_api_endpoint_urls.
+    fallback_urls: []
+
+# Output settings
+output:
+  # Seconds before restoring previous clipboard content. Applies to
+  # local dictation; remote-mode host output retains the transcript on
+  # the clipboard so it can be recovered with Ctrl+V / Win+V.
+  clipboard_restore_delay: 5.0
+
+# History settings
+history:
+  # Maximum number of dictation entries to keep
+  max_entries: 25
+
+# In-process API hosting (right-click tray > Host API Server)
+# Hosting is OFF by default. When enabled, the host starts two Uvicorn servers:
+#   * the public surface (transcription + pairing bootstrap) bound to
+#     ``host:port`` below; exposes /health, /asr,
+#     /v1/audio/transcriptions, /pair/start, /pair/complete.
+#   * the admin surface (paired-device management, model switching) bound
+#     to 127.0.0.1:admin_port; exposes /pair/devices (GET, PATCH, DELETE)
+#     and /model/switch.  Loopback-only by design so a LAN attacker cannot
+#     enumerate, approve, or revoke paired devices.
+# The host shares the same TranscriptionService as local dictation, so the model
+# stays warm while API clients are connected.
+api_host:
+  # Default-disabled. Toggle live from the tray; persisted in .selected_api_hosting.
+  enabled: false
+  # Bind address for the public surface. 127.0.0.1 keeps the API local-only
+  # and is the safe public default. Set to a specific LAN IP (e.g.,
+  # 192.168.1.50) or 0.0.0.0 to expose the server to other devices on your
+  # network; only do this on networks you trust, and never commit a private
+  # hostname to the repo. On startup, if this is 127.0.0.1 the app warns the
+  # user that LAN clients cannot reach it; the pairing dialog auto-detects
+  # the LAN IP via socket.gethostbyname_ex() and shows it for easy copying.
+  host: "127.0.0.1"
+  # Public port. Keep this aligned with model.api_endpoint.port so the
+  # prefilled client target resolves to the running host.
+  port: 9000
+  # Admin port. Always loopback-only (the host ignores non-loopback values
+  # here). The tray UI talks to this port to list/revoke paired devices and
+  # to switch models. Defaults to 9001 to keep it off the public port.
+  admin_port: 9001
+  # SECURITY: master switch for API-key/headless remote typing. Paired
+  # devices are approved individually from the host's Settings ->
+  # "Manage paired devices..." dialog; new devices start denied. During
+  # the v1 -> v2 pairing-store migration, existing paired devices inherit
+  # this switch's value. Remote typing can land in whatever window is
+  # focused here, including password fields, terminals or admin prompts.
+  allow_remote_host_output: false
+  # Optional upload caps for /asr and /v1/audio/transcriptions. Long
+  # recordings are spilled to disk and transcribed in 30-minute windows,
+  # so these are safety valves, not practical limits. 0 (the default)
+  # keeps the built-in ceilings: 2 GiB per raw upload and 6 h of decoded
+  # audio. Set a positive value to override them on a LAN-exposed host.
+  max_upload_mb: 0
+  max_audio_minutes: 0
+  # Running + queued unique jobs. Retries attach without consuming a slot.
+  # A full queue returns 503/Retry-After; clients retain undelivered audio.
+  max_pending_jobs: 64
+  max_pending_jobs_per_client: 32
+  # Authentication: the normal LAN path is the tray's PIN-based device pairing
+  # (right-click tray > "Pair New Device..." on the host, "Connect to Host..."
+  # on the laptop). Paired tokens are minted by the host, stored on the client
+  # in .selected_api_endpoint_token, and never need to be put into this file.
+  # For headless / admin use (no tray), set the API_KEY environment variable
+  # before starting the app and present the same value as a Bearer token.
+  # Never commit tokens or secrets to config.yaml or any tracked file.

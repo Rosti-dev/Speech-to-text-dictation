@@ -1,0 +1,208 @@
+# VoxNote for iOS
+
+Native iOS client for the same self-hosted host the Android app talks to.
+
+**Status: source complete, never compiled.** This project was written on a
+Windows machine where no Swift toolchain exists. Nothing here has been
+through `swiftc`, so treat the first build on a Mac as a review step, not a
+formality. The design, the protocol and the reliability rules are the same
+ones the Android client already runs, and the Android implementation is the
+reference for behaviour.
+
+---
+
+## 1. What you get
+
+| Feature | State |
+| --- | --- |
+| Pair with a host over the LAN (PIN) | implemented |
+| Dictation, transcript copied to the clipboard | implemented |
+| Meeting recorder, cut into segments, screen-off capable | implemented |
+| Durable job queue with offline retry | implemented |
+| History with meeting grouping | implemented |
+| Named host profiles (add, switch, remove) | implemented |
+| App language: English, Deutsch, Русский, Українська | implemented |
+| Custom keyboard extension | **not implemented**, see section 6 |
+| Call recording | **not possible on iOS**, see section 6 |
+
+---
+
+## 2. Build
+
+Requirements: macOS with Xcode 15 or later, and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
+```bash
+cd ios
+xcodegen generate
+open VoxNote.xcodeproj
+```
+
+Then pick your team under Signing and Capabilities and run on a device. The
+simulator has no usable microphone, so it is only good for the screens.
+
+`project.yml` is the source of truth for the project. The generated
+`VoxNote.xcodeproj` is not committed, so there is nothing to merge by hand.
+
+```bash
+cd ios && xcodegen generate && xcodebuild test -project VoxNote.xcodeproj \
+    -scheme VoxNote -destination 'platform=iOS Simulator,name=iPhone 15'
+```
+
+### Static checks
+
+No Swift toolchain exists on the machine this was written on, so there is a
+checker that catches the mistakes that do not need a compiler:
+
+```bash
+python ios/tools/check_project.py
+```
+
+It verifies balanced braces in every Swift file, that every `L10n.t("key")`
+used by a view exists in the English strings, that the four `.strings` files
+have identical key sets, that no em or en dash slipped into user-visible text,
+that exactly one `@main` exists, that the retry decision comes from
+`RetryPolicy` and nowhere else, and that every type a view names is actually
+defined somewhere. It also checks that `project.yml` and `Info.plist` declare
+what the app needs (microphone, local network, background audio).
+
+It is not a compiler. It will not catch a type error in an expression, and it
+does not check member names. Treat it as a smoke test, not as a substitute
+for `xcodebuild`.
+
+---
+
+## 3. The host contract
+
+Base URL `http://<host>:9000`. Every call except pairing carries
+`Authorization: Bearer <token>`.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /health` | `{status, model, model_loaded, model_ready, addresses[], queue{...}}` |
+| `POST /pair/complete` | `{pin, device_name}` -> `{device_id, token, name}` |
+| `POST /asr` | multipart `file` -> `{text, language, model, duration, processing_time, duplicate}` |
+
+Headers on `/asr`:
+
+- `X-SpeechRecognitionSystem-Request-Id` - the idempotency key. Reuse it on
+  every retry of the same audio, otherwise the host transcribes twice.
+- `X-SpeechRecognitionSystem-Output-Destination: host` - paste on the PC.
+- `X-SpeechRecognitionSystem-Text-Filters: on` - server-side filler cleanup.
+
+No `language` field is sent. The host auto-detects, and a fixed code would
+mislead when the user switches language mid-session.
+
+The host is owned by another session. Do not edit `src/` in the repository
+root from here.
+
+---
+
+## 4. How the parts fit together
+
+```
+App/AppState.swift        the single observable state the screens read
+App/VoxNoteApp.swift      entry point
+Core/APIClient.swift      every network call, two timeout profiles
+Core/DurableJobStore.swift    audio + sidecar queue, retries, upload lock
+Core/TranscriptStore.swift    history JSONL + dedupe receipts
+Core/SettingsStore.swift      host profiles, preferences, Keychain tokens
+Core/RetryPolicy.swift        backoff and Retry-After handling
+Core/L10n.swift               runtime language switching
+Audio/AudioRecorder.swift     AVAudioRecorder wrapper, mono 16 kHz AAC
+Audio/MeetingRecorder.swift   segmented meeting capture
+Models/Models.swift           wire and job models
+UI/                           the SwiftUI screens
+```
+
+The rules that make it reliable, and that the Android client also follows:
+
+1. **One durable job per recording.** The request id is generated *before*
+   recording starts and is sent on every attempt. That is what makes a retry
+   safe: the host recognises the duplicate and returns the first result.
+2. **A meeting is cut into segments** (1 to 30 minutes, default 5). Each
+   segment is its own job and is uploaded independently. A failure costs one
+   segment, not the meeting.
+3. **Capture never waits for the host.** If the host is away, the audio is
+   parked and retried later. Recording is never blocked by health.
+4. **The route is frozen per job.** A job remembers its host and its pairing
+   identity. It is never uploaded to a different host.
+5. **An empty transcript is a confirmed "no speech"**, not a failure. The job
+   completes and is never retried.
+6. **Sidecars are written atomically.** A crash leaves either the old file or
+   the new one, never a half written job.
+
+---
+
+## 5. What is different from Android, and why
+
+| Topic | Android | iOS | Why |
+| --- | --- | --- | --- |
+| Container | OGG/Opus | m4a/AAC | AVFoundation cannot write OGG. The host decodes by content and already accepts m4a. |
+| Timeout choice | by `source` | by `source` | same rule |
+| Foreground anchor | microphone foreground service | `audio` background mode + active `AVAudioSession` | iOS has no foreground service |
+| Token storage | EncryptedSharedPreferences | Keychain | iOS equivalent |
+| Language switch | `LocaleManager` or context wrap | custom bundle lookup (`L10n`) | lets the language change without a restart |
+| Durable store | JSON sidecars in `filesDir` | JSON sidecars in Application Support | same shape |
+
+---
+
+## 6. Deliberately not implemented
+
+### Call recording
+
+iOS gives no public API for third-party native-call audio. There is no
+workaround that a shipping app may use. Do not attempt it, and do not show a
+recording that only captures the microphone side and could be mistaken for a
+full call recording.
+
+### The custom keyboard extension
+
+A keyboard extension can record only with Full Access, and recording from an
+extension is unreliable across iOS versions. The recommended design:
+
+1. The keyboard shows a microphone button.
+2. It opens the containing app with a custom URL scheme.
+3. The app records, transcribes and puts the text on the pasteboard.
+4. The user pastes.
+
+That is one extra app switch, but it is dependable. Before building it, run
+the spike in section 7 and only skip the app switch if the extension can
+record reliably on the oldest iOS version you support.
+
+Note that iOS keyboards cannot switch to another keyboard programmatically,
+so the Android "switch keyboard" button has no iOS equivalent; show the globe
+hint instead.
+
+### Speaker labels
+
+Speaker diarization is a host-side feature (sherpa-onnx, CPU only, about 44 MB
+on disk, no Hugging Face token). Until the host returns segments, the iOS
+client shows one flat transcript.
+
+---
+
+## 7. The spike to run first
+
+Before building anything else, on a real device:
+
+1. Start a meeting recording, lock the screen, wait two minutes, unlock.
+   Does it still record? (Expect: yes, while the app is not terminated.)
+2. Put the phone in airplane mode mid-recording, stop it. Does the audio
+   stay on the phone and get sent later?
+3. Make a phone call while recording. Does the app survive the audio session
+   interruption and keep recording afterwards?
+
+If (1) fails, the background audio mode is not configured and everything
+else is blocked on it.
+
+---
+
+## 8. Working agreements
+
+- The desktop host is owned by another session. Do not edit `src/`, `docs/`,
+  `config.example.yaml` or the host tests.
+- Keep the iOS project in `ios/`. Never mix it with `android_app/`.
+- Nothing is committed by a working session. Report what changed and let the
+  owner commit.
+- Test on a device early. The simulator is not a microphone.
