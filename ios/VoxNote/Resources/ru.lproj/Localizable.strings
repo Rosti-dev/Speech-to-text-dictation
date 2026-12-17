@@ -117,3 +117,44 @@
 "ui.error.copy" = "Не удалось записать в буфер обмена";
 "ui.close" = "Закрыть";
 "ui.back" = "Назад";
+
+/* Заметки */
+"tab.notes" = "Заметки";
+"notes.title" = "Заметки";
+"notes.empty" = "Заметок пока нет.";
+"notes.add" = "Новая заметка";
+"notes.edit" = "Изменить";
+"notes.delete" = "Удалить";
+"notes.cancel" = "Отмена";
+"notes.save" = "Сохранить";
+"notes.export" = "Поделиться";
+"notes.clearAll" = "Удалить все заметки";
+"notes.confirmClear.title" = "Удалить все заметки?";
+"notes.confirmClear.text" = "Все заметки будут удалены. Это нельзя отменить.";
+"notes.editor.new" = "Новая заметка";
+"notes.editor.edit" = "Изменить заметку";
+"notes.titlePlaceholder" = "Заголовок (необязательно)";
+"notes.voice.start" = "Записать голосовую заметку";
+"notes.voice.stop" = "Стоп";
+"notes.voice.cancel" = "Отменить";
+"notes.voice.recording" = "Идёт запись голосовой заметки...";
+"notes.voice.uploading" = "Сохранение голосовой заметки...";
+"notes.voice.saved" = "Сохранено в Заметки";
+"notes.edited" = "изменено";
+
+/* Дополнительные назначения и управление историей */
+"dictation.destination.notes" = "Заметки";
+"dictation.hostNotAllowed" = "Хост не разрешил удалённый ввод для этого устройства.";
+"dictation.status.savedNotes" = "Сохранено в Заметки";
+"history.selected" = "Выбрано: %d";
+"history.clearSelection" = "Снять выбор";
+"history.retargetFailed" = "Не удалось изменить назначение этой записи";
+"history.sentToHost" = "Отправлено на компьютер";
+"history.savedCount" = "Сохранено %d из %d";
+"history.suggested" = "Рекомендуется: %@";
+"history.sendTo" = "Отправить: %@";
+
+/* Настройки записи */
+"settings.recording" = "Запись";
+"settings.pauseMedia" = "Ставить другие медиа на паузу при записи";
+"settings.pauseMedia.hint" = "Останавливает музыку и подкасты, пока VoxNote записывает. Выключите, чтобы другое аудио продолжало играть.";

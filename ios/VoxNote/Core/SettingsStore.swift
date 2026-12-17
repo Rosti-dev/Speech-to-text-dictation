@@ -62,6 +62,8 @@ final class SettingsStore {
         static let meetingSegmentSeconds = "meeting_segment_seconds"
         static let recordCalls = "record_calls"
         static let retentionDays = "metadata_retention_days"
+        static let pauseMediaWhileRecording = "pause_media_while_recording"
+        static let remoteOutputGrantedPrefix = "remote_output_granted_"
     }
 
     private let defaults: UserDefaults
@@ -177,13 +179,46 @@ final class SettingsStore {
         set { defaults.set(newValue, forKey: Key.deviceName) }
     }
 
-    /// "phone" (commit into the phone) or "host" (paste on the PC).
+    /// "phone" (commit into the phone), "host" (paste on the PC) or "notes"
+    /// (save as a local note; client-side only).
     var outputDestination: String {
         get {
             let value = defaults.string(forKey: Key.outputDestination) ?? "phone"
-            return value == "host" ? "host" : "phone"
+            return (value == "host" || value == "notes") ? value : "phone"
         }
-        set { defaults.set(newValue == "host" ? "host" : "phone", forKey: Key.outputDestination) }
+        set {
+            let normalized = (newValue == "host" || newValue == "notes") ? newValue : "phone"
+            defaults.set(normalized, forKey: Key.outputDestination)
+        }
+    }
+
+    /// Keyed by the active host profile's identity: an approval for one host
+    /// must never leak to another host profile.
+    private var remoteOutputGrantedKey: String {
+        "\(Key.remoteOutputGrantedPrefix)\(activeProfile?.identity ?? "unpaired")"
+    }
+
+    /// The last value /health gave for this device's PC paste permission.
+    /// While the host is unreachable this remembered grant decides whether
+    /// the computer destination is usable.
+    var remoteOutputGranted: Bool {
+        get { defaults.object(forKey: remoteOutputGrantedKey) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: remoteOutputGrantedKey) }
+    }
+
+    /// Pause other apps' audio while recording (default on). Turning it off
+    /// mixes VoxNote's recording session with other audio.
+    var pauseMediaWhileRecording: Bool {
+        get { defaults.object(forKey: Key.pauseMediaWhileRecording) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.pauseMediaWhileRecording) }
+    }
+
+    /// Destination a recording started right now should use. "host" falls
+    /// back to "phone" unless this device has the host's remote-typing grant.
+    var effectiveOutputDestination: String {
+        let raw = outputDestination
+        if raw == "host" && !remoteOutputGranted { return "phone" }
+        return raw
     }
 
     var fillerCleanup: Bool {
@@ -233,7 +268,7 @@ final class SettingsStore {
             hostIdentity: profile?.identity ?? "unpaired",
             host: profile?.host ?? "",
             port: profile?.port ?? 0,
-            destination: outputDestination,
+            destination: effectiveOutputDestination,
             textFilters: fillerCleanup,
             routeAliases: routeAliases
         )

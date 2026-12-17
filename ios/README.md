@@ -17,13 +17,18 @@ reference for behaviour.
 | --- | --- |
 | Pair with a host over the LAN (PIN) | implemented |
 | Dictation, transcript copied to the clipboard | implemented |
+| Destination choice: This phone / Host computer (gated by host remote-typing approval) / Notes | implemented |
+| Parked recordings: send to Phone, Computer or Notes, per item or multi-select | implemented |
+| Notes tab: local notes with optional headline, edit/delete/clear, voice notes and Markdown share/export | implemented |
+| Pause other audio while recording (Settings toggle) | implemented |
 | Meeting recorder, cut into segments, screen-off capable | implemented |
 | Durable job queue with offline retry | implemented |
 | History with meeting grouping | implemented |
 | Named host profiles (add, switch, remove) | implemented |
 | App language: English, Deutsch, Русский, Українська | implemented |
+| Call recording, call notes, call audio and call diagnostics | **not possible on iOS**, see section 6 |
+| Floating microphone bubble over other apps | **not available on iOS**, see section 6 |
 | Custom keyboard extension | **not implemented**, see section 6 |
-| Call recording | **not possible on iOS**, see section 6 |
 
 ---
 
@@ -79,7 +84,7 @@ Base URL `http://<host>:9000`. Every call except pairing carries
 
 | Route | Purpose |
 | --- | --- |
-| `GET /health` | `{status, model, model_loaded, model_ready, addresses[], queue{...}}` |
+| `GET /health` | `{status, model, model_loaded, model_ready, addresses[], queue{...}, remote_output_allowed}` (send the device bearer to get this device's answer) |
 | `POST /pair/complete` | `{pin, device_name}` -> `{device_id, token, name}` |
 | `POST /asr` | multipart `file` -> `{text, language, model, duration, processing_time, duplicate}` |
 
@@ -106,13 +111,14 @@ App/VoxNoteApp.swift      entry point
 Core/APIClient.swift      every network call, two timeout profiles
 Core/DurableJobStore.swift    audio + sidecar queue, retries, upload lock
 Core/TranscriptStore.swift    history JSONL + dedupe receipts
+Core/NotesStore.swift         local notes JSONL + Markdown export
 Core/SettingsStore.swift      host profiles, preferences, Keychain tokens
 Core/RetryPolicy.swift        backoff and Retry-After handling
 Core/L10n.swift               runtime language switching
 Audio/AudioRecorder.swift     AVAudioRecorder wrapper, mono 16 kHz AAC
 Audio/MeetingRecorder.swift   segmented meeting capture
-Models/Models.swift           wire and job models
-UI/                           the SwiftUI screens
+Models/Models.swift           wire, job and note models
+UI/                           the SwiftUI screens (Dictation, Meeting, Notes, History, Settings)
 ```
 
 The rules that make it reliable, and that the Android client also follows:
@@ -144,17 +150,27 @@ The rules that make it reliable, and that the Android client also follows:
 | Token storage | EncryptedSharedPreferences | Keychain | iOS equivalent |
 | Language switch | `LocaleManager` or context wrap | custom bundle lookup (`L10n`) | lets the language change without a restart |
 | Durable store | JSON sidecars in `filesDir` | JSON sidecars in Application Support | same shape |
+| Remote typing gate | `/health` per-device `remote_output_allowed` | same `/health` field with the device bearer; remembered grant while offline | same host contract |
+| Pause media while recording | transient audio focus | `AVAudioSession` interrupt vs `.mixWithOthers` | iOS session model |
+| Notes | JSONL in `filesDir`, Markdown export to Downloads | JSONL in Application Support, Markdown ShareLink export | platform sharing differs |
 
 ---
 
 ## 6. Deliberately not implemented
 
-### Call recording
+### Call recording and call notes
 
 iOS gives no public API for third-party native-call audio. There is no
 workaround that a shipping app may use. Do not attempt it, and do not show a
 recording that only captures the microphone side and could be mistaken for a
-full call recording.
+full call recording. The Android call recording, call notes (Calls tab),
+call audio retention and call diagnostics features are therefore Android-only.
+
+### Floating microphone bubble
+
+iOS does not allow an app to draw a draggable control over other apps. The
+Android floating microphone bubble has no equivalent here; use the share
+extension / app switch flow instead.
 
 ### The custom keyboard extension
 
@@ -200,9 +216,7 @@ else is blocked on it.
 
 ## 8. Working agreements
 
-- The desktop host is owned by another session. Do not edit `src/`, `docs/`,
-  `config.example.yaml` or the host tests.
 - Keep the iOS project in `ios/`. Never mix it with `android_app/`.
-- Nothing is committed by a working session. Report what changed and let the
-  owner commit.
-- Test on a device early. The simulator is not a microphone.
+- The host API lives in `src/` at the repository root; keep changes to the
+  iOS client scoped to `ios/`.
+- Test on a real device early. The simulator is not a microphone.

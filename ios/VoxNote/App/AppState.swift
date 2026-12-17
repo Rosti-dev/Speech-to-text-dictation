@@ -25,12 +25,26 @@ final class AppState: ObservableObject {
         case offline(String)
     }
 
+    enum NoteState: Equatable {
+        case idle
+        case recording
+        case uploading
+    }
+
     @Published var dictationState: DictationState = .idle
+    @Published var noteState: NoteState = .idle
+    @Published var noteStatus: String?
     @Published var liveText: String = ""
     @Published var health: HealthState = .unknown
     @Published var history: [TranscriptEntry] = []
+    @Published var notes: [NoteEntry] = []
     @Published var pendingJobs: [PendingItem] = []
     @Published var statusMessage: String?
+    /// Destination for the next dictation: "phone", "host" or "notes".
+    @Published var outputDestination: String = "phone"
+    /// Whether the host allows this device to paste on the PC right now
+    /// (live /health answer, or the last remembered grant while offline).
+    @Published var remoteOutputAllowed: Bool = false
     /// Bumped whenever the UI language changes. The app view uses it as the
     /// `.id()` of the root, which rebuilds every screen so the new strings
     /// appear immediately.
@@ -40,10 +54,12 @@ final class AppState: ObservableObject {
     let api: APIClient
     let store: DurableJobStore
     let transcripts: TranscriptStore
+    let notesStore: NotesStore
     let meeting: MeetingRecorder
 
     private let recorder = AudioRecorder()
     private var currentItem: PendingItem?
+    private var currentNoteItem: PendingItem?
     private var uploadTask: Task<Void, Never>?
     private var healthTask: Task<Void, Never>?
 
@@ -52,17 +68,25 @@ final class AppState: ObservableObject {
         self.api = APIClient()
         self.store = DurableJobStore.defaultStore()
         self.transcripts = TranscriptStore.defaultStore()
+        self.notesStore = NotesStore.defaultStore()
         self.meeting = MeetingRecorder(
             store: store,
             api: api,
             token: { [settings] in settings.activeToken() },
             target: { [settings] in settings.currentTarget() },
-            segmentSeconds: { [settings] in settings.meetingSegmentSeconds }
+            segmentSeconds: { [settings] in settings.meetingSegmentSeconds },
+            pauseMedia: { [settings] in settings.pauseMediaWhileRecording }
         )
         // Assigned after initialization: `self` cannot be captured in a
         // closure while the stored properties are still being set up.
         meeting.persist = { [weak self] job, text in
             await self?.persistTranscript(job: job, text: text)
+        }
+        outputDestination = settings.outputDestination
+        remoteOutputAllowed = settings.remoteOutputGranted
+        if outputDestination == "host" && !remoteOutputAllowed {
+            outputDestination = "phone"
+            settings.outputDestination = "phone"
         }
         reload()
         // Make sure the helper and the stored preference agree, whatever
@@ -75,6 +99,7 @@ final class AppState: ObservableObject {
 
     func reload() {
         history = transcripts.entries
+        notes = notesStore.entries
         pendingJobs = store.list()
     }
 
@@ -113,7 +138,7 @@ final class AppState: ObservableObject {
                 }
             )
             switch outcome {
-            case .completed:
+            case .completed(_):
                 statusMessage = L10n.t("ui.status.transcribed")
             case .noSpeech:
                 statusMessage = L10n.t("ui.status.no_speech")
@@ -128,7 +153,15 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Single routing point for finished transcripts:
+    /// destination "notes" -> local Notes, meeting segments -> grouped History,
+    /// everything else -> normal History. Call notes are Android-only.
     private func persistTranscript(job: AudioJob, text: String) async {
+        if job.target.destination == "notes" {
+            notesStore.add(text: text, sourceJobID: job.requestID)
+            reload()
+            return
+        }
         transcripts.append(
             text: text,
             language: settings.transcriptionLanguage,
@@ -139,17 +172,129 @@ final class AppState: ObservableObject {
         reload()
     }
 
+    // MARK: - Notes
+
+    @discardableResult
+    func addNote(text: String, title: String = "") -> NoteEntry? {
+        let note = notesStore.add(text: text, title: title)
+        reload()
+        return note
+    }
+
+    func updateNote(id: Int64, text: String, title: String = "") {
+        _ = notesStore.update(id: id, text: text, title: title)
+        reload()
+    }
+
+    func deleteNote(id: Int64) {
+        notesStore.delete(id: id)
+        reload()
+    }
+
+    func clearNotes() {
+        notesStore.clearAll()
+        reload()
+    }
+
+    func notesMarkdown() -> String {
+        notesStore.exportText()
+    }
+
+    func startVoiceNote() {
+        guard noteState == .idle else { return }
+        if dictationState == .recording || dictationState == .uploading || meeting.isActive {
+            noteStatus = L10n.t("ui.status.busy")
+            return
+        }
+        var created: PendingItem?
+        do {
+            recorder.pauseMedia = settings.pauseMediaWhileRecording
+            var target = settings.currentTarget()
+            target.destination = "notes"
+            let item = try store.beginRecording(target: target, displayName: "Voice note")
+            created = item
+            try recorder.start(url: item.file)
+            currentNoteItem = item
+            noteState = .recording
+            meeting.externalRecordingActive = true
+            noteStatus = nil
+        } catch {
+            if let created { store.discardRecording(created.requestID) }
+            meeting.externalRecordingActive = false
+            noteState = .idle
+            noteStatus = error.localizedDescription
+        }
+    }
+
+    func stopVoiceNote() {
+        guard noteState == .recording, let item = currentNoteItem else { return }
+        currentNoteItem = nil
+        noteState = .uploading
+        meeting.externalRecordingActive = false
+        let url = recorder.stop()
+        store.sealRecording(item.requestID)
+        guard let url, FileManager.default.fileExists(atPath: url.path) else {
+            noteState = .idle
+            noteStatus = L10n.t("ui.status.no_audio")
+            return
+        }
+        uploadTask = Task { @MainActor in
+            let outcome = await store.process(
+                item: item,
+                api: api,
+                token: settings.activeToken(),
+                route: settings.currentTarget(),
+                persist: { [weak self] job, text in
+                    await self?.persistTranscript(job: job, text: text)
+                }
+            )
+            switch outcome {
+            case .completed(_):
+                noteStatus = L10n.t("notes.voice.saved")
+            case .noSpeech:
+                noteStatus = L10n.t("ui.status.no_speech")
+            case .retained(let message):
+                noteStatus = message
+            case .busy:
+                noteStatus = L10n.t("ui.status.busy")
+            case .alreadyCompleted:
+                break
+            }
+            noteState = .idle
+            reload()
+        }
+    }
+
+    func cancelVoiceNote() {
+        guard let item = currentNoteItem else { return }
+        currentNoteItem = nil
+        recorder.stopQuietly()
+        store.discardRecording(item.requestID)
+        meeting.externalRecordingActive = false
+        noteState = .idle
+    }
+
     // MARK: - Dictation
 
     func startDictation() {
         guard dictationState != .recording else { return }
+        if noteState != .idle || meeting.isActive {
+            statusMessage = L10n.t("ui.status.busy")
+            return
+        }
+        var created: PendingItem?
         do {
+            recorder.pauseMedia = settings.pauseMediaWhileRecording
             let item = try store.beginRecording(target: settings.currentTarget())
+            created = item
             try recorder.start(url: item.file)
             currentItem = item
             dictationState = .recording
+            meeting.externalRecordingActive = true
             liveText = ""
         } catch {
+            if let created { store.discardRecording(created.requestID) }
+            meeting.externalRecordingActive = false
             dictationState = .failed(error.localizedDescription)
         }
     }
@@ -158,9 +303,15 @@ final class AppState: ObservableObject {
     /// retargeted immediately; once Stop has been pressed the job keeps the
     /// destination it had at Stop, so a parked job never changes route.
     func setOutputDestination(_ value: String) {
-        settings.outputDestination = value
+        let normalized = DurableJobStore.normalizeDestination(value)
+        if normalized == "host" && !remoteOutputAllowed {
+            statusMessage = L10n.t("dictation.hostNotAllowed")
+            return
+        }
+        outputDestination = normalized
+        settings.outputDestination = normalized
         if dictationState == .recording, let item = currentItem {
-            store.setRecordingDestination(item.requestID, value)
+            store.setRecordingDestination(item.requestID, normalized)
         }
     }
 
@@ -168,8 +319,10 @@ final class AppState: ObservableObject {
         guard dictationState == .recording, let item = currentItem else { return }
         currentItem = nil
         dictationState = .uploading
+        meeting.externalRecordingActive = false
         let url = recorder.stop()
         store.sealRecording(item.requestID)
+        let finalDestination = store.get(item.requestID)?.job.target.destination ?? item.job.target.destination
         guard let url, FileManager.default.fileExists(atPath: url.path) else {
             dictationState = .failed(L10n.t("ui.status.no_audio"))
             return
@@ -188,7 +341,11 @@ final class AppState: ObservableObject {
             case .completed(let response):
                 liveText = response.text
                 dictationState = .idle
-                UIPasteboard.general.string = response.text
+                if finalDestination == "notes" {
+                    statusMessage = L10n.t("dictation.status.savedNotes")
+                } else {
+                    UIPasteboard.general.string = response.text
+                }
             case .noSpeech:
                 dictationState = .idle
                 statusMessage = L10n.t("ui.status.no_speech")
@@ -210,8 +367,70 @@ final class AppState: ObservableObject {
         currentItem = nil
         recorder.stopQuietly()
         store.discardRecording(item.requestID)
+        meeting.externalRecordingActive = false
         dictationState = .idle
         liveText = ""
+    }
+
+    /// Retarget one or more parked recordings and send them now. PC delivery
+    /// is refused unless this device has the remote-typing grant; "notes"
+    /// saves the transcript locally in Notes.
+    func retryPendingTo(_ items: [PendingItem], destination: String) {
+        guard !items.isEmpty else { return }
+        let normalized = DurableJobStore.normalizeDestination(destination)
+        if normalized == "host" && !remoteOutputAllowed {
+            statusMessage = L10n.t("dictation.hostNotAllowed")
+            return
+        }
+        uploadTask = Task { @MainActor in
+            var saved = 0
+            var lastMessage: String?
+            for item in items {
+                guard store.retarget(item.requestID, normalized) else {
+                    lastMessage = L10n.t("history.retargetFailed")
+                    continue
+                }
+                guard let updated = store.get(item.requestID) else { continue }
+                let outcome = await store.process(
+                    item: updated,
+                    api: api,
+                    token: settings.activeToken(),
+                    route: settings.currentTarget(),
+                    manual: true,
+                    persist: { [weak self] job, text in
+                        await self?.persistTranscript(job: job, text: text)
+                    }
+                )
+                switch outcome {
+                case .completed(_):
+                    saved += 1
+                case .alreadyCompleted:
+                    saved += 1
+                case .noSpeech:
+                    lastMessage = L10n.t("ui.status.no_speech")
+                case .retained(let message):
+                    lastMessage = message
+                case .busy:
+                    lastMessage = L10n.t("ui.status.busy")
+                }
+            }
+            if items.count == 1 {
+                if saved > 0 {
+                    switch normalized {
+                    case "notes": statusMessage = L10n.t("dictation.status.savedNotes")
+                    case "host": statusMessage = L10n.t("history.sentToHost")
+                    default: statusMessage = L10n.t("ui.status.transcribed")
+                    }
+                } else {
+                    statusMessage = lastMessage ?? L10n.t("history.retargetFailed")
+                }
+            } else {
+                var summary = String(format: L10n.t("history.savedCount"), saved, items.count)
+                if let lastMessage { summary += " (\(lastMessage))" }
+                statusMessage = summary
+            }
+            reload()
+        }
     }
 
     /// Transcribe a file the user picked (audio or a video container).
@@ -279,10 +498,27 @@ final class AppState: ObservableObject {
         }
         health = .checking
         do {
-            let response = try await api.health(host: profile.host, port: profile.port)
+            let response = try await api.health(
+                host: profile.host,
+                port: profile.port,
+                token: settings.token(for: profile.id)
+            )
             health = response.ready ? .ready(model: response.model) : .loading
+            let allowed = response.remoteOutputAllowed ?? true
+            remoteOutputAllowed = allowed
+            settings.remoteOutputGranted = allowed
+            if !allowed && settings.outputDestination == "host" {
+                settings.outputDestination = "phone"
+                outputDestination = "phone"
+            }
         } catch {
             health = .offline(error.localizedDescription)
+            // Keep this profile's last remembered grant while unreachable.
+            remoteOutputAllowed = settings.remoteOutputGranted
+            if !remoteOutputAllowed && settings.outputDestination == "host" {
+                settings.outputDestination = "phone"
+                outputDestination = "phone"
+            }
         }
     }
 

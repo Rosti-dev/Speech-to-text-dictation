@@ -36,7 +36,11 @@ final class MeetingRecorder: ObservableObject {
     /// construction, because the owner is not fully initialized while the
     /// recorder is being built.
     var persist: (AudioJob, String) async -> Void = { _, _ in }
+    /// Set by AppState while a dictation or voice note owns the microphone,
+    /// so a meeting cannot start a second recorder on the same session.
+    var externalRecordingActive: Bool = false
     private let segmentSeconds: () -> Int
+    private let pauseMedia: () -> Bool
 
     private var currentItem: PendingItem?
     private var meetingID: String = ""
@@ -50,13 +54,15 @@ final class MeetingRecorder: ObservableObject {
         api: APIClient,
         token: @escaping () -> String,
         target: @escaping () -> JobTarget,
-        segmentSeconds: @escaping () -> Int
+        segmentSeconds: @escaping () -> Int,
+        pauseMedia: @escaping () -> Bool = { true }
     ) {
         self.store = store
         self.api = api
         self.token = token
         self.target = target
         self.segmentSeconds = segmentSeconds
+        self.pauseMedia = pauseMedia
     }
 
     var isActive: Bool { status == .recording || status == .paused }
@@ -66,6 +72,10 @@ final class MeetingRecorder: ObservableObject {
     @discardableResult
     func start() -> Bool {
         guard !isActive else { return false }
+        guard !externalRecordingActive else {
+            status = .failed("Another recording is already active")
+            return false
+        }
         isStopping = false
         meetingID = UUID().uuidString.lowercased()
         segmentIndex = 0
@@ -141,6 +151,7 @@ final class MeetingRecorder: ObservableObject {
             return false
         }
         do {
+            recorder.pauseMedia = pauseMedia()
             try recorder.start(url: item.file)
         } catch {
             store.discardRecording(item.requestID)

@@ -58,8 +58,13 @@ final class APIClient {
 
     // MARK: - Health
 
-    func health(host: String, port: Int) async throws -> HealthResponse {
-        let request = URLRequest(url: url("/health", host: host, port: port))
+    func health(host: String, port: Int, token: String = "") async throws -> HealthResponse {
+        var request = URLRequest(url: url("/health", host: host, port: port))
+        // A paired device token lets the host return this device's own
+        // remote_output_allowed answer instead of the host-wide default.
+        if !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         let (data, response) = try await fast.data(for: request)
         try validate(response: response, data: data)
         return try decoder.decode(HealthResponse.self, from: data)

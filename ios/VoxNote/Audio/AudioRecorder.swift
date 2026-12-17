@@ -23,6 +23,11 @@ final class AudioRecorder {
     private var recorder: AVAudioRecorder?
     private(set) var outputURL: URL?
 
+    /// When true (default) the recording session interrupts other audio apps
+    /// so music and podcasts pause while recording. When false, `.mixWithOthers`
+    /// keeps them playing.
+    var pauseMedia: Bool = true
+
     var isRecording: Bool { recorder?.isRecording == true }
     var isPaused: Bool { recorder?.isPaused == true }
 
@@ -40,10 +45,18 @@ final class AudioRecorder {
     func activateSession() throws {
         let session = AVAudioSession.sharedInstance()
         do {
+            var options: AVAudioSession.CategoryOptions = [.allowBluetooth]
+            if pauseMedia {
+                // No mix option: activating the session pauses other audio.
+                options.insert(.defaultToSpeaker)
+            } else {
+                // Explicitly mix with other audio instead of interrupting it.
+                options.insert(.mixWithOthers)
+            }
             try session.setCategory(
                 .playAndRecord,
                 mode: .default,
-                options: [.defaultToSpeaker, .allowBluetooth]
+                options: options
             )
             try session.setActive(true)
         } catch {

@@ -117,3 +117,44 @@
 "ui.error.copy" = "Не вдалося записати до буфера обміну";
 "ui.close" = "Закрити";
 "ui.back" = "Назад";
+
+/* Нотатки */
+"tab.notes" = "Нотатки";
+"notes.title" = "Нотатки";
+"notes.empty" = "Нотаток ще немає.";
+"notes.add" = "Нова нотатка";
+"notes.edit" = "Редагувати";
+"notes.delete" = "Видалити";
+"notes.cancel" = "Скасувати";
+"notes.save" = "Зберегти";
+"notes.export" = "Поділитися";
+"notes.clearAll" = "Видалити всі нотатки";
+"notes.confirmClear.title" = "Видалити всі нотатки?";
+"notes.confirmClear.text" = "Усі нотатки буде видалено. Це не можна скасувати.";
+"notes.editor.new" = "Нова нотатка";
+"notes.editor.edit" = "Редагувати нотатку";
+"notes.titlePlaceholder" = "Заголовок (необов'язково)";
+"notes.voice.start" = "Записати голосову нотатку";
+"notes.voice.stop" = "Стоп";
+"notes.voice.cancel" = "Скасувати";
+"notes.voice.recording" = "Триває запис голосової нотатки...";
+"notes.voice.uploading" = "Збереження голосової нотатки...";
+"notes.voice.saved" = "Збережено в Нотатки";
+"notes.edited" = "змінено";
+
+/* Додаткові призначення та керування історією */
+"dictation.destination.notes" = "Нотатки";
+"dictation.hostNotAllowed" = "Хост не дозволив віддалене введення для цього пристрою.";
+"dictation.status.savedNotes" = "Збережено в Нотатки";
+"history.selected" = "Вибрано: %d";
+"history.clearSelection" = "Скасувати вибір";
+"history.retargetFailed" = "Не вдалося змінити призначення цього запису";
+"history.sentToHost" = "Надіслано на комп'ютер";
+"history.savedCount" = "Збережено %d з %d";
+"history.suggested" = "Рекомендовано: %@";
+"history.sendTo" = "Надіслати: %@";
+
+/* Налаштування запису */
+"settings.recording" = "Запис";
+"settings.pauseMedia" = "Ставити інші медіа на паузу під час запису";
+"settings.pauseMedia.hint" = "Зупиняє музику й подкасти, поки VoxNote записує. Вимкніть, щоб інше аудіо продовжувало грати.";

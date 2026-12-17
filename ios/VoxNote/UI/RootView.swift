@@ -31,6 +31,10 @@ struct RootView: View {
                 .tabItem {
                     Label(L10n.t("tab.meeting"), systemImage: "record.circle")
                 }
+            NotesView()
+                .tabItem {
+                    Label(L10n.t("tab.notes"), systemImage: "note.text")
+                }
             HistoryView()
                 .tabItem {
                     Label(L10n.t("tab.history"), systemImage: "clock.arrow.circlepath")
@@ -93,7 +97,7 @@ struct HealthBadge: View {
             return L10n.t("ui.status.unknown")
         case .checking:
             return L10n.t("ui.status.checking")
-        case .ready:
+        case .ready(_):
             return L10n.t("ui.status.ready")
         case .loading:
             return L10n.t("ui.status.loading")
@@ -104,7 +108,7 @@ struct HealthBadge: View {
 
     private var color: Color {
         switch state {
-        case .ready:
+        case .ready(_):
             return .green
         case .loading, .checking:
             return .orange

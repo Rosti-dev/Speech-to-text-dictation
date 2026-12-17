@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 /// One short dictation: record, send, copy.
 struct DictationView: View {
     @EnvironmentObject private var state: AppState
-    @State private var destination = "phone"
     @State private var importing = false
 
     private var isRecording: Bool {
@@ -34,9 +33,6 @@ struct DictationView: View {
             .padding()
             .navigationTitle(L10n.t("dictation.title"))
             .settingsToolbar()
-            .onAppear {
-                destination = state.settings.outputDestination
-            }
             .fileImporter(
                 isPresented: $importing,
                 allowedContentTypes: [.audio, .movie],
@@ -121,17 +117,24 @@ struct DictationView: View {
                 .font(.subheadline)
             Picker(L10n.t("dictation.destination"), selection: destinationBinding) {
                 Text(L10n.t("dictation.destination.phone")).tag("phone")
-                Text(L10n.t("dictation.destination.host")).tag("host")
+                if state.remoteOutputAllowed {
+                    Text(L10n.t("dictation.destination.host")).tag("host")
+                }
+                Text(L10n.t("dictation.destination.notes")).tag("notes")
             }
             .pickerStyle(.segmented)
+            if !state.remoteOutputAllowed {
+                Text(L10n.t("dictation.hostNotAllowed"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
     private var destinationBinding: Binding<String> {
         Binding(
-            get: { destination },
+            get: { state.outputDestination },
             set: { newValue in
-                destination = newValue
                 state.setOutputDestination(newValue)
             }
         )

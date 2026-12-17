@@ -9,12 +9,16 @@ struct HealthResponse: Codable {
     var modelReady: Bool?
     var addresses: [String]?
     var availableModels: [String]?
+    /// Per-device answer to "may this device paste on the host PC". Older
+    /// hosts omit it; those hosts use the host-wide default (allowed).
+    var remoteOutputAllowed: Bool?
 
     enum CodingKeys: String, CodingKey {
         case status, model, addresses
         case modelLoaded = "model_loaded"
         case modelReady = "model_ready"
         case availableModels = "available_models"
+        case remoteOutputAllowed = "remote_output_allowed"
     }
 
     /// The host can answer requests without failing.
@@ -82,7 +86,7 @@ struct JobTarget: Codable, Equatable {
     var hostIdentity: String
     var host: String
     var port: Int
-    var destination: String   // "phone" or "host"
+    var destination: String   // "phone", "host" or "notes" (notes is client-side)
     var textFilters: Bool
     var routeAliases: [String]
 
@@ -159,6 +163,21 @@ struct AudioJob: Codable {
 struct UploadPlan: Equatable {
     var longTimeout: Bool
     var mediaType: String
+}
+
+// MARK: - Notes
+
+/// One local plain-text note. Notes never leave the phone and are never synced.
+struct NoteEntry: Codable, Identifiable, Equatable {
+    var id: Int64
+    var text: String
+    var createdAtMs: Int64
+    var updatedAtMs: Int64
+    /// Optional headline; blank for notes without one.
+    var title: String
+    /// Upload request id that created this note, if any. Keeps a crash replay
+    /// between "note saved" and "job completed" from adding the text twice.
+    var sourceJobID: String? = nil
 }
 
 // MARK: - History

@@ -120,6 +120,41 @@ final class DurableJobStoreTests: XCTestCase {
         XCTAssertEqual(job?.target, target)
     }
 
+    // MARK: - Destination changes
+
+    func testParkedJobCanBeRetargetedToNotesAndHostButNotWhileRecording() throws {
+        let item = try store.beginRecording(target: target)
+        XCTAssertFalse(store.retarget(item.requestID, "notes"),
+                       "a recording still capturing must use setRecordingDestination")
+        XCTAssertTrue(store.setRecordingDestination(item.requestID, "notes"))
+        XCTAssertEqual(store.get(item.requestID)?.job.target.destination, "notes")
+        store.park(item.requestID)
+        XCTAssertTrue(store.retarget(item.requestID, "phone"))
+        XCTAssertEqual(store.get(item.requestID)?.job.target.destination, "phone")
+        XCTAssertTrue(store.retarget(item.requestID, "host"))
+        XCTAssertEqual(store.get(item.requestID)?.job.target.destination, "host")
+        XCTAssertTrue(store.retarget(item.requestID, "bogus"))
+        XCTAssertEqual(store.get(item.requestID)?.job.target.destination, "phone")
+    }
+
+    func testSucceededJobWithStoredResponseCanKeepItsDestinationForRetry() throws {
+        let item = try store.beginRecording(target: target)
+        store.park(item.requestID)
+        let sidecar = directory.appendingPathComponent("job_\(item.requestID).json")
+        var job = try JSONDecoder().decode(AudioJob.self, from: Data(contentsOf: sidecar))
+        job.state = .succeeded
+        job.response = ASRResponse(
+            text: "hello", language: nil, model: nil, duration: nil,
+            processingTime: nil, duplicate: nil
+        )
+        try JSONEncoder().encode(job).write(to: sidecar)
+
+        XCTAssertTrue(store.retarget(item.requestID, "phone"))
+        XCTAssertEqual(store.get(item.requestID)?.job.state, .succeeded)
+        XCTAssertFalse(store.retarget(item.requestID, "notes"),
+                       "a stored host response must keep its original destination")
+    }
+
     // MARK: - Import
 
     func testImportCopiesTheFileAndProducesAnUploadableJob() throws {

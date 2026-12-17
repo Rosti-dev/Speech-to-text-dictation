@@ -124,7 +124,11 @@ struct MeetingView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
-                .disabled(meeting.status == .finishing)
+                .disabled(
+                    meeting.status == .finishing ||
+                    state.dictationState == .recording ||
+                    state.noteState == .recording
+                )
             }
         }
     }

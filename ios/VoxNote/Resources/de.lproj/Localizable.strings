@@ -117,3 +117,44 @@
 "ui.error.copy" = "Kopieren in die Zwischenablage fehlgeschlagen";
 "ui.close" = "Schließen";
 "ui.back" = "Zurück";
+
+/* Notizen */
+"tab.notes" = "Notizen";
+"notes.title" = "Notizen";
+"notes.empty" = "Noch keine Notizen.";
+"notes.add" = "Neue Notiz";
+"notes.edit" = "Bearbeiten";
+"notes.delete" = "Löschen";
+"notes.cancel" = "Abbrechen";
+"notes.save" = "Speichern";
+"notes.export" = "Teilen";
+"notes.clearAll" = "Alle Notizen löschen";
+"notes.confirmClear.title" = "Alle Notizen löschen?";
+"notes.confirmClear.text" = "Alle Notizen werden entfernt. Das lässt sich nicht rückgängig machen.";
+"notes.editor.new" = "Neue Notiz";
+"notes.editor.edit" = "Notiz bearbeiten";
+"notes.titlePlaceholder" = "Überschrift (optional)";
+"notes.voice.start" = "Sprachnotiz aufnehmen";
+"notes.voice.stop" = "Stopp";
+"notes.voice.cancel" = "Verwerfen";
+"notes.voice.recording" = "Sprachnotiz wird aufgenommen...";
+"notes.voice.uploading" = "Sprachnotiz wird gespeichert...";
+"notes.voice.saved" = "In Notizen gespeichert";
+"notes.edited" = "bearbeitet";
+
+/* Weitere Ziele und Verlaufssteuerung */
+"dictation.destination.notes" = "Notizen";
+"dictation.hostNotAllowed" = "Der Host hat Remote-Tippen für dieses Gerät nicht erlaubt.";
+"dictation.status.savedNotes" = "In Notizen gespeichert";
+"history.selected" = "%d ausgewählt";
+"history.clearSelection" = "Auswahl aufheben";
+"history.retargetFailed" = "Ziel dieser Aufnahme konnte nicht geändert werden";
+"history.sentToHost" = "An den Computer gesendet";
+"history.savedCount" = "%d von %d gespeichert";
+"history.suggested" = "Vorgeschlagen: %@";
+"history.sendTo" = "Senden an %@";
+
+/* Aufnahme-Einstellungen */
+"settings.recording" = "Aufnahme";
+"settings.pauseMedia" = "Andere Medien während der Aufnahme pausieren";
+"settings.pauseMedia.hint" = "Stoppt Musik und Podcasts, während VoxNote aufnimmt. Ausschalten, um andere Medien weiterlaufen zu lassen.";

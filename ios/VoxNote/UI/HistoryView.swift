@@ -11,6 +11,7 @@ struct HistoryView: View {
     @State private var pendingToDelete: PendingItem?
     @State private var entryToDelete: TranscriptEntry?
     @State private var groupToDelete: [TranscriptEntry]?
+    @State private var selectedPending: Set<String> = []
 
     var body: some View {
         NavigationStack {
@@ -96,14 +97,57 @@ struct HistoryView: View {
         }
     }
 
+    private var selectedPendingItems: [PendingItem] {
+        state.pendingJobs.filter { selectedPending.contains($0.requestID) }
+    }
+
     @ViewBuilder
     private var pendingSection: some View {
         if !state.pendingJobs.isEmpty {
+            if !selectedPendingItems.isEmpty {
+                Section {
+                    HStack {
+                        Text(String(format: L10n.t("history.selected"), selectedPendingItems.count))
+                            .font(.subheadline)
+                        Spacer()
+                        Button(L10n.t("history.clearSelection")) {
+                            selectedPending.removeAll()
+                        }
+                        .font(.caption)
+                    }
+                    HStack(spacing: 8) {
+                        Button(L10n.t("dictation.destination.phone")) {
+                            sendSelected(selectedPendingItems, destination: "phone")
+                        }
+                        .buttonStyle(.bordered)
+                        Button(L10n.t("dictation.destination.host")) {
+                            sendSelected(selectedPendingItems, destination: "host")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!state.remoteOutputAllowed)
+                        Button(L10n.t("dictation.destination.notes")) {
+                            sendSelected(selectedPendingItems, destination: "notes")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    Button(role: .destructive) {
+                        deleteSelected(selectedPendingItems)
+                    } label: {
+                        Label(L10n.t("history.delete"), systemImage: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
             Section {
                 ForEach(state.pendingJobs, id: \.requestID) { item in
                     PendingRow(
                         item: item,
-                        onTranscribe: { state.transcribeNow(item) },
+                        selected: selectedPending.contains(item.requestID),
+                        hostOutputAllowed: state.remoteOutputAllowed,
+                        onToggleSelected: { toggleSelection(item.requestID) },
+                        onSend: { destination in
+                            state.retryPendingTo([item], destination: destination)
+                        },
                         onDelete: { pendingToDelete = item }
                     )
                 }
@@ -117,6 +161,26 @@ struct HistoryView: View {
                     .font(.caption)
                 }
             }
+        }
+    }
+
+    private func toggleSelection(_ id: String) {
+        if selectedPending.contains(id) {
+            selectedPending.remove(id)
+        } else {
+            selectedPending.insert(id)
+        }
+    }
+
+    private func sendSelected(_ items: [PendingItem], destination: String) {
+        selectedPending.removeAll()
+        state.retryPendingTo(items, destination: destination)
+    }
+
+    private func deleteSelected(_ items: [PendingItem]) {
+        selectedPending.removeAll()
+        for item in items {
+            state.deletePendingJob(item)
         }
     }
 
@@ -193,7 +257,10 @@ struct HistoryView: View {
 /// A recording that has not reached the host yet.
 private struct PendingRow: View {
     let item: PendingItem
-    let onTranscribe: () -> Void
+    let selected: Bool
+    let hostOutputAllowed: Bool
+    let onToggleSelected: () -> Void
+    let onSend: (String) -> Void
     let onDelete: () -> Void
 
     private var title: String {
@@ -208,20 +275,49 @@ private struct PendingRow: View {
         }
     }
 
+    private var destinationTitle: String {
+        switch item.destination {
+        case "host": return L10n.t("dictation.destination.host")
+        case "notes": return L10n.t("dictation.destination.notes")
+        default: return L10n.t("dictation.destination.phone")
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.body)
-            Text(formattedDate(item.createdAtMs))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 8) {
+                Button(action: onToggleSelected) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(String(format: L10n.t("history.selected"), 1))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body)
+                    Text(formattedDate(item.createdAtMs))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             Text(item.job.error ?? L10n.t("dictation.status.saved"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+            Text(String(format: L10n.t("history.suggested"), destinationTitle))
+                .font(.caption)
+                .foregroundStyle(.secondary)
             HStack {
-                Button(L10n.t("history.transcribeNow"), action: onTranscribe)
-                    .buttonStyle(.bordered)
+                Menu {
+                    Button(L10n.t("dictation.destination.phone")) { onSend("phone") }
+                    Button(L10n.t("dictation.destination.host")) { onSend("host") }
+                        .disabled(!hostOutputAllowed)
+                    Button(L10n.t("dictation.destination.notes")) { onSend("notes") }
+                } label: {
+                    Label(
+                        String(format: L10n.t("history.sendTo"), destinationTitle),
+                        systemImage: "paperplane"
+                    )
+                }
                 Spacer()
                 Button(role: .destructive, action: onDelete) {
                     Label(L10n.t("history.delete"), systemImage: "trash")

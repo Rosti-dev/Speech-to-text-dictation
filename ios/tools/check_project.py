@@ -252,6 +252,7 @@ def check_referenced_types_exist() -> None:
         "HStack", "VStack", "ZStack", "Spacer", "Divider", "ScrollView",
         "NavigationStack", "NavigationLink", "NavigationView", "TabView",
         "ProgressView", "Picker", "Toggle", "TextField", "SecureField",
+        "Menu", "TextEditor", "ShareLink", "ToolbarItemGroup",
         "GeometryReader", "Capsule", "RoundedRectangle", "Rectangle",
         "Circle", "EmptyView", "AnyView", "Binding", "State", "Environment",
         "AppState", "ObservableObject", "StateObject", "ObservedObject",
@@ -290,6 +291,7 @@ def check_referenced_types_exist() -> None:
         "XCTAssertLessThan", "XCTAssertLessThanOrEqual",
         "XCTAssertGreaterThan", "XCTAssertGreaterThanOrEqual",
         "XCTAssertEqualWithAccuracy", "XCTFail", "XCTestExpectation",
+        "XCTUnwrap",
         # Module names that appear in import statements.
         "AVFoundation", "XCTest", "VoxNote", "CoreAudio", "CoreGraphics",
         "Combine", "os", "Dispatch", "UniformTypeIdentifiers",

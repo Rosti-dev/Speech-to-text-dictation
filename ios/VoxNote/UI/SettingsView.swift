@@ -18,8 +18,8 @@ struct SettingsView: View {
     @State private var paired = false
     @State private var uiLanguage = "system"
     @State private var retentionDays = 90
-    @State private var destination = "phone"
     @State private var fillerCleanup = true
+    @State private var pauseMedia = true
 
     var body: some View {
         Form {
@@ -27,6 +27,7 @@ struct SettingsView: View {
             languageSection
             retentionSection
             destinationSection
+            recordingSection
             disconnectSection
             versionSection
         }
@@ -167,11 +168,30 @@ struct SettingsView: View {
         Section {
             Picker(L10n.t("settings.destination"), selection: destinationBinding) {
                 Text(L10n.t("dictation.destination.phone")).tag("phone")
-                Text(L10n.t("dictation.destination.host")).tag("host")
+                if state.remoteOutputAllowed {
+                    Text(L10n.t("dictation.destination.host")).tag("host")
+                }
+                Text(L10n.t("dictation.destination.notes")).tag("notes")
+            }
+            if !state.remoteOutputAllowed {
+                Text(L10n.t("dictation.hostNotAllowed"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Toggle(L10n.t("settings.filler"), isOn: fillerBinding)
         } footer: {
             Text(L10n.t("settings.filler.hint"))
+        }
+    }
+
+    @ViewBuilder
+    private var recordingSection: some View {
+        Section {
+            Toggle(L10n.t("settings.pauseMedia"), isOn: pauseMediaBinding)
+        } header: {
+            Text(L10n.t("settings.recording"))
+        } footer: {
+            Text(L10n.t("settings.pauseMedia.hint"))
         }
     }
 
@@ -224,9 +244,8 @@ struct SettingsView: View {
 
     private var destinationBinding: Binding<String> {
         Binding(
-            get: { destination },
+            get: { state.outputDestination },
             set: { newValue in
-                destination = newValue
                 state.setOutputDestination(newValue)
             }
         )
@@ -242,6 +261,16 @@ struct SettingsView: View {
         )
     }
 
+    private var pauseMediaBinding: Binding<Bool> {
+        Binding(
+            get: { pauseMedia },
+            set: { newValue in
+                pauseMedia = newValue
+                state.settings.pauseMediaWhileRecording = newValue
+            }
+        )
+    }
+
     // MARK: - Actions
 
     private func load() {
@@ -250,8 +279,8 @@ struct SettingsView: View {
         paired = state.settings.isPaired
         uiLanguage = state.settings.uiLanguage
         retentionDays = state.settings.retentionDays
-        destination = state.settings.outputDestination
         fillerCleanup = state.settings.fillerCleanup
+        pauseMedia = state.settings.pauseMediaWhileRecording
     }
 
     private func select(_ profile: HostProfile) {

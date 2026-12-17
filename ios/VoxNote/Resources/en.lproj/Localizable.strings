@@ -117,3 +117,44 @@
 "ui.error.copy" = "Could not write to the clipboard";
 "ui.close" = "Close";
 "ui.back" = "Back";
+
+/* Notes */
+"tab.notes" = "Notes";
+"notes.title" = "Notes";
+"notes.empty" = "No notes yet.";
+"notes.add" = "New note";
+"notes.edit" = "Edit";
+"notes.delete" = "Delete";
+"notes.cancel" = "Cancel";
+"notes.save" = "Save";
+"notes.export" = "Export";
+"notes.clearAll" = "Delete all notes";
+"notes.confirmClear.title" = "Delete all notes?";
+"notes.confirmClear.text" = "Every note is removed. This cannot be undone.";
+"notes.editor.new" = "New note";
+"notes.editor.edit" = "Edit note";
+"notes.titlePlaceholder" = "Headline (optional)";
+"notes.voice.start" = "Record voice note";
+"notes.voice.stop" = "Stop";
+"notes.voice.cancel" = "Discard";
+"notes.voice.recording" = "Recording voice note...";
+"notes.voice.uploading" = "Saving voice note...";
+"notes.voice.saved" = "Saved to Notes";
+"notes.edited" = "edited";
+
+/* Additional destinations and history controls */
+"dictation.destination.notes" = "Notes";
+"dictation.hostNotAllowed" = "The host has not allowed remote typing for this device.";
+"dictation.status.savedNotes" = "Saved to Notes";
+"history.selected" = "%d selected";
+"history.clearSelection" = "Clear selection";
+"history.retargetFailed" = "Could not change this recording's destination";
+"history.sentToHost" = "Sent to the computer";
+"history.savedCount" = "Saved %d of %d";
+"history.suggested" = "Suggested: %@";
+"history.sendTo" = "Send to %@";
+
+/* Recording settings */
+"settings.recording" = "Recording";
+"settings.pauseMedia" = "Pause other audio while recording";
+"settings.pauseMedia.hint" = "Stops music and podcasts while VoxNote records. Turn off to keep other audio playing.";

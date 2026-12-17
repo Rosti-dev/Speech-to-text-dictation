@@ -221,11 +221,44 @@ final class DurableJobStore {
     @discardableResult
     func setRecordingDestination(_ id: String, _ destination: String) -> Bool {
         guard var job = currentJob(id), job.state == .recording else { return false }
-        let normalized = destination == "host" ? "host" : "phone"
+        let normalized = Self.normalizeDestination(destination)
         if job.target.destination == normalized { return true }
         job.target.destination = normalized
         write(job)
         return true
+    }
+
+    /// Change the destination of a parked recording (for example from Notes
+    /// to Phone or PC). Refused once the job is recording, complete, discarded
+    /// or already holds a host response awaiting local persistence.
+    @discardableResult
+    func retarget(_ id: String, _ destination: String) -> Bool {
+        // Serialize with uploads/deletes: a destination change must not race
+        // an in-flight process() writing its stale job copy.
+        guard acquireUploadLock() else { return false }
+        defer { releaseUploadLock() }
+        guard var job = currentJob(id) else { return false }
+        guard job.state != .recording, job.state != .complete, job.state != .discarded else {
+            return false
+        }
+        let normalized = Self.normalizeDestination(destination)
+        // Same destination is always allowed, including a job left in
+        // .succeeded with a stored response by a crash; process() can finish it.
+        if job.target.destination == normalized { return true }
+        guard job.response == nil else { return false }
+        job.target.destination = normalized
+        job.automaticRetry = true
+        job.nextAttemptAtMs = 0
+        job.error = nil
+        write(job)
+        return true
+    }
+
+    static func normalizeDestination(_ value: String) -> String {
+        switch value {
+        case "host", "notes": return value
+        default: return "phone"
+        }
     }
 
     func park(_ id: String, message: String? = nil) {
