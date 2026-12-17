@@ -7,8 +7,9 @@ plugins {
 }
 
 // We do NOT ship keystore files in the repo. Local developers provide a
-// keystore.properties next to this module's build.gradle.kts (or skip it to
-// fall back to the auto-generated debug signing key).
+// keystore.properties in android_app/ (read via rootProject.file below),
+// not next to this module's build.gradle.kts; skip it to fall back to the
+// auto-generated debug signing key.
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
     if (f.exists()) f.inputStream().use { load(it) }

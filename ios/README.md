@@ -2,12 +2,14 @@
 
 Native iOS client for the same self-hosted host the Android app talks to.
 
-**Status: source complete, never compiled.** This project was written on a
-Windows machine where no Swift toolchain exists. Nothing here has been
-through `swiftc`, so treat the first build on a Mac as a review step, not a
-formality. The design, the protocol and the reliability rules are the same
-ones the Android client already runs, and the Android implementation is the
-reference for behaviour.
+**Status: source complete, awaiting the first macOS/Xcode build (pre-release).**
+This project was written on a Windows machine where no Swift toolchain
+exists, so nothing here has been through `swiftc` yet. The VoxNote 1.0 iOS
+release is held as a pre-release until the first build on a Mac produces a
+signed IPA; treat that first build as a review step, not a formality. The
+design, the protocol and the reliability rules are the same ones the Android
+client already runs, and the Android implementation is the reference for
+behaviour.
 
 ---
 
@@ -37,22 +39,51 @@ reference for behaviour.
 Requirements: macOS with Xcode 15 or later, and
 [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
-```bash
-cd ios
-xcodegen generate
-open VoxNote.xcodeproj
-```
-
-Then pick your team under Signing and Capabilities and run on a device. The
-simulator has no usable microphone, so it is only good for the screens.
-
 `project.yml` is the source of truth for the project. The generated
 `VoxNote.xcodeproj` is not committed, so there is nothing to merge by hand.
 
-```bash
-cd ios && xcodegen generate && xcodebuild test -project VoxNote.xcodeproj \
-    -scheme VoxNote -destination 'platform=iOS Simulator,name=iPhone 15'
-```
+### First build, tests, archive and IPA export
+
+1. Generate the Xcode project:
+
+   ```bash
+   cd ios
+   xcodegen generate
+   open VoxNote.xcodeproj
+   ```
+
+2. Pick your team under Signing & Capabilities for the **VoxNote** target
+   (or set `DEVELOPMENT_TEAM` in `project.yml` / via an `xcodebuild`
+   override). The simulator has no usable microphone, so it is only good for
+   the screens; test audio features on a device.
+
+3. Run the simulator tests:
+
+   ```bash
+   xcodebuild test -project VoxNote.xcodeproj -scheme VoxNote \
+       -destination 'platform=iOS Simulator,name=iPhone 15'
+   ```
+
+4. Archive a device build:
+
+   ```bash
+   xcodebuild archive -project VoxNote.xcodeproj -scheme VoxNote \
+       -destination 'generic/platform=iOS' \
+       -archivePath build/VoxNote.xcarchive
+   ```
+
+5. Export the IPA. Either open the archive in Xcode Organizer
+   (**Window > Organizer**, select the archive, **Distribute App**), or
+   generate an `ExportOptions.plist` from Organizer
+   (**Distribute App > Custom > Export**) and use the command line:
+
+   ```bash
+   xcodebuild -exportArchive -archivePath build/VoxNote.xcarchive \
+       -exportPath build/ipa -exportOptionsPlist ExportOptions.plist
+   ```
+
+Until the archive and export steps above have run on a Mac and produced a
+signed IPA, the VoxNote 1.0 iOS release stays a pre-release.
 
 ### Static checks
 
@@ -72,8 +103,9 @@ defined somewhere. It also checks that `project.yml` and `Info.plist` declare
 what the app needs (microphone, local network, background audio).
 
 It is not a compiler. It will not catch a type error in an expression, and it
-does not check member names. Treat it as a smoke test, not as a substitute
-for `xcodebuild`.
+does not check member names. It also does not validate the asset catalog
+(`Assets.xcassets`, including the app icon); Xcode validates that during the
+first build. Treat it as a smoke test, not as a substitute for `xcodebuild`.
 
 ---
 

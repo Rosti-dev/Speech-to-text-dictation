@@ -67,7 +67,7 @@ Building a release APK
 ----------------------
 A release build is minified + resource-shrunk, so it's smaller and free of
 the Compose tooling classes. To sign it you provide a keystore once and
-point the build at it via `keystore.properties` at the repo root
+point the build at it via `android_app/keystore.properties`:
 
 ```
 # android_app/keystore.properties
@@ -122,7 +122,7 @@ to your LAN IP, restart, then enable **Host API Server** in the tray. Allow
 inbound TCP for the port (default `9000`) on the host's firewall:
 
 ```powershell
-New-NetFirewallRule -DisplayName "SpeechRecognitionSystem API" `
+New-NetFirewallRule -DisplayName "VoxNote API" `
                     -Direction Inbound -LocalPort 9000 -Protocol TCP `
                     -Action Allow -Profile Private
 ```
