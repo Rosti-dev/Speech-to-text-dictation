@@ -1,8 +1,8 @@
 @echo off
-title Download All Models
-cd /d "%~dp0.."
+title VoxNote - Download Models
+cd /d "%~dp0"
 echo ============================================
-echo   Download All ASR Models
+echo   VoxNote - Download All ASR Models
 echo ============================================
 echo.
 venv\Scripts\python.exe scripts\download_models.py %*

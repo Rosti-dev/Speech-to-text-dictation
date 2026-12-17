@@ -140,3 +140,6 @@ android_app/app/release/
 
 # Local runtime configuration -- copy from config.example.yaml (keeps auto-update pulls conflict-free)
 config.yaml
+
+# Per-install marker written by install.ps1 (enables safe uninstall)
+.voxnote-install

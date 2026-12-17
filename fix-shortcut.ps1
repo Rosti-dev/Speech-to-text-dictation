@@ -1,5 +1,5 @@
 # fix-shortcut.ps1
-# Recreates the "Start SpeechRecognitionSystem" Desktop shortcut that
+# Recreates the VoxNote Desktop (and optional Start Menu) shortcut that
 # launches launch.pyw via pythonw.exe (silent, no terminal window).
 #
 # IMPORTANT: do NOT point this shortcut at start.bat.  A .lnk that
@@ -12,16 +12,17 @@
 #
 # Use this script when:
 #   * the .lnk on your Desktop is broken (target removed, deleted, etc.)
-#   * you want a fresh shortcut after moving the project to a new folder
+#   * you want a fresh shortcut after moving the VoxNote folder to a new
+#     location
 #   * the existing shortcut points at start.bat (which would flash a
 #     terminal -- run this script to fix it)
 #
 # What it does:
-#   1. Resolves the project root (this script's directory).
+#   1. Resolves the project root (this script's directory by default).
 #   2. Locates the bundled pythonw.exe (preferred) and verifies
 #      launch.pyw exists at the project root.
 #   3. Removes any pre-existing shortcut with the same name on the
-#      user's Desktop (or Start Menu, if -CreateInStartMenu is set).
+#      user's Desktop (or per-user Start Menu, if -CreateInStartMenu is set).
 #   4. Creates a fresh .lnk via WScript.Shell with TargetPath =
 #      pythonw.exe and Arguments = "<project root>\launch.pyw".
 #   5. Reports success with the final shortcut path.
@@ -30,12 +31,14 @@
 #   powershell -ExecutionPolicy Bypass -File .\fix-shortcut.ps1
 #
 # Parameters:
-#   -CreateInStartMenu  Also (re)create the shortcut under
-#                       "%ProgramData%\Microsoft\Windows\Start Menu\Programs".
-#                       The Start Menu .lnk uses the same silent
-#                       pythonw.exe -> launch.pyw target, so the
-#                       user's machine gets a consistent no-flash
-#                       experience from both entry points.
+#   -CreateInStartMenu  Also (re)create the shortcut under the current
+#                       user's Start Menu Programs folder
+#                       ([Environment]::GetFolderPath("Programs")).
+#                       This works without elevation. The Start Menu
+#                       .lnk uses the same silent pythonw.exe ->
+#                       launch.pyw target, so the user's machine gets
+#                       a consistent no-flash experience from both
+#                       entry points.
 #
 # Exit codes:
 #   0  success
@@ -44,11 +47,12 @@
 #   3  WScript.Shell could not create the shortcut
 #
 # This script is intentionally Windows-only.  The Linux/macOS
-# counterpart is just: ln -s "$(pwd)/start.sh" "$HOME/Desktop/...".
+# counterpart is a simple .desktop entry or launcher script pointing
+# at start.sh.
 
 [CmdletBinding()]
 param(
-    [string]$ShortcutName = "StartSpeechRecognitionSystem.lnk",
+    [string]$ShortcutName = "VoxNote.lnk",
     [string]$ProjectRoot = $PSScriptRoot,
     [switch]$CreateInStartMenu
 )
@@ -162,7 +166,7 @@ function New-LaunchShortcut {
             $shortcut.IconLocation = "$Target,0"
             Write-Step "Bundled icon not found; using executable's icon."
         }
-        $shortcut.Description = "Launch SpeechRecognitionSystem (silent, no terminal)"
+        $shortcut.Description = "Launch VoxNote"
         # WindowStyle 1 = Normal.  With pythonw.exe as the target
         # there is no console to hide, but setting Normal avoids a
         # minimized-window flicker on slower machines.
@@ -200,8 +204,10 @@ $ok = New-LaunchShortcut -DestinationDir $desktopDir -DestinationName $ShortcutN
 if (-not $ok) { exit 3 }
 
 if ($CreateInStartMenu) {
-    $smDir = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs"
-    if (Test-Path -LiteralPath $smDir) {
+    # Per-user Start Menu Programs folder; writable without elevation and
+    # resolved the same way the VoxNote installer/uninstaller resolve it.
+    $smDir = [Environment]::GetFolderPath("Programs")
+    if ($smDir -and (Test-Path -LiteralPath $smDir)) {
         $ok = New-LaunchShortcut -DestinationDir $smDir -DestinationName $ShortcutName -Target $pythonwExe -Arguments $argsString
         if (-not $ok) { exit 3 }
     } else {
@@ -210,7 +216,7 @@ if ($CreateInStartMenu) {
 }
 
 # 6. Report.
-Write-Step "Done. Double-click the shortcut to start SpeechRecognitionSystem silently."
+Write-Step "Done. Double-click the VoxNote shortcut to start VoxNote silently."
 if (-not $usePythonFallback) {
     Write-Step "Target: $pythonwExe $argsString"
     Write-Step "No terminal window will appear."
