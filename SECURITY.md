@@ -3,7 +3,7 @@
 ## Supported versions
 
 Only the current `main` branch and the latest release receive fixes.
-Current release: 1.0 (`v1.0`).
+Current release: 1.0.0 (v1.0).
 
 ## Reporting a vulnerability
 

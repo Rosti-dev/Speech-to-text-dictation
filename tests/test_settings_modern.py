@@ -223,7 +223,7 @@ def test_show_geometry_guarded_with_magicmock_root(monkeypatch):
     root, _factory = _patch_show(monkeypatch)
     dialog = SettingsDialog([])
     dialog.show(block=False)  # must not raise on MagicMock arithmetic
-    root.title.assert_called_once_with("Speech Recognition - Settings")
+    root.title.assert_called_once_with("VoxNote - Settings")
     root.geometry.assert_called_once_with("560x520")
     root.protocol.assert_called_once_with("WM_DELETE_WINDOW", dialog.close)
     root.after.assert_not_called()

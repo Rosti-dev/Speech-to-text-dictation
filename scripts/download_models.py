@@ -212,7 +212,7 @@ def main():
         print()
 
     print("=" * 60)
-    print("  Local Speech to Text Dictation - Model Downloader")
+    print("  VoxNote - Model Downloader")
     print("=" * 60)
     print()
 
@@ -227,7 +227,8 @@ def main():
 
     print(f"GPU: {gpu_info}")
     print(f"Device: {device}")
-    print(f"Cache: {_MODEL_CACHE}")
+    cache_dir = configure_model_cache()
+    print(f"Cache: {cache_dir}")
     print()
 
     # Determine which models to download

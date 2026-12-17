@@ -208,7 +208,7 @@ class FloatingWindow:
             return
         root = tk.Tk()
         self._root = root
-        root.title("Speech Recognition")
+        root.title("VoxNote")
         root.geometry(f"{self.WIDTH}x{self.HEIGHT}")
         root.resizable(False, False)
         root.attributes("-topmost", True)

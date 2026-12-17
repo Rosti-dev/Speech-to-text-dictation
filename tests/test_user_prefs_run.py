@@ -288,7 +288,7 @@ def test_run_autoupdate_non_failure_statuses_do_not_warn(
 
 @pytest.mark.parametrize(
     "status",
-    ["fetch_failed", "pull_failed", "error", "not_git", "head_unknown"],
+    ["fetch_failed", "pull_failed", "error", "head_unknown"],
 )
 def test_run_autoupdate_failure_statuses_warn(
     monkeypatch, fake_prefs_dir, caplog, status
@@ -314,3 +314,32 @@ def test_run_autoupdate_failure_statuses_warn(
         status in rec.message and "some detail" in rec.message
         for rec in caplog.records
     )
+
+
+def test_run_autoupdate_skips_installed_build_without_git(
+    monkeypatch, fake_prefs_dir, tmp_path, caplog
+):
+    """Installed builds without .git are updated by the installer, not git."""
+    import logging
+
+    from src.user_prefs import AutoupdatePrefs, UserPrefs, save_user_prefs
+
+    save_user_prefs(
+        UserPrefs(autoupdate=AutoupdatePrefs(asked=True, enabled=True))
+    )
+    monkeypatch.setattr(launcher, "PROJECT_ROOT", tmp_path)
+    assert not (tmp_path / ".git").exists()
+
+    fake_cfg = MagicMock()
+    fake_cfg.app.autoupdate = True
+    check = MagicMock(return_value=False)
+    with (
+        patch.object(launcher, "load_config", return_value=fake_cfg),
+        patch.object(launcher, "check_and_update", check),
+        caplog.at_level(logging.INFO, logger="run"),
+    ):
+        launcher._run_autoupdate()
+
+    check.assert_not_called()
+    assert not any(rec.levelno >= logging.WARNING for rec in caplog.records)
+    assert any("Installed build" in rec.message for rec in caplog.records)

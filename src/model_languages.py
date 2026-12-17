@@ -110,7 +110,7 @@ MODEL_LANGUAGE_INFO = {
     "api_endpoint": {
         "type": "remote_endpoint",
         "languages": {},
-        "description": "Remote SpeechRecognitionSystem API endpoint",
+        "description": "Remote VoxNote API endpoint",
     },
 }
 

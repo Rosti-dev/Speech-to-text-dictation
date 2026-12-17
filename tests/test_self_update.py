@@ -190,13 +190,24 @@ class TestCheckForUpdatesNowDialog:
         assert kwargs["body"] == "Automatic updates are disabled."
         assert "failed" not in kwargs["heading"].lower()
 
+    def test_not_git_shows_installed_build_not_failure(self, monkeypatch):
+        kwargs = self._run_dialog(
+            monkeypatch,
+            UpdateResult(status="not_git", detail="Not a git repository"),
+        )
+        assert kwargs["title"] == "Check for updates"
+        assert kwargs["heading"] == "Installed build"
+        assert "failed" not in kwargs["heading"].lower()
+        assert "failed" not in kwargs["body"].lower()
+        assert "GitHub Releases" in kwargs["body"]
+        assert "git checkout" in kwargs["body"]
+
     @pytest.mark.parametrize(
         "status,detail",
         [
             ("fetch_failed", "fatal: could not read from remote"),
             ("pull_failed", "error: Your local changes would be overwritten"),
             ("error", "git timed out: 30 seconds"),
-            ("not_git", "Not a git repository"),
             ("head_unknown", "Could not determine local or remote HEAD"),
         ],
     )
@@ -393,7 +404,8 @@ class TestCheckAndUpdateResults:
 
 
 class TestUpdateWorkerLoop:
-    def test_loop_runs_cycle_then_exits_on_shutdown(self, monkeypatch):
+    def test_loop_runs_cycle_then_exits_on_shutdown(self, monkeypatch, tmp_path):
+        (tmp_path / ".git").mkdir()
         app = _make_app()
         monkeypatch.setattr(main_module, "_AUTOUPDATE_STARTUP_DELAY_SECONDS", 0.01)
         monkeypatch.setattr(main_module, "_AUTOUPDATE_INTERVAL_SECONDS", 30.0)
@@ -409,7 +421,8 @@ class TestUpdateWorkerLoop:
 
         assert calls == [False]
 
-    def test_loop_exits_immediately_when_shutdown_set(self, monkeypatch):
+    def test_loop_exits_immediately_when_shutdown_set(self, monkeypatch, tmp_path):
+        (tmp_path / ".git").mkdir()
         app = _make_app()
         app._shutdown_event.set()
         called = MagicMock()
@@ -418,6 +431,19 @@ class TestUpdateWorkerLoop:
         app._autoupdate_worker_loop()
 
         called.assert_not_called()
+
+    def test_loop_returns_without_cycle_when_no_git_checkout(self, monkeypatch):
+        app = _make_app()
+        called = MagicMock()
+        app._run_autoupdate_cycle = called
+
+        app._autoupdate_worker_loop()
+
+        called.assert_not_called()
+        assert any(
+            "Installed build" in str(call.args[0])
+            for call in app.logger.info.call_args_list
+        )
 
 
 class TestRestartToApplyUpdate:

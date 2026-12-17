@@ -403,7 +403,7 @@ class SystemTray:
                 # STATE_LABELS is the single source of truth for tooltips;
                 # fall back to title-case so unknown states still render.
                 label = STATE_LABELS.get(state, state.replace("_", " ").capitalize())
-                tooltip = f"Speech Recognition - {label}"
+                tooltip = f"VoxNote - {label}"
                 if state in ("client_connecting", "client_disconnected") and self._state_error:
                     tooltip += f"\n{self._state_error}"
                 self._icon.title = tooltip
@@ -567,7 +567,7 @@ class SystemTray:
         try:
             color = STREAMING_PULSE[self._streaming_pulse_index]
             self._paint_state_icon_locked(color)
-            self._icon.title = "Speech Recognition - Streaming..."
+            self._icon.title = "VoxNote - Streaming..."
             # Alternate color index
             self._streaming_pulse_index = (self._streaming_pulse_index + 1) % len(STREAMING_PULSE)
             # Schedule next update
@@ -1834,7 +1834,7 @@ class SystemTray:
         self._icon = pystray.Icon(
             "speechrecognition",
             icon_img,
-            "Speech Recognition - Ready",
+            "VoxNote - Ready",
             menu=menu,
         )
 

@@ -319,7 +319,7 @@ def check_torch_cuda_compatible(
         "\n"
         f"  Installed torch version: {torch_version}\n"
         "\n"
-        "SpeechRecognitionSystem on this host is currently running\n"
+        "VoxNote on this host is currently running\n"
         "Parakeet/Canary on the CPU, which is pathologically slow\n"
         "and may crash inside NeMo during inference. Installing the\n"
         "CUDA-enabled torch wheel typically fixes both issues and\n"

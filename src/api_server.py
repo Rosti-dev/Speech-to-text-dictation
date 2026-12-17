@@ -96,6 +96,7 @@ from pydantic import BaseModel
 
 from src.output.clipboard import paste_text
 from src.output.history import HistoryManager
+from src import __version__
 from src import recording_archive
 from src.asr_budget import host_wait_seconds
 from src.asr_queue import AsrJobQueue, AsrQueueFull, AsrQueueStopped
@@ -218,18 +219,18 @@ logger = logging.getLogger("api_server")
 # ``uvicorn src.api_server:app`` users keep working.
 
 public_app = FastAPI(
-    title="SpeechRecognitionSystem API",
+    title="VoxNote API",
     description="Public LAN surface: transcription + pairing bootstrap",
-    version="1.0.0",
+    version=__version__,
 )
 
 admin_app = FastAPI(
-    title="SpeechRecognitionSystem Admin",
+    title="VoxNote Admin",
     description=(
         "Loopback-only management surface: pair-device listing/revocation "
         "and model switching. Not reachable from the LAN."
     ),
-    version="1.0.0",
+    version=__version__,
 )
 
 # Legacy alias.  ``TestClient(api_server.app)`` and ``uvicorn
@@ -237,12 +238,12 @@ admin_app = FastAPI(
 # tray no longer binds to this combined app - it uses ``public_app`` and
 # ``admin_app`` directly.
 app = FastAPI(
-    title="SpeechRecognitionSystem API (combined)",
+    title="VoxNote API (combined)",
     description=(
         "Combined app for backwards compatibility. New deployments should "
         "use public_app + admin_app separately."
     ),
-    version="1.0.0",
+    version=__version__,
 )
 
 # Pairing-start rate limiter.  Per client-IP sliding window.

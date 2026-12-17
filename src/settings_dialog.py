@@ -119,7 +119,7 @@ class SettingsDialog:
             return
         root = tk.Tk()
         self._root = root
-        root.title("Speech Recognition - Settings")
+        root.title("VoxNote - Settings")
         self._apply_window_geometry(root)
         root.attributes("-topmost", True)
         root.protocol("WM_DELETE_WINDOW", self.close)

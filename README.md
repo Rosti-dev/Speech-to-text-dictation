@@ -1,6 +1,8 @@
-# Local Speech to Text Dictation
+# VoxNote
 
-A privacy-focused local dictation tool powered by modern ASR models. The desktop app runs from the system tray, records from your microphone, transcribes locally by default, and pastes the result into the active application. A companion Android client (VoxNote, in `android_app/`) adds a voice keyboard, floating microphone bubble, meeting capture and call notes; prebuilt APKs are on the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases/latest).
+A privacy-focused local dictation tool powered by modern ASR models. The desktop app runs from the system tray, records from your microphone, transcribes locally by default, and pastes the result into the active application. A companion Android client (in `android_app/`) adds a voice keyboard, floating microphone bubble, meeting capture and call notes; prebuilt APKs are on the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases).
+
+> **Release status:** VoxNote 1.0 is currently published as a pre-release while the first iOS build is pending (see [ios/README.md](ios/README.md)).
 
 ## Features
 
@@ -24,7 +26,7 @@ A native Android client for the same self-hosted host lives in `android_app/`. I
 - a four-language UI (English, Deutsch, русский, український);
 - durable offline retry for recordings when the host is unreachable.
 
-**Download and install:** get the latest signed APK (`VoxNote-<version>.apk`) from the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases/latest), copy it to the phone and open it from the phone's file manager. Allow "Install unknown apps" for that file manager if Android asks. The APK is sideloaded and not distributed through Google Play.
+**Download and install:** get the latest signed APK (`VoxNote-<version>.apk`) from the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases), copy it to the phone and open it from the phone's file manager. Allow "Install unknown apps" for that file manager if Android asks. The APK is sideloaded and not distributed through Google Play.
 
 Quick start:
 
@@ -42,16 +44,72 @@ Notes and limitations:
 
 - The Android client is self-hosted/sideloaded. It uses an accessibility service (call-time microphone capture, floating-bubble text insertion and call-screen caller labels) and "display over other apps", so it is not intended for Google Play distribution.
 - Call capture requires the VoxNote accessibility service enabled and the app process alive; if the app is force-stopped or the service is off, calls are not recorded.
-- The iOS source under `ios/` is experimental, uncompiled work in progress; see [ios/README.md](ios/README.md).
+- **iOS status:** the Swift source under `ios/` is complete but has not yet been compiled; the first macOS/Xcode build is pending. The V1 release is held as a pre-release until the iOS IPA is built. See [ios/README.md](ios/README.md).
 
 ## Requirements
 
-- Windows is the tested target. Linux scripts are included but less tested.
-- Python 3.10 or newer.
+- **Windows** is the tested target. Linux packages/scripts provide headless API/server mode; the desktop tray UI is Windows-first and less tested.
+- Python 3.10–3.12 (Python 3.12 recommended; `install.ps1` installs 3.12 if needed, and `install.sh` validates 3.10–3.12).
 - NVIDIA GPU with CUDA recommended; CPU fallback is available for smaller models.
-- First model download can be several GB. The local model/cache folders are intentionally ignored by git.
+- About **8 GB free disk** for the default install (app, dependencies and core models); downloading **all optional models adds ~12 GB**.
+- The default installer fetches the core models — Moonshine Streaming Medium (~500 MB) and Parakeet v3 (~1.2 GB). Cohere Transcribe is gated on Hugging Face and needs `--token` when downloading it (`python scripts/download_models.py --models cohere --token <hf_token>`). The local model/cache folders are intentionally ignored by git.
 
 ## Installation
+
+### Windows installer (recommended)
+
+1. Download `VoxNote-Setup-1.0.0.exe` from the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases) and run it.
+2. The installer:
+   - installs Python 3.12 if needed (via winget or python.org);
+   - creates a per-user virtual environment at `%LOCALAPPDATA%\Programs\VoxNote`;
+   - installs the dependencies (CPU PyTorch, or CUDA PyTorch when an NVIDIA GPU is detected);
+   - downloads the core models (Moonshine Streaming Medium ~500 MB and Parakeet v3 ~1.2 GB);
+   - creates the `VoxNote.lnk` shortcut;
+   - registers an uninstaller in Windows Apps & Features.
+
+The installer needs an internet connection and about 8 GB of free disk space.
+
+### Windows portable zip
+
+1. Download `VoxNote-1.0.0-portable.zip` from the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases) and extract it anywhere.
+2. From the extracted folder, run `install-portable.bat` (portable mode; same as `install.bat -Portable` or `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Portable`).
+3. Start VoxNote with `start.bat` or `launch.pyw`.
+
+The portable setup installs into its own folder and does not create a registry entry or an Apps & Features uninstaller.
+
+### Linux `.deb` (headless API/server)
+
+```bash
+sudo apt install ./voxnote_1.0.0_all.deb
+voxnote-setup
+voxnote --host 127.0.0.1 --port 9000
+```
+
+`voxnote-setup` runs once: it copies the app to `~/.local/share/voxnote/app`, creates a virtual environment and installs dependencies. `voxnote` then runs `run.py --api` with the arguments you pass (for example `--host 127.0.0.1 --port 9000`). The Linux desktop tray UI is Windows-first and less tested; the `.deb` is intended for a headless API host.
+
+### From source
+
+**One-command setup (Windows):**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Options: `-Cpu` (force CPU PyTorch), `-SkipModels`, `-SkipDeps`, `-SkipShortcut`, `-StartMenu` (also create a per-user Start Menu shortcut), `-Portable`, `-NoPause`.
+
+**One-command setup (Linux/macOS):**
+
+```bash
+./install.sh
+```
+
+`install.sh` validates Python 3.10–3.12 and creates the project `venv/`. To run the headless API on a server after setup:
+
+```bash
+venv/bin/python run.py --api --host 127.0.0.1 --port 9000
+```
+
+**Manual setup:**
 
 ```bash
 git clone https://github.com/Rosti-dev/Speech-to-text-dictation.git
@@ -59,6 +117,7 @@ cd Speech-to-text-dictation
 python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
+pip install -r requirements-api.txt   # only needed for API hosting / headless --api mode
 ```
 
 For NVIDIA GPU support, install the PyTorch build matching your CUDA version. For CUDA 12.4:
@@ -68,6 +127,24 @@ pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
 ```
 
 Without this, `pip install -r requirements.txt` resolves torch to the **CPU-only** wheel and parakeet silently runs on CPU instead of the GPU. The `cu124` index currently publishes up to torch 2.6.0+cu124, which satisfies the `>=2.6.0,<3.0` constraint.
+
+## Building release artifacts
+
+Install the dev dependencies, then build all release artifacts:
+
+```bash
+pip install -r requirements-dev.txt
+venv\Scripts\python.exe scripts\build_release.py all
+```
+
+Outputs:
+
+- `dist/VoxNote-Setup-1.0.0.exe` — Windows installer
+- `dist/VoxNote-1.0.0-portable.zip` — Windows portable zip
+- `dist/voxnote_1.0.0_all.deb` — Linux `.deb` (headless API/server)
+- `dist/SHA256SUMS.txt` — checksums
+
+The script requires a clean committed git tree and builds the PyInstaller executable in `build/pyinstaller-venv`.
 
 ## Running
 
@@ -80,13 +157,13 @@ python launch.pyw
 - **Windows**: The `.pyw` extension is registered by the Python launcher to invoke `pythonw.exe`, which has no console window. Double-clicking `launch.pyw` from Explorer, or invoking it from a `.lnk` shortcut, never flashes a terminal window.
 - **Linux/macOS**: Make it executable once (`chmod +x launch.pyw`) and double-click or `./launch.pyw`. The shebang invokes Python 3 directly.
 
-`launch.pyw` runs the app **in-process**: it imports `run.py` and calls its `main()` directly, so there is no detached subprocess, no second Python startup, and no console window. The `.pyw` extension already routes through `pythonw.exe` on Windows, which has no console attached. The shortcut on the Desktop and Start Menu is created by `fix-shortcut.ps1`; it points at `pythonw.exe launch.pyw` so the launcher chain has no `.bat` step that could spawn a transient `cmd.exe`.
+`launch.pyw` runs the app **in-process**: it imports `run.py` and calls its `main()` directly, so there is no detached subprocess, no second Python startup, and no console window. The `.pyw` extension already routes through `pythonw.exe` on Windows, which has no console attached. The `VoxNote.lnk` shortcut is created by `fix-shortcut.ps1`; it points at `pythonw.exe launch.pyw` so the launcher chain has no `.bat` step that could spawn a transient `cmd.exe`.
 
-The bundled icon at `assets/srs.ico` is automatically applied to the Desktop shortcut by `fix-shortcut.ps1`, so the entry shows the SRS artwork in the file manager and the Start Menu. Run that script after moving the project or upgrading Windows:
+The bundled icon at `assets/srs.ico` is automatically applied to the `VoxNote.lnk` Desktop shortcut by `fix-shortcut.ps1`, so the entry shows the VoxNote artwork in the file manager. Run that script after moving the project or upgrading Windows:
 
 ```bash
 powershell -ExecutionPolicy Bypass -File .\fix-shortcut.ps1
-powershell -ExecutionPolicy Bypass -File .\fix-shortcut.ps1 -CreateInStartMenu   # also add to Start Menu
+powershell -ExecutionPolicy Bypass -File .\fix-shortcut.ps1 -CreateInStartMenu   # also add a per-user Start Menu shortcut
 ```
 
 For foreground / debug / advanced CLI use:
@@ -139,7 +216,7 @@ remote-desktop/encoder workload immediately after boot.
 
 **Floating controls:** enable the floating window from tray Settings. Local/Remote
 changes **where text is pasted**, never the model: Local pastes here, Remote
-delivers to the configured SRS host. Choose the model/backend separately. The
+delivers to the configured VoxNote host. Choose the model/backend separately. The
 delivery target may be switched **while you are recording** (as long as
 streaming mode is off) — the new target applies to the transcript that follows.
 A streaming session or an in-flight transcription keeps its target until it
@@ -299,7 +376,7 @@ api_host:
 
 The model unloads after 360 minutes of inactivity by default. Set `model.auto_unload_minutes: 0` to keep it loaded indefinitely. While **Host API Server** is enabled the model is kept loaded permanently, so a client that connects at any moment gets instant transcription instead of a multi-minute cold start; turning hosting off restores the regular idle-unload behavior.
 
-**Updates:** with **Auto-update** enabled (tray -> Settings), the app checks silently every 30 minutes and pulls new commits. It never restarts on its own — the tray then shows **Restart to apply update (<commit>)**, which you click whenever it suits you. The launcher's startup check needs no restart because all modules are imported after the pull.
+**Updates:** with **Auto-update** enabled (tray -> Settings), the app checks silently every 30 minutes and pulls new commits. It never restarts on its own — the tray then shows **Restart to apply update (<commit>)**, which you click whenever it suits you. The launcher's startup check needs no restart because all modules are imported after the pull. Automatic updates require a git checkout; installed builds (Windows installer/portable and Linux `.deb`) are updated by installing a new release from GitHub Releases.
 
 ## API hosting
 
@@ -316,7 +393,7 @@ The recommended setup uses **PIN-based device pairing** from the tray. No manual
 
 ### Host PC setup
 
-1. Install and start the app the same way as for local dictation — preferably the silent **Start SpeechRecognitionSystem** desktop shortcut (or double-click `launch.pyw`): both run consoleless via `pythonw.exe`. `start.bat` works too but always flashes a `cmd.exe` window, so avoid it for everyday starts.
+1. Install and start the app the same way as for local dictation — preferably the silent **VoxNote** desktop shortcut (`VoxNote.lnk`, or double-click `launch.pyw`): both run consoleless via `pythonw.exe`. `start.bat` works too but always flashes a `cmd.exe` window, so avoid it for everyday starts.
 2. Decide how the host should be reachable on the LAN. Either:
    - Right-click the tray icon, open the API settings, and set `api_host.host` in `config.yaml` to a LAN IP (for example `192.168.1.50`) instead of `127.0.0.1`, then restart, or
    - Start the app with `python run.py --api --host YOUR_LAN_IP --port 9000` for a headless host.
@@ -395,7 +472,7 @@ Uploads are **unlimited by default** — a long single-session batch dictation f
 LAN access still depends on your firewall. On Windows, allow inbound TCP on your chosen port for private networks, for example:
 
 ```powershell
-New-NetFirewallRule -DisplayName "SpeechRecognitionSystem API" -Direction Inbound -LocalPort 9000 -Protocol TCP -Action Allow -Profile Private
+New-NetFirewallRule -DisplayName "VoxNote API" -Direction Inbound -LocalPort 9000 -Protocol TCP -Action Allow -Profile Private
 ```
 
 ## Remote API endpoint client mode

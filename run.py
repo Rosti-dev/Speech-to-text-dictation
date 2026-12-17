@@ -1,4 +1,4 @@
-"""Cross-platform launcher for SpeechRecognitionSystem."""
+"""Cross-platform launcher for VoxNote."""
 
 from __future__ import annotations
 
@@ -149,7 +149,7 @@ def _offer_cuda_install() -> str:
         )
         return "moonshine"
 
-    root.title("SpeechRecognitionSystem")
+    root.title("VoxNote")
     root.attributes("-topmost", True)
     root.resizable(True, False)
 
@@ -167,7 +167,7 @@ def _offer_cuda_install() -> str:
     ttk.Label(
         frame,
         text=(
-            "SpeechRecognitionSystem can install the correct wheel for\n"
+            "VoxNote can install the correct wheel for\n"
             "you (~800 MB, takes a few minutes) and then restart itself.\n"
             "After restart, Parakeet will load on your RTX 2070 SUPER."
         ),
@@ -394,7 +394,7 @@ def _show_install_failure_dialog(summary: str) -> None:
         ttk.Label(
             frm,
             text=(
-                "SpeechRecognitionSystem will start with Moonshine instead.\n"
+                "VoxNote will start with Moonshine instead.\n"
                 "You can install the CUDA wheel later by running, from a\n"
                 "terminal in the project folder:\n\n"
                 "  python -m pip install --force-reinstall torch torchaudio \\\n"
@@ -415,7 +415,7 @@ def _show_install_failure_dialog(summary: str) -> None:
 
 
 def _relaunch_after_install() -> None:
-    """Spawn a fresh SpeechRecognitionSystem process and exit.
+    """Spawn a fresh VoxNote process and exit.
 
     The relaunch uses ``CREATE_NO_WINDOW`` (Windows) so no transient
     console appears, AND uses the same pythonw.exe that the current
@@ -964,13 +964,13 @@ def _fail_if_already_running() -> bool:
         except Exception:
             pid_hint = ""
         print(
-            "SpeechRecognitionSystem is already running"
+            "VoxNote is already running"
             f"{pid_hint}. Close it before launching again.",
             file=sys.stderr,
         )
         print(
             "If the process is hung, close it manually before retrying. "
-            "Only remove .run.lock after confirming no SpeechRecognitionSystem process is active.",
+            "Only remove .run.lock after confirming no VoxNote process is active.",
             file=sys.stderr,
         )
         return False
@@ -982,7 +982,7 @@ def _fail_if_already_running() -> bool:
 
     if not _acquire_run_lock():
         print(
-            "SpeechRecognitionSystem could not acquire .run.lock. "
+            "VoxNote could not acquire .run.lock. "
             "Another instance may still be running.",
             file=sys.stderr,
         )
@@ -1223,7 +1223,7 @@ def _prompt_autoupdate_first_run(prefs: UserPrefs) -> UserPrefs:
     result = {"enabled": False}
 
     root = tk.Tk()
-    root.title("SpeechRecognitionSystem")
+    root.title("VoxNote")
     root.attributes("-topmost", True)
     try:
         root.lift()
@@ -1243,7 +1243,7 @@ def _prompt_autoupdate_first_run(prefs: UserPrefs) -> UserPrefs:
     ttk.Label(
         frame,
         text=(
-            "SpeechRecognitionSystem can check GitHub for new releases and\n"
+            "VoxNote can check GitHub for new releases and\n"
             "pull them automatically when you launch the app. You can\n"
             "change this any time from the tray menu (Settings > Auto-update)."
         ),
@@ -1335,6 +1335,13 @@ def _run_autoupdate() -> None:
         log.debug("Autoupdate disabled by user prefs, skipping.")
         return
 
+    if not (PROJECT_ROOT / ".git").exists():
+        log.info(
+            "Installed build (no .git): automatic updates are managed by the "
+            "installer; skipping."
+        )
+        return
+
     log.info("Autoupdate is enabled by user prefs, checking for updates...")
 
     # We don't want the gui dialog flow re-entering tkinter while we're
@@ -1350,7 +1357,6 @@ def _run_autoupdate() -> None:
 
     # Only failure statuses warn; updated / up_to_date / disabled are normal.
     if status in {
-        "not_git",
         "head_unknown",
         "fetch_failed",
         "pull_failed",
@@ -1399,7 +1405,7 @@ def _run_api(host: str, port: int) -> None:
 def main(argv: list[str] | None = None) -> None:
     argv = list(argv or [])
 
-    parser = argparse.ArgumentParser(description="Launch SpeechRecognitionSystem")
+    parser = argparse.ArgumentParser(description="Launch VoxNote")
     parser.add_argument(
         "--api",
         action="store_true",
@@ -1454,7 +1460,7 @@ def main(argv: list[str] | None = None) -> None:
         "--replace",
         action="store_true",
         help=(
-            "if another SpeechRecognitionSystem instance is already "
+            "if another VoxNote instance is already "
             "running, terminate it and take over (kill the old PID and "
             "acquire .run.lock). Without this flag, a second launch "
             "exits with 'already running' so the user's existing tray "
@@ -1586,7 +1592,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.background and os.environ.get(BACKGROUND_CHILD_ENV) != "1":
             child_args = [arg for arg in argv if arg != "--background"]
             _spawn_background(child_args, api_mode=args.api)
-            print("SpeechRecognitionSystem started in the background.")
+            print("VoxNote started in the background.")
             return
 
         # Foreground path (or we ARE the background child): propagate

@@ -2965,7 +2965,7 @@ class Application:
                         from src.utils.native_deps import MIN_OK_PYARROW
                         min_v = ".".join(str(p) for p in MIN_OK_PYARROW)
                         self._show_pairing_error_dialog(
-                            title="SpeechRecognitionSystem",
+                            title="VoxNote",
                             heading="Cannot load transcription model",
                             body=(
                                 "A native dependency (likely pyarrow) is "
@@ -2985,7 +2985,7 @@ class Application:
                         # torch, or switch to moonshine) instead of
                         # letting them stare at a confusing silent tray.
                         self._show_pairing_error_dialog(
-                            title="SpeechRecognitionSystem",
+                            title="VoxNote",
                             heading="Parakeet cannot run on this machine",
                             body=(
                                 "Parakeet TDT requires a CUDA-enabled "
@@ -6392,6 +6392,17 @@ class Application:
                     heading="Updates disabled",
                     body="Automatic updates are disabled.",
                 )
+            elif status == "not_git":
+                self._show_pairing_error_dialog(
+                    title="Check for updates",
+                    heading="Installed build",
+                    body=(
+                        "This VoxNote installation is not a git checkout.\n\n"
+                        "Installed builds are updated by installing a new "
+                        "release from GitHub Releases. Automatic updates "
+                        "require a git checkout."
+                    ),
+                )
             else:
                 self._show_pairing_error_dialog(
                     title="Check for updates",
@@ -6415,6 +6426,12 @@ class Application:
         it at a safe moment. Git operations are serialized inside
         ``src.autoupdate`` against the manual check.
         """
+        if not (PROJECT_ROOT / ".git").exists():
+            self.logger.info(
+                "Installed build (no .git): automatic updates are managed by "
+                "the installer; skipping background updater."
+            )
+            return
         # Give the launcher's own startup check time to finish first.
         if self._shutdown_event.wait(timeout=_AUTOUPDATE_STARTUP_DELAY_SECONDS):
             return
@@ -8490,7 +8507,7 @@ class Application:
             )
 
     def run(self) -> None:
-        self.logger.info("SpeechRecognitionSystem starting...")
+        self.logger.info("VoxNote starting...")
         self.logger.info("Model: %s", self.config.model.active)
         self.logger.info("Hotkey: %s", self.config.hotkey.combo)
         self.logger.info("Silence threshold: %.1fs", self.config.vad.silence_threshold)
@@ -8893,7 +8910,7 @@ def main() -> None:
         )
         if not _acquire_single_instance(wait_seconds=_handoff_wait):
             print(
-                "SpeechRecognitionSystem is already running "
+                "VoxNote is already running "
                 "(single-instance mutex held by another process).",
                 file=sys.stderr,
             )

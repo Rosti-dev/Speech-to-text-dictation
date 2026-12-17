@@ -1,19 +1,29 @@
-# Contributing to SpeechRecognitionSystem
+# Contributing to VoxNote
 
-Thanks for your interest. This is primarily a personal, local-first dictation
+Thanks for your interest. VoxNote is primarily a personal, local-first dictation
 system with an optional in-process API host for laptop/phone clients. Keep
 changes focused and avoid expanding the network surface unless it is explicitly
 in scope.
 
 ## Development setup
 
-- Python 3.12 in a project venv at `venv/`.
+- Python 3.12 in a project venv at `venv/` (Python 3.10–3.12 is supported;
+  `install.sh` validates the range).
+- On Windows, the quickest setup is
+  `powershell -ExecutionPolicy Bypass -File .\install.ps1` (options: `-Cpu`,
+  `-SkipModels`, `-SkipDeps`, `-SkipShortcut`, `-StartMenu`, `-Portable`,
+  `-NoPause`). On Linux/macOS, run `./install.sh`. Both create `venv/` and
+  install the dependencies; the Windows script also downloads the core models
+  unless `-SkipModels` is passed.
 - Install dependencies from `requirements.txt` and, for API hosting,
   `requirements-api.txt`. Model weights are downloaded on first use and are
   **not** stored in this repository.
 - The model cache can be moved off the source drive by setting
   `SRS_MODEL_CACHE` to a directory on a faster disk. Local settings live in
   the per-user config directory, not in the repo.
+- Release artifacts are built with `pip install -r requirements-dev.txt`
+  followed by `venv\Scripts\python.exe scripts\build_release.py all`; the
+  builder requires a clean committed git tree.
 - Never commit local state: `.selected_*` files, `.paired_api_clients.json`,
   tokens, keystores, or downloaded models. See `.gitignore`.
 

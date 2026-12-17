@@ -1,6 +1,6 @@
-# SpeechRecognitionSystem API
+# VoxNote API
 
-Remote HTTP API for SpeechRecognitionSystem. The safe default is local-only (`127.0.0.1`). For LAN access the recommended path is **PIN-based device pairing** from the desktop tray; `API_KEY` is retained as an advanced/headless fallback.
+Remote HTTP API for VoxNote. The safe default is local-only (`127.0.0.1`). For LAN access the recommended path is **PIN-based device pairing** from the desktop tray; `API_KEY` is retained as an advanced/headless fallback.
 
 ## Two surfaces, one server
 
@@ -571,5 +571,5 @@ Use with a custom Android keyboard or other LAN client:
 On Windows, allow inbound TCP connections on the public port (default `9000`) for private networks. The admin port (default `9001`) does not need a firewall rule because it binds to loopback only:
 
 ```powershell
-New-NetFirewallRule -DisplayName "SpeechRecognitionSystem API" -Direction Inbound -LocalPort 9000 -Protocol TCP -Action Allow -Profile Private
+New-NetFirewallRule -DisplayName "VoxNote API" -Direction Inbound -LocalPort 9000 -Protocol TCP -Action Allow -Profile Private
 ```
