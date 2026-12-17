@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Only the current `main` branch receives fixes. There are no released versions
-yet.
+Only the current `main` branch and the latest release receive fixes.
+Current release: 1.0 (`v1.0`).
 
 ## Reporting a vulnerability
 
