@@ -15,6 +15,7 @@ import com.srs.android.audio.CallMicAccess
 import com.srs.android.audio.MeetingRecorder
 import com.srs.android.data.CallAudioStore
 import com.srs.android.data.DebugLog
+import com.srs.android.data.DestinationGate
 import com.srs.android.data.AudioFormats
 import com.srs.android.data.HealthMonitor
 import com.srs.android.data.NoteEntry
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -95,6 +97,9 @@ class SrsViewModel(
                 settings.setHost(params.host)
                 settings.setPort(params.port)
                 settings.setDeviceName(params.deviceName.ifBlank { "android" })
+                // A remembered PC grant belonged to the previous pairing/host;
+                // a fresh pairing must not inherit it until the host allows it live.
+                settings.resetPcOutputPermission()
                 _pairingState.value = PairingState.Done(resp.name)
                 debugLog.log(DebugLog.Tag.PAIR, "← paired", "device_id=${resp.device_id.take(8)} name=${resp.name}")
             } catch (e: SrsApi.HttpException) {
@@ -130,6 +135,9 @@ class SrsViewModel(
 
     fun unpair() {
         settings.clearToken()
+        // Clear the old pairing's remembered PC grant durably so unpair and a
+        // later re-pair never inherit PC output permission.
+        viewModelScope.launch { settings.resetPcOutputPermission() }
         _pairingState.value = PairingState.Idle
     }
 
@@ -146,10 +154,14 @@ class SrsViewModel(
 
     val history: StateFlow<List<TranscriptEntry>> =
         transcripts.entries.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val historyLoaded: StateFlow<Boolean> =
+        transcripts.loaded.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     // --- Notes ------------------------------------------------------------
     val notes: StateFlow<List<NoteEntry>> =
         notesStore.notes.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val notesLoaded: StateFlow<Boolean> =
+        notesStore.loaded.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     fun addNote(text: String, title: String = "") = viewModelScope.launch {
         runCatching { notesStore.add(text, title) }
@@ -159,32 +171,81 @@ class SrsViewModel(
         runCatching { notesStore.update(id, text, title) }
             .onFailure { debugLog.logError("Note update failed", it) }
     }
-    fun deleteNote(id: Long) = viewModelScope.launch {
-        val note = notes.value.firstOrNull { it.id == id }
-        val callId = note?.callGroupId
-        if (callId != null) {
-            // Tombstone + clean call data (which also deletes the call note)
-            // BEFORE anything else, on IO. If the call is still recording,
-            // abort it first so it cannot keep uploading dead segments.
-            val app = SrsApplication.instance
-            withContext(Dispatchers.IO) {
-                val m = app.meeting
-                if (m.isCallRecording && m.meetingId == callId &&
-                    (m.isActive || m.status.value is MeetingRecorder.Status.Finishing)
-                ) {
-                    runCatching { m.abort() }
-                        .onFailure { debugLog.logError("Active call abort failed", it) }
-                }
-                runCatching { app.callSessions.deleteCallCompletely(callId) }
-                    .onFailure {
-                        debugLog.logError("Call cleanup failed", it)
-                        runCatching { notesStore.delete(id) }
+    private val _notesMessage = MutableStateFlow<String?>(null)
+
+    /** Transient status line for the Notes screen Snackbar; cleared after showing. */
+    val notesMessage: StateFlow<String?> = _notesMessage.asStateFlow()
+    fun clearNotesMessage() { _notesMessage.value = null }
+
+    /** Single-note delete: keeps the old silent success behavior. */
+    fun deleteNote(id: Long) = deleteNotesInternal(setOf(id), batch = false)
+
+    /** Multi-select delete with success/partial/failure feedback. */
+    fun deleteNotes(ids: Set<Long>) = deleteNotesInternal(ids, batch = true)
+
+    private fun deleteNotesInternal(ids: Set<Long>, batch: Boolean) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            var total = 0
+            try {
+                withContext(Dispatchers.IO) {
+                    val selected = notesStore.notes.first().filter { it.id in ids }
+                    total = selected.size
+                    if (total == 0) return@withContext
+                    val app = SrsApplication.instance
+                    val callIds = selected.mapNotNull { it.callGroupId }.distinct()
+                    cancelCallTranscriptionIf(callIds.toSet())
+                    if (callIds.isNotEmpty()) {
+                        // Tombstone + clean call data (which also deletes the
+                        // call note) BEFORE anything else, on IO. If the call is
+                        // still recording, abort it first so it cannot keep
+                        // uploading dead segments.
+                        val m = app.meeting
+                        if (m.isCallRecording && m.meetingId != null && m.meetingId in callIds &&
+                            (m.isActive || m.status.value is MeetingRecorder.Status.Finishing)
+                        ) {
+                            runCatching { m.abort() }
+                                .onFailure { debugLog.logError("Active call abort failed", it) }
+                        }
                     }
+                    for (callId in callIds) {
+                        val callNotes = selected.filter { it.callGroupId == callId }
+                        val cleanup = runCatching { app.callSessions.deleteCallCompletely(callId) }
+                        if (cleanup.isFailure) {
+                            debugLog.logError("Call cleanup failed", cleanup.exceptionOrNull())
+                            // Fallback: still try deleting the affected notes
+                            // individually; the remaining check reports what
+                            // actually survived.
+                            callNotes.forEach { note ->
+                                runCatching { notesStore.delete(note.id) }
+                                    .onFailure { debugLog.logError("Note delete failed", it) }
+                            }
+                        }
+                    }
+                    selected.filter { it.callGroupId == null }.forEach { note ->
+                        runCatching { notesStore.delete(note.id) }
+                            .onFailure { debugLog.logError("Note delete failed", it) }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debugLog.logError("Notes delete failed", e)
             }
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching { notesStore.delete(id) }
-                    .onFailure { debugLog.logError("Note delete failed", it) }
+            if (total == 0) return@launch
+            val remaining = runCatching { notesStore.notes.first().count { it.id in ids } }
+                .getOrElse { total }
+            val deleted = (total - remaining).coerceAtLeast(0)
+            if (!batch) {
+                if (remaining > 0) {
+                    _notesMessage.value = appContext.getString(R.string.notes_delete_failed)
+                }
+                return@launch
+            }
+            _notesMessage.value = when {
+                remaining == 0 -> appContext.getString(R.string.notes_deleted_count, total)
+                deleted == 0 -> appContext.getString(R.string.notes_delete_failed)
+                else -> appContext.getString(R.string.notes_delete_partial, deleted, total)
             }
         }
     }
@@ -194,6 +255,7 @@ class SrsViewModel(
             val callIds = notes.value.mapNotNull { it.callGroupId }
                 .plus(runCatching { pending.callGroupIds() }.getOrDefault(emptyList()))
                 .distinct()
+            cancelCallTranscriptionIf(callIds.toSet())
             val m = app.meeting
             if (m.isCallRecording && m.meetingId != null && m.meetingId in callIds &&
                 (m.isActive || m.status.value is MeetingRecorder.Status.Finishing)
@@ -223,6 +285,22 @@ class SrsViewModel(
     val callTranscribeMessage: StateFlow<String?> = _callTranscribeMessage.asStateFlow()
     fun clearCallTranscribeMessage() { _callTranscribeMessage.value = null }
 
+    private var callTranscribeJob: Job? = null
+
+    /**
+     * Cancel an in-flight manual call transcription if its call is being
+     * deleted/cleared, so it cannot recreate the note afterwards.
+     */
+    private fun cancelCallTranscriptionIf(callIds: Set<String>) {
+        val active = _callTranscribing.value ?: return
+        if (active in callIds) {
+            callTranscribeJob?.cancel()
+            callTranscribeJob = null
+            _callTranscribing.value = null
+            _callTranscribeMessage.value = null
+        }
+    }
+
     /**
      * Transcribe a call note's retained OGG/Opus segments on the host and put
      * the text into the call note (Calls tab, never typed/pasted on the PC).
@@ -237,60 +315,65 @@ class SrsViewModel(
         }
         _callTranscribing.value = callId
         _callTranscribeMessage.value = null
-        viewModelScope.launch {
+        callTranscribeJob = viewModelScope.launch {
             val app = SrsApplication.instance
-            val files = withContext(Dispatchers.IO) {
-                CallAudioStore(appContext.filesDir).existing(*note.callAudio.toTypedArray())
-            }
-            if (files.isEmpty()) {
-                _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_no_audio)
-                _callTranscribing.value = null
-                return@launch
-            }
-            val target = jobTarget().copy(destination = "phone")
-            val tok = settings.loadToken()
-            if (tok.isBlank() || target.host.isBlank()) {
-                _callTranscribeMessage.value = appContext.getString(R.string.ime_pair_to_continue)
-                _callTranscribing.value = null
-                return@launch
-            }
-            val parts = ArrayList<String>()
-            var lastError: String? = null
             try {
-                for (file in files) {
-                    val requestId = UUID.randomUUID().toString()
-                    val response = api.transcribeFile(
-                        token = tok,
-                        host = target.host,
-                        port = target.port,
-                        audio = file,
-                        outputDestination = "phone",
-                        textFilters = target.textFilters,
-                        requestId = requestId,
-                        mediaType = "audio/ogg",
-                    )
-                    val text = TranscriptText.clean(response.text, target.textFilters)
-                    if (text.isNotBlank()) parts.add(text)
+                val files = withContext(Dispatchers.IO) {
+                    CallAudioStore(appContext.filesDir).existing(*note.callAudio.toTypedArray())
                 }
-            } catch (e: CancellationException) {
+                if (files.isEmpty()) {
+                    _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_no_audio)
+                    _callTranscribing.value = null
+                    return@launch
+                }
+                val target = jobTarget().copy(destination = "phone")
+                val tok = settings.loadToken()
+                if (tok.isBlank() || target.host.isBlank()) {
+                    _callTranscribeMessage.value = appContext.getString(R.string.ime_pair_to_continue)
+                    _callTranscribing.value = null
+                    return@launch
+                }
+                val parts = ArrayList<String>()
+                var lastError: String? = null
+                try {
+                    for (file in files) {
+                        val requestId = UUID.randomUUID().toString()
+                        val response = api.transcribeFile(
+                            token = tok,
+                            host = target.host,
+                            port = target.port,
+                            audio = file,
+                            outputDestination = "phone",
+                            textFilters = target.textFilters,
+                            requestId = requestId,
+                            mediaType = "audio/ogg",
+                        )
+                        val text = TranscriptText.clean(response.text, target.textFilters)
+                        if (text.isNotBlank()) parts.add(text)
+                    }
+                } catch (e: CancellationException) {
+                    _callTranscribing.value = null
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e.message ?: e.javaClass.simpleName
+                    debugLog.logError("call manual transcription failed", e)
+                }
+                if (parts.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { app.callSessions.appendManualCallTranscript(callId, parts.joinToString("\n")) }
+                            .onFailure { debugLog.logError("call note update failed", it) }
+                    }
+                    _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_done)
+                } else if (lastError != null) {
+                    _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_failed, lastError)
+                } else {
+                    _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_no_speech)
+                }
                 _callTranscribing.value = null
-                throw e
-            } catch (e: Exception) {
-                lastError = e.message ?: e.javaClass.simpleName
-                debugLog.logError("call manual transcription failed", e)
+            } finally {
+                // Only clear our own handle; a cancelled job may overlap a new one.
+                if (callTranscribeJob === coroutineContext[Job]) callTranscribeJob = null
             }
-            if (parts.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    runCatching { app.callSessions.appendManualCallTranscript(callId, parts.joinToString("\n")) }
-                        .onFailure { debugLog.logError("call note update failed", it) }
-                }
-                _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_done)
-            } else if (lastError != null) {
-                _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_failed, lastError)
-            } else {
-                _callTranscribeMessage.value = appContext.getString(R.string.call_transcribe_no_speech)
-            }
-            _callTranscribing.value = null
         }
     }
 
@@ -454,6 +537,16 @@ class SrsViewModel(
             _pendingMessage.value = "Could not delete History entry: ${e.message}"
         }
     }
+    fun deleteEntries(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { transcripts.deleteMany(ids) } }
+            catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _pendingMessage.value = "Could not delete History entries: ${e.message}"
+            }
+        }
+    }
     fun persistTranscript(text: String, lang: String, dev: String) =
         viewModelScope.launch { transcripts.append(text, lang, dev) }
     fun clearHistory() = viewModelScope.launch {
@@ -496,7 +589,7 @@ class SrsViewModel(
     )
 
     private suspend fun process(item: PendingItem, manual: Boolean = false): PendingStore.Outcome = try {
-        pending.process(item, api, token, target(), manual, persist = { job, text ->
+        pending.process(item, api, token, target(), allowHostOutput = hostOutputNow(), manual = manual, persist = { job, text ->
             SrsApplication.instance.persistJobTranscript(job, text)
         })
     } catch (e: CancellationException) {
@@ -537,6 +630,7 @@ class SrsViewModel(
                 is PendingStore.Outcome.Retained -> _fileJob.value = FileJob.Saved(name, outcome.message)
                 PendingStore.Outcome.Busy -> _fileJob.value = FileJob.Saved(name, "Saved - another audio job is processing")
                 PendingStore.Outcome.AlreadyCompleted -> _fileJob.value = FileJob.Saved(name, "Already saved to History")
+                PendingStore.Outcome.HostNotAllowed -> _fileJob.value = FileJob.Saved(name, PendingStore.Outcome.HostNotAllowed.message)
             }
             refreshPending()
         }
@@ -678,6 +772,7 @@ class SrsViewModel(
                 is PendingStore.Outcome.Retained -> outcome.message
                 PendingStore.Outcome.Busy -> "Another audio job is processing - try again later"
                 PendingStore.Outcome.AlreadyCompleted -> "Already saved to History"
+                PendingStore.Outcome.HostNotAllowed -> PendingStore.Outcome.HostNotAllowed.message
             }
             refreshPending()
         }
@@ -697,7 +792,7 @@ class SrsViewModel(
                 else -> "phone"
             }
             val hasNonCall = items.any { it.job.source != PendingStore.SOURCE_CALL }
-            if (normalized == "host" && hasNonCall && !hostOutputAllowed.value) {
+            if (normalized == "host" && hasNonCall && !hostOutputNow()) {
                 _pendingMessage.value = "The host has not allowed remote typing for this device"
                 return@launch
             }
@@ -722,6 +817,7 @@ class SrsViewModel(
                     is PendingStore.Outcome.Retained -> lastMessage = outcome.message
                     PendingStore.Outcome.Busy -> lastMessage = "Another audio job is processing - try again later"
                     PendingStore.Outcome.AlreadyCompleted -> saved++
+                    PendingStore.Outcome.HostNotAllowed -> lastMessage = PendingStore.Outcome.HostNotAllowed.message
                 }
             }
             _pendingMessage.value = if (items.size == 1) {
@@ -803,13 +899,19 @@ class SrsViewModel(
                 }
                 val succeeded = try {
                     val identity = target().hostIdentity
+                    val allowHost = hostOutputNow()
                     val item = items.firstOrNull { it.job.response != null ||
                         (ready && it.job.target.hostIdentity == identity && it.job.automaticRetry &&
-                            it.job.nextAttemptAtMs <= System.currentTimeMillis()) }
+                            it.job.nextAttemptAtMs <= System.currentTimeMillis() &&
+                            DestinationGate.hostUploadAllowed(it.job.target.destination, allowHost)) }
                     if (item == null) {
                         false
                     } else {
-                        withContext(Dispatchers.IO) { process(item) } is PendingStore.Outcome.Completed
+                        when (withContext(Dispatchers.IO) { process(item) }) {
+                            is PendingStore.Outcome.Completed -> true
+                            PendingStore.Outcome.HostNotAllowed -> false
+                            else -> false
+                        }
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -867,8 +969,18 @@ class SrsViewModel(
      */
     val hostOutputAllowed: StateFlow<Boolean> =
         kotlinx.coroutines.flow.combine(health.status, settings.remoteOutputGranted) { st, granted ->
-            (st as? HealthMonitor.Status.Ok)?.remoteOutputAllowed ?: granted
+            DestinationGate.hostAllowed((st as? HealthMonitor.Status.Ok)?.remoteOutputAllowed, granted)
         }.stateIn(viewModelScope, SharingStarted.Lazily, false)
+
+    /**
+     * Direct fail-closed read for call sites that cannot rely on the lazily
+     * started [hostOutputAllowed] StateFlow having been collected yet
+     * (background retry loop, pending jobs, pipeline gates).
+     */
+    fun hostOutputNow(): Boolean = DestinationGate.hostAllowed(
+        (health.status.value as? HealthMonitor.Status.Ok)?.remoteOutputAllowed,
+        settings.remoteOutputGranted.value,
+    )
 
     init {
         // Poll /health while the ViewModel is alive. The monitor self-throttles

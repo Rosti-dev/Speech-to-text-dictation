@@ -31,4 +31,8 @@
     <string name="history_transcribe_pc">PC</string>
     <string name="history_transcribe_phone">Handy</string>
     <string name="history_transcribe_notes">Notizen</string>
+
+    <!-- Bestätigung für das Löschen der Mehrfachauswahl -->
+    <string name="history_confirm_delete_selected_title">Ausgewählte Transkripte löschen?</string>
+    <string name="history_confirm_delete_selected_text">Damit werden die ausgewählten Transkripte dauerhaft entfernt (%1$d). Das kann nicht rückgängig gemacht werden.</string>
 </resources>

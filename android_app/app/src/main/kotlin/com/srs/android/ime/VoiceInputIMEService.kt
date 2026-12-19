@@ -35,6 +35,7 @@ import com.srs.android.audio.CallMicAccess
 import com.srs.android.audio.RecordingPipeline
 import com.srs.android.audio.RecordingService
 import com.srs.android.data.DebugLog
+import com.srs.android.data.DestinationGate
 import com.srs.android.data.HealthMonitor
 import com.srs.android.data.LocaleHelper
 import com.srs.android.data.TranscriptText
@@ -193,6 +194,7 @@ class VoiceInputIMEService : InputMethodService() {
             chunkSecondsMillis = app.settings.chunkMillis.value.toLong(),
             pendingStore = app.pending,
             jobTarget = { app.settings.jobTarget((healthMonitor?.status?.value as? HealthMonitor.Status.Ok)?.addresses.orEmpty(), healthMonitor?.status?.value) },
+            hostOutputAllowed = { hostOutputAllowed() },
             // Unknown (first check still running) = try now; known offline,
             // auth or server problem = park immediately.
             hostReady = {
@@ -536,16 +538,13 @@ class VoiceInputIMEService : InputMethodService() {
 
     /** Host's live per-device answer, or the last remembered grant offline. */
     private fun hostOutputAllowed(): Boolean {
-        val st = healthMonitor?.status?.value
-        return when (st) {
-            is HealthMonitor.Status.Ok -> st.remoteOutputAllowed
-            else -> SrsApplication.instance.settings.remoteOutputGranted.value
-        }
+        val live = (healthMonitor?.status?.value as? HealthMonitor.Status.Ok)?.remoteOutputAllowed
+        return DestinationGate.hostAllowed(live, SrsApplication.instance.settings.remoteOutputGranted.value)
     }
 
     /** Never show or target the PC while the host has not allowed it. */
     private fun effectiveDestination(dest: String): String =
-        if (dest == "host" && !hostOutputAllowed()) "phone" else dest
+        DestinationGate.effectiveDestination(dest, hostOutputAllowed())
 
     private fun renderTargetChip(destination: String) {
         targetIcon?.setImageResource(
@@ -986,7 +985,10 @@ class VoiceInputIMEService : InputMethodService() {
      * of local edits.
      */
     private fun isRemoteMode(): Boolean =
-        SrsApplication.instance.settings.outputDestination.value == "host"
+        DestinationGate.remoteKeysAllowed(
+            SrsApplication.instance.settings.outputDestination.value,
+            hostOutputAllowed(),
+        )
 
     /** Fire-and-forget one virtual key at the host (remote mode). */
     private fun sendRemoteKey(key: String) {

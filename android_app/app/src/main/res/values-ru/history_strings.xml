@@ -31,4 +31,8 @@
     <string name="history_transcribe_pc">ПК</string>
     <string name="history_transcribe_phone">Телефон</string>
     <string name="history_transcribe_notes">Заметки</string>
+
+    <!-- Подтверждение удаления выбранного -->
+    <string name="history_confirm_delete_selected_title">Удалить выбранные транскрипции?</string>
+    <string name="history_confirm_delete_selected_text">Выбранные транскрипции будут удалены навсегда (%1$d). Отменить это нельзя.</string>
 </resources>

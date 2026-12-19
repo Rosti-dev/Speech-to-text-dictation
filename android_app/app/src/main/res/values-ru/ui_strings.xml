@@ -101,4 +101,26 @@
     <string name="ui_crash_copy">Копировать ошибку</string>
     <string name="ui_crash_close">Закрыть</string>
     <string name="ui_crash_saved_hint">Копия также сохранена в Загрузки/VoxNote как VoxNote-crash-....txt</string>
+
+    <!-- Множественный выбор, фильтры по дате, экспорт и отправка -->
+    <string name="ui_select">Выбрать</string>
+    <string name="ui_clear_selection">Снять выделение</string>
+    <string name="ui_close">Закрыть</string>
+    <string name="ui_delete">Удалить</string>
+    <string name="ui_share">Поделиться</string>
+    <string name="ui_select_by_date">По дате</string>
+    <string name="ui_select_all">Все</string>
+    <string name="ui_preset_last_24h">За последние 24 часа</string>
+    <string name="ui_preset_last_7d">За последние 7 дней</string>
+    <string name="ui_preset_last_30d">За последние 30 дней</string>
+    <string name="ui_preset_last_90d">За последние 90 дней</string>
+    <string name="ui_preset_custom">Свой диапазон...</string>
+    <string name="ui_range_title">Выберите диапазон дат</string>
+    <string name="ui_range_apply">Применить</string>
+    <string name="ui_export_json">Экспорт JSON</string>
+    <string name="ui_export_saved">Сохранено в Загрузки/VoxNote/%1$s</string>
+    <string name="ui_export_failed">Не удалось сохранить экспорт.</string>
+    <string name="ui_share_failed_saved">Не удалось поделиться. Сохранено в Загрузки/VoxNote/%1$s</string>
+    <string name="ui_share_too_large_saved">Выделение слишком большое для отправки. Сохранено в Загрузки/VoxNote/%1$s</string>
+    <string name="ui_copy_too_large_saved">Выделение слишком большое для копирования. Сохранено в Загрузки/VoxNote/%1$s</string>
 </resources>

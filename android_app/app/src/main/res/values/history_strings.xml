@@ -31,4 +31,8 @@
     <string name="history_transcribe_pc">PC</string>
     <string name="history_transcribe_phone">Phone</string>
     <string name="history_transcribe_notes">Notes</string>
+
+    <!-- Multi-select delete confirmation -->
+    <string name="history_confirm_delete_selected_title">Delete selected transcripts?</string>
+    <string name="history_confirm_delete_selected_text">This permanently removes the selected transcripts (%1$d). This can\'t be undone.</string>
 </resources>

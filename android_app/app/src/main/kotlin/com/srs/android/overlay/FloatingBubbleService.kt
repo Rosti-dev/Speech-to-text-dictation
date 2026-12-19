@@ -301,6 +301,8 @@ class FloatingBubbleService : Service() {
             language = { app.settings.language.value },
             pendingStore = app.pending,
             jobTarget = { bubbleTarget() },
+            // The bubble always targets the phone, never the PC.
+            hostOutputAllowed = { false },
             // Never block a capture on health and never poll health while the
             // bubble is idle. One final upload is tried after stop; if the
             // host is unreachable the durable queue keeps the audio.

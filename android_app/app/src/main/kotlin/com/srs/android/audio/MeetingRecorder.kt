@@ -44,6 +44,11 @@ class MeetingRecorder(
     private val api: SrsApi,
     private val token: () -> String,
     private val jobTarget: () -> JobTarget,
+    /**
+     * Whether PC output is allowed right now (fail closed). Host-destination
+     * segments are never uploaded while this returns false.
+     */
+    private val hostOutputAllowed: () -> Boolean = { false },
     private val hostReady: () -> Boolean = { true },
     private val persistTranscript: suspend (AudioJob, String) -> Unit,
     private val debugLog: DebugLog? = null,
@@ -368,6 +373,7 @@ class MeetingRecorder(
             }
             val outcome = pendingStore.process(
                 item, api, token(), jobTarget(),
+                allowHostOutput = hostOutputAllowed(),
                 persist = persistTranscript,
                 onRetry = { attempt, message ->
                     _events.tryEmit(Event.Error("Segment retry ${attempt}: $message"))
@@ -390,6 +396,11 @@ class MeetingRecorder(
                 is PendingStore.Outcome.Retained -> {
                     pendingStore.park(item.requestId, outcome.message)
                     _events.tryEmit(Event.Error(outcome.message))
+                }
+                PendingStore.Outcome.HostNotAllowed -> {
+                    val message = PendingStore.Outcome.HostNotAllowed.message
+                    pendingStore.park(item.requestId, message)
+                    _events.tryEmit(Event.Error(message))
                 }
                 PendingStore.Outcome.Busy -> pendingStore.park(item.requestId)
                 PendingStore.Outcome.AlreadyCompleted -> Unit

@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -91,6 +92,10 @@ class TranscriptStore(
     /** Newest-first history, safe to collect from any thread. */
     val entries: Flow<List<TranscriptEntry>> = _entries.asStateFlow()
 
+    private val _loaded = MutableStateFlow(false)
+    /** True once the initial load/migration finished (success or failure). */
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
     init {
         scope.launch {
             try {
@@ -105,8 +110,10 @@ class TranscriptStore(
                         }
                     }
                 }
+                _loaded.value = true
                 ready.complete(Unit)
             } catch (e: Exception) {
+                _loaded.value = true
                 ready.completeExceptionally(e)
                 if (e is kotlinx.coroutines.CancellationException) throw e
             }
@@ -157,6 +164,23 @@ class TranscriptStore(
         lock.withLock {
             _entries.value.firstOrNull { it.id == id }?.jobId?.let { ensureReceipt(it) }
             val retained = _entries.value.filterNot { it.id == id }
+            writeAll(retained)
+            _entries.value = retained
+        }
+    }
+
+    /**
+     * Delete several entries in one rewrite. Receipts for every removed
+     * entry's job id are written BEFORE the rewrite so replaying any of those
+     * jobs can never re-append a deleted transcript. An empty set is a no-op.
+     */
+    suspend fun deleteMany(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        ready.await()
+        lock.withLock {
+            val removed = _entries.value.filter { it.id in ids }
+            removed.forEach { it.jobId?.let { jid -> ensureReceipt(jid) } }
+            val retained = _entries.value.filterNot { it.id in ids }
             writeAll(retained)
             _entries.value = retained
         }

@@ -129,6 +129,19 @@ class SettingsStore(private val app: Context) {
     }
 
     /**
+     * A remembered PC grant belongs to the current pairing/host; a new pairing
+     * or unpair must never inherit the old permission.
+     */
+    suspend fun resetPcOutputPermission() {
+        app.prefsDataStore.edit { prefs ->
+            prefs[Plain.REMOTE_OUTPUT_GRANTED] = false
+            if (prefs[Plain.OUTPUT_DESTINATION] == "host") {
+                prefs[Plain.OUTPUT_DESTINATION] = "phone"
+            }
+        }
+    }
+
+    /**
      * How much of the screen the voice keyboard occupies, as a fraction of the
      * display height. Default 32%; clamped to 15%..55% (55% is the old fixed
      * size). The IME observes this live so a change applies without a restart.
@@ -450,14 +463,10 @@ class SettingsStore(private val app: Context) {
      * a grant, so a rejected PC job is not created in the first place.
      */
     fun outputDestinationFor(health: HealthMonitor.Status?): String {
-        val dest = outputDestination.value
-        if (dest == "notes") return "notes"
-        if (dest != "host") return "phone"
-        val allowed = when (health) {
-            is HealthMonitor.Status.Ok -> health.remoteOutputAllowed
-            else -> remoteOutputGranted.value
-        }
-        return if (allowed) "host" else "phone"
+        val dest = outputDestination.value.takeIf { it == "phone" || it == "host" || it == "notes" } ?: "phone"
+        val liveAllowed = (health as? HealthMonitor.Status.Ok)?.remoteOutputAllowed
+        val allowed = DestinationGate.hostAllowed(liveAllowed, remoteOutputGranted.value)
+        return DestinationGate.effectiveDestination(dest, allowed)
     }
 
     fun jobTarget(

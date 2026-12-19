@@ -36,4 +36,12 @@
     <string name="notes_call_title">Звонок %1$s</string>
     <string name="notes_tab_calls">Звонки</string>
     <string name="notes_calls_empty">Транскриптов звонков пока нет.</string>
+    <string name="notes_export_json_all">Экспортировать все в JSON</string>
+    <string name="notes_export_markdown_selected">Экспортировать Markdown</string>
+    <string name="notes_confirm_delete_selected_title">Удалить выбранные элементы?</string>
+    <string name="notes_confirm_delete_selected_text">Выбранные элементы будут удалены навсегда (%1$d). Отменить это нельзя.</string>
+    <string name="notes_confirm_delete_selected_calls">Выбранные элементы будут удалены навсегда (%1$d), включая аудио звонков для %2$d звонков. Отменить это нельзя.</string>
+    <string name="notes_deleted_count">Удалено элементов: %1$d.</string>
+    <string name="notes_delete_partial">Удалено %1$d из %2$d элементов.</string>
+    <string name="notes_delete_failed">Не удалось удалить выбранные элементы.</string>
 </resources>

@@ -36,4 +36,12 @@
     <string name="notes_call_title">Anruf %1$s</string>
     <string name="notes_tab_calls">Anrufe</string>
     <string name="notes_calls_empty">Noch keine Anruf-Transkripte.</string>
+    <string name="notes_export_json_all">Alle als JSON exportieren</string>
+    <string name="notes_export_markdown_selected">Markdown exportieren</string>
+    <string name="notes_confirm_delete_selected_title">Ausgewählte Einträge löschen?</string>
+    <string name="notes_confirm_delete_selected_text">Damit werden die ausgewählten Einträge dauerhaft entfernt (%1$d). Das kann nicht rückgängig gemacht werden.</string>
+    <string name="notes_confirm_delete_selected_calls">Damit werden die ausgewählten Einträge dauerhaft entfernt (%1$d), einschließlich Anrufaudio für %2$d Anrufe. Das kann nicht rückgängig gemacht werden.</string>
+    <string name="notes_deleted_count">%1$d Einträge gelöscht.</string>
+    <string name="notes_delete_partial">%1$d von %2$d Einträgen gelöscht.</string>
+    <string name="notes_delete_failed">Die ausgewählten Einträge konnten nicht gelöscht werden.</string>
 </resources>

@@ -112,11 +112,15 @@ class MainActivity : ComponentActivity() {
                         CrashReportScreen(
                             text = crashText,
                             onCopy = { text ->
-                                val cm = getSystemService(Context.CLIPBOARD_SERVICE)
-                                    as android.content.ClipboardManager
-                                cm.setPrimaryClip(
-                                    android.content.ClipData.newPlainText("crash", text)
-                                )
+                                // A huge clip can exceed the system clipboard's
+                                // transaction limit; never crash on copy.
+                                runCatching {
+                                    val cm = getSystemService(Context.CLIPBOARD_SERVICE)
+                                        as android.content.ClipboardManager
+                                    cm.setPrimaryClip(
+                                        android.content.ClipData.newPlainText("crash", text)
+                                    )
+                                }
                             },
                             onDismiss = {
                                 app.clearLastCrash()
@@ -128,11 +132,15 @@ class MainActivity : ComponentActivity() {
                             app = app,
                             requestedScreen = requestedScreen,
                             copyToClipboard = { label, text ->
-                                val cm = getSystemService(Context.CLIPBOARD_SERVICE)
-                                    as android.content.ClipboardManager
-                                cm.setPrimaryClip(
-                                    android.content.ClipData.newPlainText(label, text)
-                                )
+                                // A huge clip can exceed the system clipboard's
+                                // transaction limit; never crash on copy.
+                                runCatching {
+                                    val cm = getSystemService(Context.CLIPBOARD_SERVICE)
+                                        as android.content.ClipboardManager
+                                    cm.setPrimaryClip(
+                                        android.content.ClipData.newPlainText(label, text)
+                                    )
+                                }
                             },
                         )
                     }

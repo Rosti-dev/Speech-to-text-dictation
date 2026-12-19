@@ -106,6 +106,10 @@ class PendingStore(
         data class Retained(val message: String, val retryAtMs: Long = 0) : Outcome
         data object Busy : Outcome
         data object AlreadyCompleted : Outcome
+        /** The host has not whitelisted PC output for this device; nothing was sent. */
+        data object HostNotAllowed : Outcome {
+            val message: String get() = "PC output is not allowed for this device - recording retained"
+        }
     }
 
     companion object {
@@ -250,6 +254,10 @@ class PendingStore(
                         if (source.absolutePath in known) return@sourceLoop
                         val stem = source.name.removePrefix("pending_").removeSuffix(".ogg")
                         val epoch = stem.substringBeforeLast('_').toLongOrNull() ?: return@sourceLoop
+                        // Keep a legacy "host" suffix as "host": never silently
+                        // rewrite the user's saved destination. process() and the
+                        // UI gate block the upload until PC output is allowed; the
+                        // user can retarget it explicitly.
                         val destination = if (stem.substringAfterLast('_') == "host") "host" else "phone"
                         val item = source.inputStream().use {
                             importAudio(it, source.name, target.copy(destination = destination, textFilters = false),
@@ -386,6 +394,10 @@ class PendingStore(
      * The destination stays frozen once capture ends: this returns false as
      * soon as the job leaves the "recording" state, which is what keeps a
      * parked or uploaded job bound to the destination it was sent with.
+     *
+     * This only records the user's choice while capture is live; the
+     * authoritative PC-output gate is [process] (plus the pipeline/UI gate
+     * that refuses to request "host" while it is not allowed).
      */
     @Synchronized
     fun setRecordingDestination(id: String, destination: String): Boolean {
@@ -402,6 +414,9 @@ class PendingStore(
      * "phone" (transcript stays on the phone), "host" (paste on the PC, only
      * when the host allows it) or "notes" (saved as a note). Used for
      * recordings that were not transcribed at capture time.
+     *
+     * This only rewrites the sidecar; the authoritative PC-output gate is
+     * [process], which refuses to upload "host" jobs until allowed.
      */
     @Synchronized
     fun retarget(id: String, destination: String): Boolean {
@@ -469,6 +484,7 @@ class PendingStore(
         api: SrsApi,
         token: String,
         route: JobTarget,
+        allowHostOutput: Boolean,
         manual: Boolean = false,
         persist: suspend (AudioJob, String) -> Unit,
         onRetry: (Int, String) -> Unit = { _, _ -> },
@@ -499,6 +515,13 @@ class PendingStore(
                 }
             }
             if (job.response == null) {
+                // Single authoritative upload choke point for PC output: never
+                // send a host-destination job (or mutate its sidecar/upload
+                // state) while the host has not allowed remote output here.
+                // Jobs with a stored response skip this block and still finish
+                // local persistence below.
+                if (!DestinationGate.hostUploadAllowed(job.target.destination, allowHostOutput))
+                    return Outcome.HostNotAllowed
                 if (job.nextAttemptAtMs > now() || (!manual && !job.automaticRetry))
                     return Outcome.Retained(job.error ?: "Saved for retry", job.nextAttemptAtMs)
                 if (token.isBlank() || job.target.hostIdentity == "unpaired" || route.hostIdentity != job.target.hostIdentity)

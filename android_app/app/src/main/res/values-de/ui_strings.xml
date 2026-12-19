@@ -101,4 +101,26 @@
     <string name="ui_crash_copy">Fehler kopieren</string>
     <string name="ui_crash_close">Schließen</string>
     <string name="ui_crash_saved_hint">Eine Kopie liegt auch unter Downloads/VoxNote als VoxNote-crash-....txt</string>
+
+    <!-- Mehrfachauswahl, Datumsfilter, Export und Teilen -->
+    <string name="ui_select">Auswählen</string>
+    <string name="ui_clear_selection">Auswahl aufheben</string>
+    <string name="ui_close">Schließen</string>
+    <string name="ui_delete">Löschen</string>
+    <string name="ui_share">Teilen</string>
+    <string name="ui_select_by_date">Nach Datum</string>
+    <string name="ui_select_all">Alle</string>
+    <string name="ui_preset_last_24h">Letzte 24 Stunden</string>
+    <string name="ui_preset_last_7d">Letzte 7 Tage</string>
+    <string name="ui_preset_last_30d">Letzte 30 Tage</string>
+    <string name="ui_preset_last_90d">Letzte 90 Tage</string>
+    <string name="ui_preset_custom">Benutzerdefinierter Zeitraum...</string>
+    <string name="ui_range_title">Zeitraum auswählen</string>
+    <string name="ui_range_apply">Anwenden</string>
+    <string name="ui_export_json">JSON exportieren</string>
+    <string name="ui_export_saved">Gespeichert unter Downloads/VoxNote/%1$s</string>
+    <string name="ui_export_failed">Der Export konnte nicht gespeichert werden.</string>
+    <string name="ui_share_failed_saved">Teilen fehlgeschlagen. Gespeichert unter Downloads/VoxNote/%1$s</string>
+    <string name="ui_share_too_large_saved">Auswahl zu groß zum Teilen. Gespeichert unter Downloads/VoxNote/%1$s</string>
+    <string name="ui_copy_too_large_saved">Auswahl zu groß zum Kopieren. Gespeichert unter Downloads/VoxNote/%1$s</string>
 </resources>

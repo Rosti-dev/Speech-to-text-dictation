@@ -36,4 +36,12 @@
     <string name="notes_call_title">Call %1$s</string>
     <string name="notes_tab_calls">Calls</string>
     <string name="notes_calls_empty">No call transcripts yet.</string>
+    <string name="notes_export_json_all">Export all as JSON</string>
+    <string name="notes_export_markdown_selected">Export Markdown</string>
+    <string name="notes_confirm_delete_selected_title">Delete selected items?</string>
+    <string name="notes_confirm_delete_selected_text">This permanently removes the selected items (%1$d). This can\'t be undone.</string>
+    <string name="notes_confirm_delete_selected_calls">This permanently removes the selected items (%1$d), including call audio for %2$d calls. This can\'t be undone.</string>
+    <string name="notes_deleted_count">Deleted %1$d items.</string>
+    <string name="notes_delete_partial">Deleted %1$d of %2$d items.</string>
+    <string name="notes_delete_failed">Could not delete the selected items.</string>
 </resources>

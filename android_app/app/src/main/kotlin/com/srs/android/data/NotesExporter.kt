@@ -29,22 +29,54 @@ object NotesExporter {
     private const val MIME = "text/plain"
     private const val SUBJECT = "VoxNote notes"
 
-    fun fileName(nowMs: Long): String {
-        val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")
+    private fun stamp(nowMs: Long): String =
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")
             .format(Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()))
-        return "VoxNote-notes-$stamp.md"
-    }
+
+    fun fileName(nowMs: Long): String = "VoxNote-notes-${stamp(nowMs)}.md"
 
     /** Saves notes Markdown to Downloads/VoxNote, returning the display name or null. */
     fun saveToDownloads(
         context: Context,
         markdown: String,
         nowMs: Long,
+    ): String? = saveMarkdownToDownloads(context, markdown, nowMs, prefix = "VoxNote-notes")
+
+    /** Saves Markdown to Downloads/VoxNote as `<prefix>-<stamp>.md`. */
+    fun saveMarkdownToDownloads(
+        context: Context,
+        markdown: String,
+        nowMs: Long,
+        prefix: String = "VoxNote-notes",
     ): String? = saveTextToDownloads(
         context = context,
         content = markdown,
-        name = fileName(nowMs),
+        name = "$prefix-${stamp(nowMs)}.md",
         mimeType = "text/markdown",
+    )
+
+    /** Saves the notes JSON export to Downloads/VoxNote. */
+    fun saveNotesJsonToDownloads(
+        context: Context,
+        json: String,
+        nowMs: Long,
+    ): String? = saveTextToDownloads(
+        context = context,
+        content = json,
+        name = "VoxNote-notes-${stamp(nowMs)}.json",
+        mimeType = "application/json",
+    )
+
+    /** Saves the transcripts JSON export to Downloads/VoxNote. */
+    fun saveTranscriptsJsonToDownloads(
+        context: Context,
+        json: String,
+        nowMs: Long,
+    ): String? = saveTextToDownloads(
+        context = context,
+        content = json,
+        name = "VoxNote-transcripts-${stamp(nowMs)}.json",
+        mimeType = "application/json",
     )
 
     /** Saves call diagnostics JSONL to Downloads/VoxNote (used from Settings only). */
@@ -52,16 +84,12 @@ object NotesExporter {
         context: Context,
         jsonLines: String,
         nowMs: Long,
-    ): String? {
-        val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")
-            .format(Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()))
-        return saveTextToDownloads(
-            context = context,
-            content = jsonLines,
-            name = "VoxNote-call-diagnostics-$stamp.jsonl",
-            mimeType = "text/plain",
-        )
-    }
+    ): String? = saveTextToDownloads(
+        context = context,
+        content = jsonLines,
+        name = "VoxNote-call-diagnostics-${stamp(nowMs)}.jsonl",
+        mimeType = "text/plain",
+    )
 
     private fun saveTextToDownloads(
         context: Context,
@@ -69,6 +97,7 @@ object NotesExporter {
         name: String,
         mimeType: String,
     ): String? {
+        var uri: android.net.Uri? = null
         return try {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -79,15 +108,27 @@ object NotesExporter {
                 )
             }
             val resolver = context.contentResolver
-            val uri = resolver.insert(
+            val inserted = resolver.insert(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                 values,
             ) ?: return null
-            resolver.openOutputStream(uri)?.use {
+            uri = inserted
+            val stream = resolver.openOutputStream(inserted)
+            if (stream == null) {
+                // Do not leave an empty MediaStore row behind.
+                runCatching { resolver.delete(inserted, null, null) }
+                uri = null
+                return null
+            }
+            stream.use {
                 it.write(content.toByteArray(Charsets.UTF_8))
-            } ?: return null
+            }
             name
         } catch (e: Exception) {
+            // A write failure (e.g. disk full) must not leave an empty row.
+            uri?.let { row ->
+                runCatching { context.contentResolver.delete(row, null, null) }
+            }
             null
         }
     }

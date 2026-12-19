@@ -4,6 +4,7 @@ import com.srs.android.data.AsrResponse
 import com.srs.android.data.AsrRetryPolicy
 import com.srs.android.data.AudioJob
 import com.srs.android.data.DebugLog
+import com.srs.android.data.DestinationGate
 import com.srs.android.data.JobTarget
 import com.srs.android.data.PendingStore
 import com.srs.android.data.SrsApi
@@ -34,6 +35,11 @@ class RecordingPipeline(
     private val language: () -> String,
     private val pendingStore: PendingStore,
     private val jobTarget: () -> JobTarget,
+    /**
+     * Whether PC output is allowed right now (fail closed). Host-destination
+     * jobs are never uploaded while this returns false.
+     */
+    private val hostOutputAllowed: () -> Boolean = { false },
     private val hostReady: () -> Boolean = { true },
     private val previewAllowed: () -> Boolean = hostReady,
     private val debugLog: DebugLog? = null,
@@ -292,6 +298,8 @@ class RecordingPipeline(
     fun updateDestination(destination: String) {
         if (stopping) return
         if (_state.value != State.RECORDING && _state.value != State.STREAMING) return
+        // Never retarget to the PC while the host has not allowed it.
+        if (destination == "host" && !hostOutputAllowed()) return
         val item = current ?: return
         try {
             if (!pendingStore.setRecordingDestination(item.requestId, destination)) return
@@ -334,7 +342,9 @@ class RecordingPipeline(
         // by more growing snapshots during this recording generation.
         if (previewBlocked || !previewAllowed()) return
         if (pendingStore.list().any { it.job.response != null || (it.job.automaticRetry &&
-                it.job.target.hostIdentity == item.job.target.hostIdentity && it.job.nextAttemptAtMs <= System.currentTimeMillis()) }) return
+                it.job.target.hostIdentity == item.job.target.hostIdentity &&
+                it.job.nextAttemptAtMs <= System.currentTimeMillis() &&
+                DestinationGate.hostUploadAllowed(it.job.target.destination, hostOutputAllowed())) }) return
         if (!PendingStore.sweepLock.compareAndSet(false, true)) return
         var snapshot: File? = null
         try {
@@ -447,6 +457,11 @@ class RecordingPipeline(
                 pendingStore.park(item.requestId, outcome.message)
                 _events.tryEmit(Event.Error(outcome.message, item.requestId))
             }
+            PendingStore.Outcome.HostNotAllowed -> {
+                val message = PendingStore.Outcome.HostNotAllowed.message
+                pendingStore.park(item.requestId, message)
+                _events.tryEmit(Event.Error(message, item.requestId))
+            }
             PendingStore.Outcome.Busy -> {
                 pendingStore.park(item.requestId)
                 _events.tryEmit(Event.Error("Saved for retry - another audio job is processing", item.requestId))
@@ -456,6 +471,7 @@ class RecordingPipeline(
     }
 
     private suspend fun process(item: PendingStore.PendingItem) = pendingStore.process(item, api, token(), jobTarget(),
+        allowHostOutput = hostOutputAllowed(),
         persist = persistTranscript, onRetry = { attempt, message ->
             _events.tryEmit(Event.Retrying(attempt, AsrRetryPolicy.MAX_ATTEMPTS, message, item.requestId))
         })
@@ -466,13 +482,19 @@ class RecordingPipeline(
             try {
                 pendingStore.migrateIfNeeded(jobTarget())
                 for (item in pendingStore.list()) {
-                    // Respect saved Retry-After and permanent/auth rejection.
-                    if (item.job.response == null && (!item.job.automaticRetry ||
-                            item.job.nextAttemptAtMs > System.currentTimeMillis() ||
-                            item.job.target.hostIdentity != jobTarget().hostIdentity)) continue
+                    if (item.job.response == null) {
+                        // Respect saved Retry-After and permanent/auth rejection.
+                        if (!item.job.automaticRetry ||
+                                item.job.nextAttemptAtMs > System.currentTimeMillis() ||
+                                item.job.target.hostIdentity != jobTarget().hostIdentity) continue
+                        // A denied PC job stays parked; never let it starve
+                        // later phone/notes jobs in the same sweep.
+                        if (!DestinationGate.hostUploadAllowed(item.job.target.destination, hostOutputAllowed())) continue
+                    }
                     when (val outcome = process(item)) {
                         is PendingStore.Outcome.Completed -> _events.tryEmit(Event.Recovered(outcome.response.text, item.destination, item.requestId))
                         PendingStore.Outcome.AlreadyCompleted -> Unit
+                        PendingStore.Outcome.HostNotAllowed -> continue
                         else -> break
                     }
                 }

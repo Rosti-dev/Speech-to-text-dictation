@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -87,8 +88,12 @@ class NotesStore(private val directory: File) {
     /** Newest first, safe to collect from any thread. */
     val notes: Flow<List<NoteEntry>> = _notes.asStateFlow()
 
+    private val _loaded = MutableStateFlow(false)
+    /** True once the initial load finished (success or failure). */
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
     @Volatile
-    private var loaded = false
+    private var isLoaded = false
 
     init {
         scope.launch {
@@ -99,7 +104,8 @@ class NotesStore(private val directory: File) {
                 // A broken notes file must never take the app or the keyboard
                 // down: start with an empty list and stay usable.
                 _notes.value = emptyList()
-                loaded = true
+                isLoaded = true
+                _loaded.value = true
             }
         }
     }
@@ -293,7 +299,7 @@ class NotesStore(private val directory: File) {
         buildNotesMarkdown(_notes.value, exportedAtMs)
 
     private fun ensureLoadedLocked() {
-        if (loaded) return
+        if (isLoaded) return
         val loadedNotes = readNotes()
         val seed = maxOf(
             System.currentTimeMillis(),
@@ -301,7 +307,8 @@ class NotesStore(private val directory: File) {
         )
         NEXT_NOTE_ID.set(maxOf(NEXT_NOTE_ID.get(), seed))
         _notes.value = loadedNotes
-        loaded = true
+        isLoaded = true
+        _loaded.value = true
     }
 
     private fun readNotes(): List<NoteEntry> {

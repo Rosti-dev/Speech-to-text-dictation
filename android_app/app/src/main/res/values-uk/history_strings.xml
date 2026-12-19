@@ -31,4 +31,8 @@
     <string name="history_transcribe_pc">ПК</string>
     <string name="history_transcribe_phone">Телефон</string>
     <string name="history_transcribe_notes">Нотатки</string>
+
+    <!-- Підтвердження видалення вибраного -->
+    <string name="history_confirm_delete_selected_title">Видалити вибрані транскрипції?</string>
+    <string name="history_confirm_delete_selected_text">Вибрані транскрипції буде видалено назавжди (%1$d). Скасувати це неможливо.</string>
 </resources>

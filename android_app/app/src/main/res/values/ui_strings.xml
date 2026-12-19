@@ -101,4 +101,26 @@
     <string name="ui_crash_copy">Copy error</string>
     <string name="ui_crash_close">Close</string>
     <string name="ui_crash_saved_hint">A copy is also saved in Downloads/VoxNote as VoxNote-crash-....txt</string>
+
+    <!-- Multi-select, date presets, export and share -->
+    <string name="ui_select">Select</string>
+    <string name="ui_clear_selection">Clear selection</string>
+    <string name="ui_close">Close</string>
+    <string name="ui_delete">Delete</string>
+    <string name="ui_share">Share</string>
+    <string name="ui_select_by_date">By date</string>
+    <string name="ui_select_all">All</string>
+    <string name="ui_preset_last_24h">Last 24 hours</string>
+    <string name="ui_preset_last_7d">Last 7 days</string>
+    <string name="ui_preset_last_30d">Last 30 days</string>
+    <string name="ui_preset_last_90d">Last 90 days</string>
+    <string name="ui_preset_custom">Custom range...</string>
+    <string name="ui_range_title">Pick a date range</string>
+    <string name="ui_range_apply">Apply</string>
+    <string name="ui_export_json">Export JSON</string>
+    <string name="ui_export_saved">Saved to Downloads/VoxNote/%1$s</string>
+    <string name="ui_export_failed">Could not save the export.</string>
+    <string name="ui_share_failed_saved">Sharing failed. Saved to Downloads/VoxNote/%1$s</string>
+    <string name="ui_share_too_large_saved">Selection too large to share. Saved to Downloads/VoxNote/%1$s</string>
+    <string name="ui_copy_too_large_saved">Selection too large to copy. Saved to Downloads/VoxNote/%1$s</string>
 </resources>

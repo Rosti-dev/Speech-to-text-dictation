@@ -43,9 +43,10 @@ data class HealthResponse(
     val queue: QueueHealth? = null,
     /**
      * Whether this caller may have the host paste on the PC. Per-device on
-     * newer hosts; older hosts omit it, which keeps the previous behaviour.
+     * newer hosts; older hosts omit it or send null, which fails CLOSED:
+     * only an explicit `true` allows PC output.
      */
-    val remote_output_allowed: Boolean = true,
+    val remote_output_allowed: Boolean? = null,
 ) {
     val ready: Boolean get() = model_loaded && (model_ready ?: true)
 }

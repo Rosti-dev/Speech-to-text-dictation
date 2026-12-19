@@ -168,6 +168,9 @@ class SrsApplication : Application() {
             api = api,
             token = { settings.loadToken() },
             jobTarget = { settings.jobTarget() },
+            // A background meeting has no health monitor; it uses the last
+            // remembered live grant. The server still enforces /asr.
+            hostOutputAllowed = { settings.remoteOutputGranted.value },
             // A meeting is never blocked by the host's health: the segments
             // are uploaded when the host answers and parked until then.
             hostReady = { true },

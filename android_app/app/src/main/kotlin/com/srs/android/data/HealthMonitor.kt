@@ -42,8 +42,11 @@ class HealthMonitor(
             val degraded: Boolean = false,
             val busy: Boolean = false,
             val addresses: List<String> = emptyList(),
-            /** Host's answer to "may I paste on the PC"; per-device on new hosts. */
-            val remoteOutputAllowed: Boolean = true,
+            /**
+             * Host's answer to "may I paste on the PC"; per-device on new
+             * hosts. Fail closed: only an explicit host true grants it.
+             */
+            val remoteOutputAllowed: Boolean = false,
         ) : Status {
             val label: String get() = when {
                 phase == "stopping" || phase == "unloading" -> "STOPPING"
@@ -147,6 +150,6 @@ class HealthMonitor(
             ready = r.ready && (r.queue?.accepting ?: true), phase = r.inference?.phase,
             degraded = r.inference?.degraded ?: false,
             busy = (r.queue?.active ?: 0) > 0, addresses = r.addresses,
-            remoteOutputAllowed = r.remote_output_allowed))
+            remoteOutputAllowed = r.remote_output_allowed == true))
     }
 }

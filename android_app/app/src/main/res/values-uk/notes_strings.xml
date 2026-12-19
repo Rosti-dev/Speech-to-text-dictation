@@ -36,4 +36,12 @@
     <string name="notes_call_title">Дзвінок %1$s</string>
     <string name="notes_tab_calls">Дзвінки</string>
     <string name="notes_calls_empty">Транскриптів дзвінків ще немає.</string>
+    <string name="notes_export_json_all">Експортувати всі в JSON</string>
+    <string name="notes_export_markdown_selected">Експортувати Markdown</string>
+    <string name="notes_confirm_delete_selected_title">Видалити вибрані елементи?</string>
+    <string name="notes_confirm_delete_selected_text">Вибрані елементи буде видалено назавжди (%1$d). Скасувати це неможливо.</string>
+    <string name="notes_confirm_delete_selected_calls">Вибрані елементи буде видалено назавжди (%1$d), включно з аудіо дзвінків для %2$d дзвінків. Скасувати це неможливо.</string>
+    <string name="notes_deleted_count">Видалено елементів: %1$d.</string>
+    <string name="notes_delete_partial">Видалено %1$d з %2$d елементів.</string>
+    <string name="notes_delete_failed">Не вдалося видалити вибрані елементи.</string>
 </resources>

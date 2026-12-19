@@ -82,6 +82,27 @@ class AsrReliabilityTest {
     private fun imported(store: PendingStore, target: JobTarget, name: String = "meeting.mp3") =
         "mock audio bytes".byteInputStream().use { store.importAudio(it, name, target) }
 
+    /**
+     * Existing tests exercise the pre-gate happy paths (many with host
+     * targets), so they explicitly opt in here. Gate tests call the real
+     * member function with `allowHostOutput = false`.
+     */
+    @Suppress("EXTENSION_SHADOWED_BY_MEMBER")
+    private suspend fun PendingStore.process(
+        item: PendingStore.PendingItem,
+        api: SrsApi,
+        token: String,
+        route: JobTarget,
+        allowHostOutput: Boolean = true,
+        manual: Boolean = false,
+        persist: suspend (AudioJob, String) -> Unit,
+        onRetry: (Int, String) -> Unit = { _, _ -> },
+        now: () -> Long = System::currentTimeMillis,
+        wait: suspend (Long) -> Unit = { delay(it) },
+    ): PendingStore.Outcome = process(
+        item, api, token, route, allowHostOutput, manual, persist, onRetry, now, wait,
+    )
+
     @Test fun pendingThenSuccessKeepsScopeAndProcessesLocallyOnce() = runBlocking {
         Host { exchange, n ->
             if (n <= 2) reply(exchange, 503, """{"detail":{"code":"asr_pending","message":"still processing"}}""", "2")
@@ -368,6 +389,176 @@ class AsrReliabilityTest {
         }
     }
 
+    @Test fun healthRemoteOutputDecodingFailsClosedEndToEnd() = runBlocking {
+        val cases = listOf<Triple<String, Boolean?, Boolean>>(
+            Triple("""{"status":"ok","model":"parakeet","model_loaded":true}""", null, false),
+            Triple("""{"status":"ok","model":"parakeet","model_loaded":true,"remote_output_allowed":null}""", null, false),
+            Triple("""{"status":"ok","model":"parakeet","model_loaded":true,"remote_output_allowed":true}""", true, true),
+            Triple("""{"status":"ok","model":"parakeet","model_loaded":true,"remote_output_allowed":false}""", false, false),
+        )
+        for ((body, rawExpected, expected) in cases) {
+            Host { exchange, _ -> reply(exchange, 200, body) }.use { host ->
+                // Direct SrsApi.health(host, port) decode (no token).
+                val raw = api().health("127.0.0.1", host.port)
+                assertEquals(rawExpected, raw.remote_output_allowed)
+                // HealthMonitor maps only an explicit true to allowed.
+                val monitor = HealthMonitor(api(), { "" }, { "127.0.0.1" }, { host.port })
+                try {
+                    monitor.checkNow()
+                    awaitCondition { monitor.status.value is HealthMonitor.Status.Ok }
+                    val ok = monitor.status.value as HealthMonitor.Status.Ok
+                    assertEquals(expected, ok.remoteOutputAllowed)
+                } finally {
+                    monitor.shutdown()
+                }
+            }
+        }
+    }
+
+    @Test fun hostJobIsDeniedWithoutUploadOrSidecarMutation() = runBlocking {
+        Host { exchange, _ -> reply(exchange, 200, """{"text":"must not send"}""") }.use { host ->
+            val store = PendingStore(temp.newFolder())
+            val item = imported(store, host.target, "host.wav")
+            val sidecar = File(store.dir, "job_${item.requestId}.json")
+            val before = sidecar.readText()
+            val outcome = store.process(item, api(), "token", host.target,
+                allowHostOutput = false, persist = { _, _ -> fail("Denied host job must not persist") })
+            assertTrue(outcome is PendingStore.Outcome.HostNotAllowed)
+            assertEquals(0, host.requests.size)
+            assertEquals(before, sidecar.readText())
+            assertTrue(item.file.exists())
+            assertEquals("pending", store.get(item.requestId)!!.job.state)
+        }
+    }
+
+    @Test fun phoneJobStillUploadsWhenHostOutputIsDisallowed() = runBlocking {
+        Host { exchange, _ -> reply(exchange, 200, """{"text":"phone words"}""") }.use { host ->
+            val store = PendingStore(temp.newFolder())
+            val phoneTarget = host.target.copy(destination = "phone")
+            val item = imported(store, phoneTarget, "phone.wav")
+            val texts = mutableListOf<String>()
+            val outcome = store.process(item, api(), "token", phoneTarget,
+                allowHostOutput = false, persist = { _, text -> texts.add(text) })
+            assertTrue(outcome is PendingStore.Outcome.Completed)
+            assertEquals(listOf("phone words"), texts)
+            assertEquals(1, host.requests.size)
+            assertNull(host.requests.single()[SrsApi.OUTPUT_DESTINATION_HEADER.lowercase()])
+            assertFalse(item.file.exists())
+        }
+    }
+
+    @Test fun flushPendingSkipsDeniedHostJobAndStillFlushesPhoneJobBehindIt() = runBlocking {
+        Host { exchange, _ -> reply(exchange, 200, """{"text":"phone recovered"}""") }.use { host ->
+            val store = PendingStore(temp.newFolder())
+            val deniedHost = "denied host audio".byteInputStream().use {
+                store.importAudio(it, "denied.ogg", host.target.copy(destination = "host"),
+                    extension = "ogg", createdAtMs = 1_000L)
+            }
+            val phone = "phone audio".byteInputStream().use {
+                store.importAudio(it, "phone.ogg", host.target.copy(destination = "phone"),
+                    extension = "ogg", createdAtMs = 2_000L)
+            }
+            val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
+            val pipeline = RecordingPipeline(MockRecorder(), AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
+                store, { host.target }, hostOutputAllowed = { false },
+                recoverPending = false, persistTranscript = { _, _ -> })
+            val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
+            try {
+                pipeline.flushPending()
+                awaitCondition { events.any { it is RecordingPipeline.Event.Recovered } }
+                val recovered = events.filterIsInstance<RecordingPipeline.Event.Recovered>().single()
+                assertEquals("phone recovered", recovered.text)
+                assertEquals("phone", recovered.destination)
+                assertEquals(1, host.requests.size)
+                assertNull(host.requests.single()[SrsApi.OUTPUT_DESTINATION_HEADER.lowercase()])
+                assertTrue(deniedHost.file.exists())
+                assertEquals("pending", store.get(deniedHost.requestId)!!.job.state)
+                assertFalse(phone.file.exists())
+            } finally { pipeline.shutdown(); collect.cancelAndJoin() }
+        }
+    }
+
+    @Test fun deniedParkedHostJobDoesNotStarvePreviewUploads() = runBlocking {
+        Host { exchange, _ -> reply(exchange, 200, """{"text":"preview words "}""") }.use { host ->
+            val store = PendingStore(temp.newFolder())
+            val parked = imported(store, host.target, "parked-host.wav")
+            val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
+            val pipeline = RecordingPipeline(MockRecorder(), AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
+                store, { host.target.copy(destination = "phone") }, hostOutputAllowed = { false },
+                chunkSecondsMillis = 100, recoverPending = false, persistTranscript = { _, _ -> })
+            val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
+            try {
+                pipeline.start(RecordingPipeline.Mode.PREVIEW)
+                awaitCondition { events.any { it is RecordingPipeline.Event.Preview } }
+                assertEquals(1, host.requests.size)
+                assertNull(host.requests.single()[SrsApi.OUTPUT_DESTINATION_HEADER.lowercase()])
+                assertTrue(parked.file.exists())
+                assertEquals("pending", store.get(parked.requestId)!!.job.state)
+            } finally { pipeline.shutdown(); collect.cancelAndJoin() }
+        }
+    }
+
+    @Test fun allowedParkedHostJobStillBlocksPreviewUploads() = runBlocking {
+        Host { exchange, _ -> reply(exchange, 200, """{"text":"preview words "}""") }.use { host ->
+            val store = PendingStore(temp.newFolder())
+            val parked = imported(store, host.target, "parked-host.wav")
+            val recorder = MockRecorder()
+            val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
+            val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
+                store, { host.target.copy(destination = "phone") }, hostOutputAllowed = { true },
+                chunkSecondsMillis = 100, recoverPending = false, persistTranscript = { _, _ -> })
+            val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
+            try {
+                pipeline.start(RecordingPipeline.Mode.PREVIEW)
+                awaitCondition { recorder.isActive() }
+                delay(400)
+                assertEquals(0, host.requests.size)
+                assertTrue(events.none { it is RecordingPipeline.Event.Preview })
+                assertTrue(parked.file.exists())
+                assertEquals("pending", store.get(parked.requestId)!!.job.state)
+            } finally { pipeline.shutdown(); collect.cancelAndJoin() }
+        }
+    }
+
+    @Test fun updateDestinationToHostIsIgnoredWhileHostOutputIsDisallowed() = runBlocking {
+        val store = PendingStore(temp.newFolder())
+        val recorder = MockRecorder()
+        val target = JobTarget("host", "127.0.0.1", 1, "phone", false)
+        val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
+            store, { target }, hostOutputAllowed = { false },
+            hostReady = { false }, persistTranscript = { _, _ -> fail() })
+        try {
+            pipeline.start(RecordingPipeline.Mode.BATCH)
+            awaitCondition { recorder.isActive() }
+            val id = pipeline.sessionId!!
+            pipeline.updateDestination("host")
+            assertEquals("phone", store.get(id)!!.destination)
+            pipeline.stop()
+            awaitCondition { pipeline.state.value == RecordingPipeline.State.IDLE }
+            assertEquals("phone", store.get(id)!!.destination)
+        } finally { pipeline.shutdown() }
+    }
+
+    @Test fun storedHostResponseStillCompletesLocallyWhenHostOutputIsDisallowed() = runBlocking {
+        Host { exchange, _ -> reply(exchange, 200, """{"text":"saved response"}""") }.use { host ->
+            val dir = temp.newFolder()
+            val store = PendingStore(dir)
+            val item = imported(store, host.target, "host.wav")
+            assertTrue(store.process(item, api(), "token", host.target, allowHostOutput = true,
+                persist = { _, _ -> throw java.io.IOException("disk full") }) is PendingStore.Outcome.Retained)
+            assertNotNull(store.get(item.requestId)!!.job.response)
+            assertEquals(1, host.requests.size)
+            val restarted = PendingStore(dir)
+            val texts = mutableListOf<String>()
+            val outcome = restarted.process(item, api(), "token", host.target,
+                allowHostOutput = false, persist = { _, text -> texts.add(text) })
+            assertTrue(outcome is PendingStore.Outcome.Completed)
+            assertEquals(listOf("saved response"), texts)
+            assertEquals(1, host.requests.size) // No second upload.
+            assertFalse(item.file.exists())
+        }
+    }
+
     private class MockRecorder : RecordingSource {
         @Volatile private var active = false
         @Volatile private var file: File? = null
@@ -454,7 +645,8 @@ class AsrReliabilityTest {
             val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
             var target = host.target
             val pipeline = RecordingPipeline(MockRecorder(), AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
-                store, { target }, chunkSecondsMillis = 100, persistTranscript = { _, _ -> })
+                store, { target }, hostOutputAllowed = { true },
+                chunkSecondsMillis = 100, persistTranscript = { _, _ -> })
             val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
             try {
                 pipeline.start(RecordingPipeline.Mode.STREAM)
@@ -490,7 +682,8 @@ class AsrReliabilityTest {
             val recorder = MockRecorder()
             val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
             val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
-                store, { host.target }, persistTranscript = { _, _ -> })
+                store, { host.target }, hostOutputAllowed = { true },
+                persistTranscript = { _, _ -> })
             val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
             try {
                 pipeline.start(RecordingPipeline.Mode.BATCH)
@@ -514,6 +707,7 @@ class AsrReliabilityTest {
             val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
             val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
                 store, { host.target.copy(destination = "phone", textFilters = false) },
+                hostOutputAllowed = { true },
                 persistTranscript = { _, _ -> })
             val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
             try {
@@ -536,7 +730,8 @@ class AsrReliabilityTest {
             val recorder = MockRecorder()
             val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
             val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
-                store, { host.target }, persistTranscript = { _, _ -> })
+                store, { host.target }, hostOutputAllowed = { true },
+                persistTranscript = { _, _ -> })
             val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
             try {
                 pipeline.start(RecordingPipeline.Mode.BATCH)
@@ -558,7 +753,8 @@ class AsrReliabilityTest {
             val store = PendingStore(temp.newFolder())
             val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
             val pipeline = RecordingPipeline(MockRecorder(), AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
-                store, { host.target }, chunkSecondsMillis = 100, persistTranscript = { _, _ -> })
+                store, { host.target }, hostOutputAllowed = { true },
+                chunkSecondsMillis = 100, persistTranscript = { _, _ -> })
             val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
             try {
                 pipeline.start(RecordingPipeline.Mode.STREAM)
@@ -685,7 +881,8 @@ class AsrReliabilityTest {
             val older = imported(store, host.target)
             val recorder = MockRecorder()
             val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
-                store, { host.target }, persistTranscript = { _, _ -> fail("Canceled recording must not reach History") })
+                store, { host.target }, hostOutputAllowed = { true },
+                persistTranscript = { _, _ -> fail("Canceled recording must not reach History") })
             try {
                 pipeline.start(RecordingPipeline.Mode.BATCH)
                 awaitCondition { recorder.isActive() }
@@ -745,7 +942,8 @@ class AsrReliabilityTest {
             val recorder = MockRecorder()
             val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
             val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
-                store, { host.target }, chunkSecondsMillis = 100, persistTranscript = { _, _ -> fail() })
+                store, { host.target }, hostOutputAllowed = { true },
+                chunkSecondsMillis = 100, persistTranscript = { _, _ -> fail() })
             val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
             try {
                 pipeline.start(RecordingPipeline.Mode.PREVIEW)
@@ -779,7 +977,8 @@ class AsrReliabilityTest {
             val recorder = MockRecorder()
             val history = CopyOnWriteArrayList<String>()
             val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
-                store, { host.target }, persistTranscript = { _, text -> history.add(text) })
+                store, { host.target }, hostOutputAllowed = { true },
+                persistTranscript = { _, text -> history.add(text) })
             try {
                 pipeline.start(RecordingPipeline.Mode.BATCH)
                 awaitCondition { recorder.isActive() }
@@ -901,7 +1100,8 @@ class AsrReliabilityTest {
             val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
             val history = CopyOnWriteArrayList<String>()
             val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
-                store, { host.target }, persistTranscript = { _, text -> history.add(text) })
+                store, { host.target }, hostOutputAllowed = { true },
+                persistTranscript = { _, text -> history.add(text) })
             val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
             try {
                 pipeline.start(RecordingPipeline.Mode.BATCH)
@@ -932,7 +1132,8 @@ class AsrReliabilityTest {
             val recorder = MockRecorder()
             val events = CopyOnWriteArrayList<RecordingPipeline.Event>()
             val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
-                store, { host.target }, persistTranscript = { _, _ -> })
+                store, { host.target }, hostOutputAllowed = { true },
+                persistTranscript = { _, _ -> })
             val collect = launch(start = CoroutineStart.UNDISPATCHED) { pipeline.events.collect { events.add(it) } }
             try {
                 pipeline.start(RecordingPipeline.Mode.BATCH)

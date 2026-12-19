@@ -96,6 +96,7 @@ fun MainScreen(
             // final upload carries the host-paste header, previews stay local.
             pendingStore = vm.pending,
             jobTarget = { vm.jobTarget() },
+            hostOutputAllowed = { vm.hostOutputNow() },
             // Unknown (first check still running) = try now; known offline,
             // auth or server problem = park immediately.
             hostReady = {
