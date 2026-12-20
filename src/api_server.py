@@ -3236,10 +3236,18 @@ async def client_key(
 ):
     """Press one virtual key ("space" | "backspace" | "enter") on the host.
 
+    Auth and remote-output permission mirror :func:`client_text`: paired
+    devices must be approved for remote output (``allow_remote_host_output``
+    / ``remote_output``), and API-key/loopback callers follow the host-wide
+    flag. Denied callers get 403 ``remote_output_disabled`` before key
+    validation and before any OS key injection.
+
     Returns ``{"status": "ok", "key": <name>}``; unknown names are 400 and
     an OS-level failure is 500 so the phone can log a rejected press.
     """
-    _authorize_request(authorization, http_request)
+    principal = _authorize_request(authorization, http_request)
+    if not _principal_allows_remote_output(principal):
+        raise _remote_output_disabled_error()
     normalized = (key or "").strip().lower()
     from src.output.keys import send_key, supported_keys
 

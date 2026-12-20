@@ -1063,6 +1063,143 @@ class TestPairBootstrap:
         assert allowed.status_code == 200
         paste.assert_called_once()
 
+    def test_client_key_requires_per_device_remote_output(
+        self, client: TestClient
+    ) -> None:
+        """Guest / non-whitelisted devices must not press keys on the host."""
+        start = client.post("/pair/start", json={}).json()
+        body = client.post(
+            "/pair/complete",
+            json={"pin": start["pin"], "device_name": "Guest Phone"},
+        ).json()
+        auth = {"Authorization": f"Bearer {body['token']}"}
+
+        with patch("src.output.keys.send_key", return_value=True) as send_key:
+            denied = client.post(
+                "/client/key", data={"key": "space"}, headers=auth
+            )
+        assert denied.status_code == 403
+        assert denied.json()["detail"]["code"] == "remote_output_disabled"
+        send_key.assert_not_called()
+
+        assert api_server.get_pairing().set_device_remote_host_output(
+            body["device_id"], True
+        ) is True
+        with patch("src.output.keys.send_key", return_value=True) as send_key:
+            allowed = client.post(
+                "/client/key", data={"key": "space"}, headers=auth
+            )
+        assert allowed.status_code == 200
+        assert allowed.json() == {"status": "ok", "key": "space"}
+        send_key.assert_called_once_with("space")
+
+        # Losing the whitelist takes effect on the next request.
+        assert api_server.get_pairing().set_device_remote_host_output(
+            body["device_id"], False
+        ) is True
+        with patch("src.output.keys.send_key", return_value=True) as send_key:
+            denied_again = client.post(
+                "/client/key", data={"key": "enter"}, headers=auth
+            )
+        assert denied_again.status_code == 403
+        assert denied_again.json()["detail"]["code"] == "remote_output_disabled"
+        send_key.assert_not_called()
+
+    def test_client_key_denial_precedes_key_validation(
+        self, client: TestClient
+    ) -> None:
+        start = client.post("/pair/start", json={}).json()
+        body = client.post(
+            "/pair/complete",
+            json={"pin": start["pin"], "device_name": "Guest Phone"},
+        ).json()
+        auth = {"Authorization": f"Bearer {body['token']}"}
+        with patch("src.output.keys.send_key", return_value=True) as send_key:
+            denied = client.post(
+                "/client/key", data={"key": "bogus"}, headers=auth
+            )
+        assert denied.status_code == 403
+        assert denied.json()["detail"]["code"] == "remote_output_disabled"
+        send_key.assert_not_called()
+
+    def test_client_key_global_output_flag_and_api_key_behavior(
+        self, client: TestClient, monkeypatch
+    ) -> None:
+        """Loopback and API_KEY callers keep the host-wide flag semantics."""
+        with patch("src.output.keys.send_key", return_value=True) as send_key:
+            loopback_ok = client.post("/client/key", data={"key": "enter"})
+        assert loopback_ok.status_code == 200
+        send_key.assert_called_once_with("enter")
+
+        with patch("src.output.keys.send_key", return_value=True) as send_key:
+            bad_key = client.post("/client/key", data={"key": "bogus"})
+        assert bad_key.status_code == 400
+        send_key.assert_not_called()
+
+        monkeypatch.setattr(api_server, "_allow_remote_host_output", False)
+        with patch("src.output.keys.send_key", return_value=True) as send_key:
+            loopback_denied = client.post(
+                "/client/key", data={"key": "backspace"}
+            )
+        assert loopback_denied.status_code == 403
+        assert (
+            loopback_denied.json()["detail"]["code"] == "remote_output_disabled"
+        )
+        send_key.assert_not_called()
+
+        api_server.set_api_key("strong-key")
+        try:
+            api_headers = {"Authorization": "Bearer strong-key"}
+            with patch("src.output.keys.send_key", return_value=True) as send_key:
+                api_denied = client.post(
+                    "/client/key", data={"key": "backspace"}, headers=api_headers
+                )
+            assert api_denied.status_code == 403
+            assert api_denied.json()["detail"]["code"] == "remote_output_disabled"
+            send_key.assert_not_called()
+
+            monkeypatch.setattr(api_server, "_allow_remote_host_output", True)
+            with patch("src.output.keys.send_key", return_value=True) as send_key:
+                api_ok = client.post(
+                    "/client/key", data={"key": "backspace"}, headers=api_headers
+                )
+            assert api_ok.status_code == 200
+            send_key.assert_called_once_with("backspace")
+        finally:
+            api_server.set_api_key(None)
+
+    def test_client_key_invalid_and_revoked_tokens_still_fail_auth(
+        self, client: TestClient, monkeypatch
+    ) -> None:
+        start = client.post("/pair/start", json={}).json()
+        body = client.post(
+            "/pair/complete",
+            json={"pin": start["pin"], "device_name": "Phone"},
+        ).json()
+        assert client.delete(
+            f"/pair/devices/{body['device_id']}"
+        ).status_code == 200
+        # Simulate a LAN caller so loopback fallback does not mask auth errors.
+        monkeypatch.setattr(
+            api_server, "is_loopback_host", lambda _host: False
+        )
+        with patch("src.output.keys.send_key", return_value=True) as send_key:
+            revoked = client.post(
+                "/client/key",
+                data={"key": "space"},
+                headers={"Authorization": f"Bearer {body['token']}"},
+            )
+            bogus = client.post(
+                "/client/key",
+                data={"key": "space"},
+                headers={"Authorization": "Bearer not-a-real-token"},
+            )
+            missing = client.post("/client/key", data={"key": "space"})
+        assert revoked.status_code == 401
+        assert bogus.status_code == 401
+        assert missing.status_code == 401
+        send_key.assert_not_called()
+
     def test_v1_devices_are_migrated_but_new_devices_start_denied(
         self, tmp_path: Path
     ) -> None:
