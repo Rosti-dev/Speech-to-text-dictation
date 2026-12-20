@@ -187,7 +187,9 @@ def test_api_preview_is_always_display_only_even_with_host_output_header(host):
     service.transcribe.assert_not_called()
     service.switch_model.assert_not_called()
     paste.assert_not_called()
-    health = client.get("/health").json()
+    health = client.get(
+        "/health", headers={"Authorization": "Bearer test-token"}
+    ).json()
     assert health["preview_supported"] is True
     assert health["text_delivery_supported"] is True
 

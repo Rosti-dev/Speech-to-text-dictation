@@ -1236,6 +1236,50 @@ class TestPairBootstrap:
         )
         assert reloaded.device_allows_remote_host_output(new_id) is False
 
+    def test_v1_migration_does_not_promote_multiple_devices(
+        self, tmp_path: Path
+    ) -> None:
+        """Ambiguous multi-device stores grant nothing; approval is explicit."""
+        import hashlib
+
+        path = tmp_path / "store.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "devices": [
+                        {
+                            "device_id": "old-a",
+                            "name": "Old Laptop A",
+                            "token_hash": hashlib.sha256(b"token-a").hexdigest(),
+                            "paired_at": 1.0,
+                        },
+                        {
+                            "device_id": "old-b",
+                            "name": "Old Laptop B",
+                            "token_hash": hashlib.sha256(b"token-b").hexdigest(),
+                            "paired_at": 2.0,
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        manager = PairingManager(storage_path=path)
+        manager.migrate_remote_output_v2(allow_existing=True)
+        assert manager.device_allows_remote_host_output("old-a") is False
+        assert manager.device_allows_remote_host_output("old-b") is False
+
+        reloaded = PairingManager(storage_path=path)
+        assert all(
+            d["allow_remote_host_output"] is False
+            for d in reloaded.list_devices()
+        )
+        # Explicit per-device approval still works.
+        assert reloaded.set_device_remote_host_output("old-a", True) is True
+        assert reloaded.device_allows_remote_host_output("old-a") is True
+        assert reloaded.device_allows_remote_host_output("old-b") is False
+
     def test_concurrent_host_output_serializes_history(self, monkeypatch) -> None:
         monkeypatch.setattr(api_server.config.output, "clipboard_restore_delay", 0)
         api_server._host_output_history = None
@@ -1543,21 +1587,27 @@ class TestPairManagementAdminGate:
         ).status_code == 200
 
         # TestClient reports "testclient", which the host treats as
-        # loopback/admin; simulate a LAN caller to test fail-closed.
+        # loopback/admin; simulate a LAN caller for the original fail-closed
+        # scenario. Invalid/revoked bearer tokens now get 401 so clients can
+        # detect a lost pairing instead of seeing a healthy 200/false.
         monkeypatch.setattr(
             api_server, "is_loopback_host", lambda _host: False
         )
-        revoked = client.get("/health", headers=auth).json()
-        assert revoked["remote_output_allowed"] is False
-        assert revoked["text_delivery_supported"] is False
+        revoked = client.get("/health", headers=auth)
+        assert revoked.status_code == 401
         bogus = client.get(
             "/health", headers={"Authorization": "Bearer not-a-real-token"}
-        ).json()
-        assert bogus["remote_output_allowed"] is False
+        )
+        assert bogus.status_code == 401
 
-        # Unauthenticated public health still sees the host-wide flag.
-        anon = client.get("/health").json()
-        assert anon["remote_output_allowed"] is True
+        # No bearer: public payload still reports model status but never
+        # advertises the host-wide remote-output opt-in.
+        anon = client.get("/health")
+        assert anon.status_code == 200
+        anon_body = anon.json()
+        assert anon_body["status"] == "ok"
+        assert anon_body["remote_output_allowed"] is False
+        assert anon_body["text_delivery_supported"] is False
 
         # API_KEY admin callers keep the host-wide flag.
         api_server.set_api_key("strong-key")

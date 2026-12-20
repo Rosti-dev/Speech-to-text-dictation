@@ -545,21 +545,30 @@ class PairingManager:
     def migrate_remote_output_v2(self, allow_existing: bool) -> None:
         """One-time v1 -> v2 migration.
 
-        Existing devices inherit the old host-wide permission; devices
-        paired after this migration start denied.
+        Existing devices do NOT inherit the old host-wide permission
+        wholesale. At most one existing non-revoked device is promoted:
+        only when there is exactly one non-revoked device, which is
+        unambiguously the owner's device. With zero or multiple non-revoked
+        devices nothing is granted and the host operator must approve each
+        device explicitly. Devices paired after this migration start
+        denied.
         """
         with self._lock:
             if self._loaded_version >= 2:
                 return
-            if allow_existing:
-                for device in self._devices.values():
-                    if not device.revoked:
-                        device.allow_remote_host_output = True
+            active = [d for d in self._devices.values() if not d.revoked]
+            promoted = 0
+            if allow_existing and len(active) == 1:
+                active[0].allow_remote_host_output = True
+                promoted = 1
             self._loaded_version = 2
             self._save_locked()
             logger.info(
-                "Migrated paired-device store to v2 (existing remote output=%s)",
+                "Migrated paired-device store to v2 (legacy remote output=%s, "
+                "active devices=%d, promoted=%d)",
                 allow_existing,
+                len(active),
+                promoted,
             )
 
     def revoke_device(self, device_id: str) -> bool:

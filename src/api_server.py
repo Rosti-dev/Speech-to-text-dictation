@@ -382,23 +382,54 @@ def _remote_output_disabled_error() -> HTTPException:
 
 
 def _principal_allows_remote_output(principal: Optional[str]) -> bool:
-    """Per-device approval for paired clients; global for API-key clients."""
+    """Whether ``principal`` may type/paste on the host desktop.
+
+    Remote output requires BOTH the host-wide master switch
+    (``api_host.allow_remote_host_output``) AND, for paired devices, that
+    device's own approval. API-key/loopback (host operator) principals
+    follow the master switch only.
+    """
     try:
         if principal and principal.startswith("device:"):
             device_id = principal.split(":", 1)[1]
-            return get_pairing().device_allows_remote_host_output(device_id)
+            return (
+                _remote_host_output_allowed()
+                and get_pairing().device_allows_remote_host_output(device_id)
+            )
         return _remote_host_output_allowed()
     except Exception:
         return False
 
 
+def _is_owner_principal(principal: Optional[str]) -> bool:
+    """True for the host operator or a paired device approved for remote output.
+
+    Used for host-side retention (recording archive, failed/empty upload
+    backups, transcript previews in quality logs). Loopback and API-key
+    principals are the host operator (owner). Paired devices are owners
+    only while they pass :func:`_principal_allows_remote_output` (master
+    switch AND per-device approval). ``None`` is the internal direct-call
+    default and keeps legacy behavior.
+    """
+    if not principal:
+        return True
+    if principal.startswith("device:"):
+        return _principal_allows_remote_output(principal)
+    return True
+
+
 def _health_remote_output_allowed(http_request: Request) -> bool:
     """Resolve ``remote_output_allowed`` for a /health caller.
 
-    * No bearer (public health poll): host-wide capability.
-    * Valid paired-device bearer: that device's own approval flag.
-    * API_KEY bearer or loopback admin caller: host-wide capability.
-    * Any other bearer (invalid/revoked device token): fail closed.
+    * No bearer (public health poll): ``False``. The public payload still
+      reports model/capability status, but never advertises the host-wide
+      opt-in to anonymous callers.
+    * Valid paired-device bearer: master switch AND that device's own
+      approval flag (the host-wide switch alone is not enough).
+    * API_KEY bearer: host-wide master switch.
+    * Any other bearer (invalid/revoked device token or unknown token):
+      ``401`` so clients can distinguish a revoked pairing from a healthy
+      host that simply disallows remote output.
 
     The running host has the same pairing manager instance that handled
     pairing, so an admin approval is visible on the device's next poll
@@ -407,26 +438,25 @@ def _health_remote_output_allowed(http_request: Request) -> bool:
     allowed = _remote_host_output_allowed()
     bearer = _extract_bearer(http_request.headers.get("authorization"))
     if bearer is None:
-        return allowed
+        return False
     try:
         device_allowed = get_pairing().device_allowed_by_token(bearer)
     except Exception:
         logger.debug(
             "Could not resolve per-device health permission", exc_info=True
         )
-        return False
+        device_allowed = None
     if device_allowed is not None:
-        return bool(device_allowed)
+        return allowed and bool(device_allowed)
     if _api_key is not None:
         try:
             if hmac.compare_digest(bearer, _api_key):
                 return allowed
         except Exception:
             pass
-    client_host = http_request.client.host if http_request.client else None
-    if is_loopback_host(client_host):
-        return allowed
-    return False
+    raise HTTPException(
+        status_code=401, detail="Invalid or revoked bearer token"
+    )
 
 
 def shutdown_asr_jobs() -> None:
@@ -1388,7 +1418,12 @@ def _audio_level(segments: list[np.ndarray]) -> tuple[float, float]:
 
 
 def _save_empty_transcript_upload(
-    audio_bytes: bytes, filename: str, duration: float, rms: float
+    audio_bytes: bytes,
+    filename: str,
+    duration: float,
+    rms: float,
+    *,
+    principal: Optional[str] = None,
 ) -> None:
     """Keep a bounded copy of an upload that produced no words.
 
@@ -1396,7 +1431,12 @@ def _save_empty_transcript_upload(
     mode: the upload decodes fine but the transcript is empty.  Without
     the audio there is no way to tell a silent microphone from a codec
     mismatch after the fact.  Newest five files, 2 MiB each.
+
+    Only owner principals are retained (see :func:`_is_owner_principal`);
+    guest audio is discarded after transcription.
     """
+    if not _is_owner_principal(principal):
+        return
     try:
         transcripts = Path("transcripts")
         transcripts.mkdir(parents=True, exist_ok=True)
@@ -1425,13 +1465,23 @@ def _save_empty_transcript_upload(
         logger.debug("Could not keep the empty-transcript upload", exc_info=True)
 
 
-def _save_failed_upload(audio_bytes: bytes, filename: str) -> None:
+def _save_failed_upload(
+    audio_bytes: bytes,
+    filename: str,
+    *,
+    principal: Optional[str] = None,
+) -> None:
     """Persist an undecodable upload for later byte-level inspection.
 
     Bounded (newest 10 files, 2 MiB each) so a broken client hammering
     /asr cannot fill the disk. The saved file lets us distinguish a
     corrupt/truncated upload from a decoder gap without guessing.
+
+    Only owner principals are retained (see :func:`_is_owner_principal`);
+    guest audio is discarded.
     """
+    if not _is_owner_principal(principal):
+        return
     try:
         transcripts = Path("transcripts")
         transcripts.mkdir(parents=True, exist_ok=True)
@@ -1990,9 +2040,10 @@ async def health(http_request: Request):
     if not isinstance(inference, dict):
         inference = {"ready": bool(svc.is_model_loaded)}
     queue_status = _asr_jobs.snapshot()
-    # Health is public, but the capability is per-device when the caller
-    # presents a paired token; unauthenticated/admin callers see the
-    # host-wide capability. Invalid/revoked device tokens fail closed.
+    # Health is public, but the remote-output capability is per-device
+    # when the caller presents a paired token (master switch AND device
+    # approval). No-bearer callers see remote_output_allowed=False;
+    # invalid/revoked bearer tokens get 401.
     allowed = _health_remote_output_allowed(http_request)
     return HealthResponse(
         status="ok",
@@ -2094,7 +2145,14 @@ async def switch_model(
     http_request: Request,
     authorization: Optional[str] = Header(None),
 ):
-    _authorize_request(authorization, http_request)
+    client_host = (
+        http_request.client.host if http_request and http_request.client else None
+    )
+    if not _is_admin_request(authorization, client_host):
+        raise HTTPException(
+            status_code=403,
+            detail="Admin access required. Present the API_KEY or call from the host.",
+        )
     _block_hosted_model_switch()
     svc = _get_service()
     if request.model not in svc.available_models:
@@ -2229,6 +2287,7 @@ def _process_asr_request(
     preview: bool = False,
     audio_duration_callback: Optional[Callable[[float], None]] = None,
     request_id: Optional[str] = None,
+    principal: Optional[str] = None,
 ) -> dict:
     """Run the whole /asr pipeline for one upload.
 
@@ -2269,7 +2328,9 @@ def _process_asr_request(
         logger.exception("Invalid audio upload")
         logger.debug("Invalid audio details: %s", e)
         _save_failed_upload(
-            _failed_upload_bytes(audio_bytes, audio_path), filename or "audio"
+            _failed_upload_bytes(audio_bytes, audio_path),
+            filename or "audio",
+            principal=principal,
         )
         raise HTTPException(status_code=400, detail="Invalid audio data")
 
@@ -2327,10 +2388,15 @@ def _process_asr_request(
         if load_kwargs:
             svc.switch_model(svc.model_name, config.model.device, **load_kwargs)
 
-    if not preview and (audio_bytes is not None or audio_path is not None):
-        # Every valid non-preview host upload is archived (best-effort)
-        # using the actually loaded model. For spilled uploads this must
-        # run before the owning job removes ``audio_path`` in its finally.
+    if (
+        not preview
+        and _is_owner_principal(principal)
+        and (audio_bytes is not None or audio_path is not None)
+    ):
+        # Owner valid non-preview uploads are archived (best-effort)
+        # using the actually loaded model. Guest uploads are never
+        # archived. For spilled uploads this must run before the owning
+        # job removes ``audio_path`` in its finally.
         try:
             archive_kwargs = {
                 "filename": filename,
@@ -2406,6 +2472,7 @@ def _process_asr_request(
             filename or "audio",
             total_duration,
             rms,
+            principal=principal,
         )
 
     destination = (output_destination or "").strip().lower()
@@ -2645,6 +2712,7 @@ async def _queued_asr_request(
                             )
                         ),
                         request_id=request_id,
+                        principal=principal,
                     )
                     _asr_dedupe.finish(key, entry, payload)
                     logger.info("ASR job finished: id=%s", entry.job_id)
@@ -3275,6 +3343,29 @@ VALID_LOG_LEVELS = {
 }
 
 
+def _log_metric_int(value: object, default: int = 0) -> int:
+    """Validate/coerce a numeric quality-report field; invalid -> default."""
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        if isinstance(value, str):
+            text = value.strip()
+            if not text or not text.lstrip("-").isdigit():
+                return default
+            value = int(text)
+        number = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(0, number)
+
+
+def _log_metric_str(value: object, default: str, limit: int) -> str:
+    """Validate/coerce a string quality-report field; invalid -> default."""
+    if isinstance(value, str):
+        return value[:limit]
+    return default
+
+
 @public_router.post("/client/logs")
 async def client_logs(
     http_request: Request,
@@ -3293,8 +3384,13 @@ async def client_logs(
     Authorization mirrors :func:`_authorize_request` (paired token, API_KEY
     bearer, or loopback). The request body is capped at
     :data:`CLIENT_LOGS_MAX_BODY_BYTES` and each client IP is rate-limited at
-    :data:`CLIENT_LOGS_RATE_LIMIT` calls per minute. The ``device_id`` is
-    sanitized for use as a filename.
+    :data:`CLIENT_LOGS_RATE_LIMIT` calls per minute.
+
+    For a paired device, the log filename comes from the authenticated
+    principal (``device:<id>``) and a mismatching ``device_id`` form field
+    is rejected with 400. API-key/loopback callers keep supplying their own
+    id. Non-owner (guest) quality reports never store ``text_preview`` or
+    other transcript-bearing fields; numeric/string fields are validated.
 
     Returns ``{"status": "ok", "lines": N}`` where ``N`` is the number of
     JSON lines written (1 for a normal log, 2 when a quality metrics block
@@ -3304,7 +3400,7 @@ async def client_logs(
         http_request.client.host if http_request and http_request.client else None
     )
     _check_client_logs_rate_limit(client_host)
-    _authorize_request(authorization, http_request)
+    principal = _authorize_request(authorization, http_request)
 
     # Bound the body before we do any work with the payload.
     body_len = int(http_request.headers.get("content-length", "0") or "0")
@@ -3313,6 +3409,17 @@ async def client_logs(
 
     if not device_id or not device_id.strip():
         raise HTTPException(status_code=400, detail="device_id is required")
+    supplied_device_id = device_id.strip()
+    if principal.startswith("device:"):
+        auth_device_id = principal.split(":", 1)[1]
+        if supplied_device_id != auth_device_id:
+            raise HTTPException(
+                status_code=400,
+                detail="device_id does not match the authenticated device",
+            )
+        effective_device_id = auth_device_id
+    else:
+        effective_device_id = supplied_device_id
     if not message or not message.strip():
         raise HTTPException(status_code=400, detail="message is required")
     if not app_version or not app_version.strip():
@@ -3322,7 +3429,8 @@ async def client_logs(
     if level not in VALID_LOG_LEVELS:
         level = "INFO"
 
-    safe_id = _sanitize_device_id_for_filename(device_id.strip())
+    safe_id = _sanitize_device_id_for_filename(effective_device_id)
+    is_owner = _is_owner_principal(principal)
 
     # Best-effort sanity check on the client clock; ignore implausible values.
     ts = None
@@ -3352,25 +3460,38 @@ async def client_logs(
     if metrics and metrics.strip():
         try:
             parsed = json.loads(metrics)
-            if isinstance(parsed, dict):
-                quality_line = {
-                    "ts": ts,
-                    "device_id": safe_id,
-                    "language": str(parsed.get("language", "auto"))[:16],
-                    "audio_ms": int(parsed.get("audio_ms", 0) or 0),
-                    "transcribe_ms": int(parsed.get("transcribe_ms", 0) or 0),
-                    "text_length": int(parsed.get("text_length", 0) or 0),
-                    "text_preview": str(parsed.get("text_preview", ""))[:80],
-                    "model": str(parsed.get("model", "parakeet"))[:32],
-                    "chunk_index": int(parsed.get("chunk_index", 0) or 0),
-                }
-                _append_jsonl(
-                    quality_line,
-                    PHONE_CLIENT_LOGS_DIR / f"{safe_id}.quality.jsonl",
-                )
-                lines_written += 1
         except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            quality_line = {
+                "ts": ts,
+                "device_id": safe_id,
+                "language": _log_metric_str(
+                    parsed.get("language"), "auto", 16
+                ),
+                "audio_ms": _log_metric_int(parsed.get("audio_ms")),
+                "transcribe_ms": _log_metric_int(parsed.get("transcribe_ms")),
+                "text_length": _log_metric_int(parsed.get("text_length")),
+                "model": _log_metric_str(
+                    parsed.get("model"), "parakeet", 32
+                ),
+                "chunk_index": _log_metric_int(parsed.get("chunk_index")),
+            }
+            if is_owner:
+                # Transcript preview is owner-only; guests keep metrics
+                # metadata without any transcript text.
+                quality_line["text_preview"] = _log_metric_str(
+                    parsed.get("text_preview"), "", 80
+                )
+            _append_jsonl(
+                quality_line,
+                PHONE_CLIENT_LOGS_DIR / f"{safe_id}.quality.jsonl",
+            )
+            lines_written += 1
+        elif parsed is not None:
             logger.warning("Dropping malformed metrics payload from %s", safe_id)
+        else:
+            logger.warning("Dropping non-JSON metrics payload from %s", safe_id)
 
     return {"status": "ok", "lines": lines_written}
 

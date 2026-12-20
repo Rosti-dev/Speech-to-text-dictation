@@ -124,6 +124,10 @@ Long recordings are supported: an upload larger than 8 MiB is streamed to a temp
 `/health` advertises `preview_supported` and `text_delivery_supported`. Desktop
 API clients only enable recording preview when the host explicitly advertises
 preview support, preventing extra unbounded work against older hosts.
+`text_delivery_supported` / `remote_output_allowed` report `false` for
+no-bearer callers; a valid paired-device bearer sees `true` only when both
+the host-wide master switch and that device's approval are enabled, and an
+invalid or revoked bearer token gets `401`.
 
 When output targets `host`, the desktop host's enabled thinking-sound filter
 also applies before paste/history, even if a legacy client omits the filter
@@ -336,7 +340,12 @@ and honoured as soon as the queue future exists.
 Remote-keyboard mode: the Android keyboard forwards its space, backspace and
 enter keys here while the dictation target is the PC, so they drive the
 active desktop window instead of the phone's editor. Authentication matches
-`/asr` (paired bearer, `API_KEY` bearer, or loopback).
+`/asr` (paired bearer, `API_KEY` bearer, or loopback). The caller must also
+pass the remote-output permission check (same as `/client/text`): paired
+devices need both the host-wide master switch (`api_host.allow_remote_host_output`)
+and their per-device `allow_remote_host_output` approval; denied callers get
+`403` with `detail.code = "remote_output_disabled"` before key validation and
+before any key is pressed. API-key/loopback callers follow the master switch.
 
 ```bash
 curl -X POST http://localhost:9000/client/key \
@@ -378,14 +387,14 @@ Fields:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| device_id | string | Yes | Paired device id, used as the jsonl filename stem (sanitized to `[A-Za-z0-9-]`). |
+| device_id | string | Yes | Paired device id, used as the jsonl filename stem (sanitized to `[A-Za-z0-9-]`). For a paired-device bearer it must equal the authenticated device id (mismatch is rejected with 400); API-key/loopback callers keep supplying their own id. |
 | device_name | string | Yes | Cosmetic label. |
 | level | string | Yes | One of `INFO`, `WARN`, `ERROR`, `ASR`, `COPY`, `HEALTH`, `PAIR`, `REC`, `APP`. |
 | message | string | Yes | Short message. |
 | detail | string | No | Multi-line detail. |
 | app_version | string | Yes | App version string. |
 | received_at | float | No | Client clock seconds since epoch (best-effort; ignored if implausible). |
-| metrics | string | No | JSON object of quality metrics; written to `<id>.quality.jsonl`. |
+| metrics | string | No | JSON object of quality metrics; written to `<id>.quality.jsonl`. Fields are schema-validated; `text_preview` is stored only for owner devices (API-key/loopback or remote-output-approved paired devices) and omitted for guests. |
 
 Response on success:
 
@@ -465,7 +474,7 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:9001/pair/devices
 
 ### PATCH /pair/devices/{device_id}
 
-Approve or deny remote typing (host-side paste) for one paired device. **Admin only**. New devices start denied. The device's next `GET /health` immediately reflects the change via `remote_output_allowed` and `text_delivery_supported`.
+Approve or deny remote typing (host-side paste) for one paired device. **Admin only**. New devices start denied. Remote output for a paired device requires **both** the host-wide master switch (`api_host.allow_remote_host_output`) and this per-device approval; the device's next `GET /health` immediately reflects the combined result via `remote_output_allowed` and `text_delivery_supported`.
 
 ```bash
 curl -X PATCH -H "Authorization: Bearer $API_KEY" \
@@ -494,7 +503,7 @@ curl -X DELETE -H "Authorization: Bearer $API_KEY" \
 
 ### POST /model/switch
 
-Switch the active model on the server.
+Switch the active model on the server. **Admin only** (`API_KEY` bearer or loopback); paired-device tokens are rejected with `403`, including on the combined standalone `src.api_server:app` deployment.
 
 ```bash
 curl -X POST http://127.0.0.1:9001/model/switch \
@@ -534,7 +543,7 @@ Public surface (`/health`, `/asr`, `/v1/audio/transcriptions`, `/asr/jobs/{reque
 
 Admin surface (`/pair/devices`, `/model/switch`) requires admin access: loopback caller, or `API_KEY` bearer.
 
-`GET /health` is public; when a paired-device bearer is presented, `remote_output_allowed` and `text_delivery_supported` report that device's own approval flag. Unauthenticated and admin callers see the host-wide flag; an invalid or revoked device bearer fails closed (`false`).
+`GET /health` is public. With a valid paired-device bearer, `remote_output_allowed` and `text_delivery_supported` require **both** the host-wide master switch (`api_host.allow_remote_host_output`) and that device's approval flag. A valid `API_KEY` bearer sees the host-wide flag. No-bearer callers receive the model/capability payload with both fields `false`. An invalid or revoked bearer token gets `401` (so clients can detect a lost/revoked pairing instead of seeing a healthy host).
 
 Non-loopback callers without a paired token and without a matching `API_KEY` are rejected with `401`.
 
