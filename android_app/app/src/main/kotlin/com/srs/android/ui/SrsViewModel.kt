@@ -93,13 +93,14 @@ class SrsViewModel(
                 val resp: PairCompleteResponse = api.pair(
                     params.host, params.port, params.pin, params.deviceName.ifBlank { "android" }
                 )
+                // Fail-closed order: drop the previous pairing's remembered PC
+                // grant BEFORE saving the new credentials/host, so a new pairing
+                // never inherits it and a mid-pair process death leaves no grant.
+                settings.resetPcOutputPermission()
                 settings.saveToken(resp.token)
                 settings.setHost(params.host)
                 settings.setPort(params.port)
                 settings.setDeviceName(params.deviceName.ifBlank { "android" })
-                // A remembered PC grant belonged to the previous pairing/host;
-                // a fresh pairing must not inherit it until the host allows it live.
-                settings.resetPcOutputPermission()
                 _pairingState.value = PairingState.Done(resp.name)
                 debugLog.log(DebugLog.Tag.PAIR, "← paired", "device_id=${resp.device_id.take(8)} name=${resp.name}")
             } catch (e: SrsApi.HttpException) {
@@ -134,10 +135,12 @@ class SrsViewModel(
     }
 
     fun unpair() {
-        settings.clearToken()
-        // Clear the old pairing's remembered PC grant durably so unpair and a
-        // later re-pair never inherit PC output permission.
-        viewModelScope.launch { settings.resetPcOutputPermission() }
+        // Fail-closed order: clear the old pairing's remembered PC grant first,
+        // then the token; a mid-unpair process death leaves no grant.
+        viewModelScope.launch {
+            settings.resetPcOutputPermission()
+            settings.clearToken()
+        }
         _pairingState.value = PairingState.Idle
     }
 
