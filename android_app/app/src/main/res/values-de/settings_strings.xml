@@ -73,4 +73,14 @@
     <string name="settings_call_audio_unlimited">Unbegrenzt</string>
     <string name="settings_call_audio_clear">Jetzt alles Anrufaudio löschen</string>
     <string name="settings_call_audio_cleared">Anrufaudio gelöscht</string>
+    <string name="settings_call_excluded_title">Ausgeschlossene Anrufer</string>
+    <string name="settings_call_excluded_desc">Anrufe dieser Anrufer werden verworfen, sobald VoxNote sie erkennt. Füge einen Anrufer aus einem früheren Anruf im Tab Anrufe hinzu oder gib hier eine Nummer ein.</string>
+    <string name="settings_no_excluded_callers">Keine ausgeschlossenen Anrufer</string>
+    <string name="settings_call_excluded_add">Nummer hinzufügen</string>
+    <string name="settings_call_excluded_number_hint">Telefonnummer</string>
+    <string name="settings_call_excluded_invalid">Gib eine gültige Telefonnummer ein (mindestens 6 Ziffern)</string>
+    <string name="settings_call_excluded_invalid_saved">%1$d gespeicherte Anrufer-Einträge konnten nicht gelesen werden und werden ignoriert</string>
+    <string name="settings_call_excluded_clear">Ausgeschlossene Anrufer löschen</string>
+    <string name="settings_call_excluded_clear_title">Ausgeschlossene Anrufer löschen?</string>
+    <string name="settings_call_excluded_clear_confirm">Alle ausgeschlossenen Anrufer entfernen? Anrufe von ihnen werden wieder aufgenommen.</string>
 </resources>

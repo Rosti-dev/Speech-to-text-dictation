@@ -158,6 +158,7 @@ class SrsApplication : Application() {
             diagnostics = callDiagnostics,
             pendingStore = pending,
             ignoredApps = { settings.ignoredCallApps.value },
+            excludedCallers = { settings.excludedCallersNow() },
             callAudioRetentionDays = { settings.callAudioRetentionDays.value },
             callAudioMaxMb = { settings.callAudioMaxMb.value },
             debugLog = debugLog,
@@ -221,6 +222,8 @@ class SrsApplication : Application() {
             onActiveCallPackageChanged = { runCatching { RecordingService.refresh(this) } },
         )
         appScope.launch {
+            // Warm the exclusion cache before the recorder can arm or adopt a call.
+            runCatching { settings.loadExcludedCallers() }
             // Follow the setting for the whole process lifetime. Arming only
             // starts a cheap 1.5 s audio-mode poll; disarming stops it.
             settings.recordCalls.collect { enabled ->
@@ -231,6 +234,7 @@ class SrsApplication : Application() {
             // Reconcile a call interrupted by process death. If the device is
             // still in a call and call recording is enabled, CallRecorder
             // adopts the same callId; otherwise metadata/note are finalized.
+            runCatching { settings.loadExcludedCallers() }
             val enabled = runCatching { settings.loadRecordCalls() }.getOrDefault(false)
             runCatching { callSessions.reconcileStartup(enabled) }
                 .onFailure { debugLog.logError("call reconciliation failed", it) }

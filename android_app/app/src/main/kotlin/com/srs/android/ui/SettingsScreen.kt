@@ -41,6 +41,7 @@ import com.srs.android.R
 import com.srs.android.SrsApplication
 import com.srs.android.audio.CallAppCatalog
 import com.srs.android.audio.CallMicAccess
+import com.srs.android.data.CallerExclusions
 import com.srs.android.data.LocaleHelper
 import com.srs.android.data.NotesExporter
 import com.srs.android.data.SettingsStore
@@ -78,6 +79,8 @@ fun SettingsScreen(
     val outputDestination by vm.outputDestination.collectAsState("phone")
     val hostOutputAllowed by vm.hostOutputAllowed.collectAsState(false)
     val ignoredCallApps by vm.ignoredCallApps.collectAsState(emptySet())
+    val excludedCallers by vm.excludedCallers.collectAsState()
+    val excludedCallerParseErrors by vm.excludedCallerParseErrors.collectAsState()
     val recordCalls by vm.recordCalls.collectAsState(false)
     val pauseMediaOnRecord by vm.pauseMediaOnRecord.collectAsState(true)
     val callAudioRetentionDays by vm.callAudioRetentionDays.collectAsState(30)
@@ -136,6 +139,10 @@ fun SettingsScreen(
     var showAppPicker by remember { mutableStateOf(false) }
     var appList by remember { mutableStateOf<List<CallAppCatalog.AppChoice>>(emptyList()) }
     var appQuery by remember { mutableStateOf("") }
+    var showExcludedClearConfirm by remember { mutableStateOf(false) }
+    var showExcludedAdd by remember { mutableStateOf(false) }
+    var excludedNumberDraft by remember { mutableStateOf("") }
+    var excludedNumberError by remember { mutableStateOf(false) }
     var diagRecords by remember { mutableStateOf(0) }
     var diagBytes by remember { mutableStateOf(0L) }
     var callAudioBytes by remember { mutableStateOf(0L) }
@@ -406,6 +413,67 @@ fun SettingsScreen(
                     Button(onClick = { showAppPicker = true }) {
                         Text(stringResource(R.string.settings_call_apps_choose))
                     }
+                }
+                Text(
+                    stringResource(R.string.settings_call_excluded_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    stringResource(R.string.settings_call_excluded_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                if (excludedCallerParseErrors > 0) {
+                    Text(
+                        stringResource(
+                            R.string.settings_call_excluded_invalid_saved,
+                            excludedCallerParseErrors,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (excludedCallers.isEmpty()) {
+                    Text(
+                        stringResource(R.string.settings_no_excluded_callers),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                } else {
+                    excludedCallers.forEach { entry ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.label, style = MaterialTheme.typography.bodyMedium)
+                                val secondary = listOfNotNull(
+                                    entry.number?.takeIf { it.isNotBlank() && it != entry.label },
+                                    entry.name?.takeIf { it.isNotBlank() && it != entry.label },
+                                ).distinct().joinToString(" · ")
+                                if (secondary.isNotEmpty()) {
+                                    Text(
+                                        secondary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { vm.unexcludeCaller(entry) }) {
+                                Text(stringResource(R.string.settings_remove))
+                            }
+                        }
+                    }
+                    TextButton(onClick = { showExcludedClearConfirm = true }) {
+                        Text(stringResource(R.string.settings_call_excluded_clear))
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        excludedNumberDraft = ""
+                        excludedNumberError = false
+                        showExcludedAdd = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_call_excluded_add))
                 }
                 Text(
                     stringResource(R.string.settings_call_metadata_title),
@@ -1122,6 +1190,76 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showAppPicker = false }) {
                     Text(stringResource(R.string.settings_close))
+                }
+            },
+        )
+    }
+
+    if (showExcludedClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showExcludedClearConfirm = false },
+            title = { Text(stringResource(R.string.settings_call_excluded_clear_title)) },
+            text = { Text(stringResource(R.string.settings_call_excluded_clear_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExcludedClearConfirm = false
+                    vm.clearExcludedCallers()
+                }) {
+                    Text(stringResource(R.string.settings_call_excluded_clear))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExcludedClearConfirm = false }) {
+                    Text(stringResource(R.string.notes_cancel))
+                }
+            },
+        )
+    }
+
+    if (showExcludedAdd) {
+        AlertDialog(
+            onDismissRequest = { showExcludedAdd = false },
+            title = { Text(stringResource(R.string.settings_call_excluded_add)) },
+            text = {
+                OutlinedTextField(
+                    value = excludedNumberDraft,
+                    onValueChange = {
+                        excludedNumberDraft = it
+                        if (excludedNumberError) excludedNumberError = false
+                    },
+                    label = { Text(stringResource(R.string.settings_call_excluded_number_hint)) },
+                    singleLine = true,
+                    isError = excludedNumberError,
+                    supportingText = if (excludedNumberError) {
+                        { Text(stringResource(R.string.settings_call_excluded_invalid)) }
+                    } else {
+                        null
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val entry = CallerExclusions.entryForNumberInput(excludedNumberDraft)
+                    if (entry == null) {
+                        excludedNumberError = true
+                    } else {
+                        vm.excludeCaller(entry)
+                        showExcludedAdd = false
+                        excludedNumberDraft = ""
+                        excludedNumberError = false
+                    }
+                }) {
+                    Text(stringResource(R.string.settings_call_excluded_add))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showExcludedAdd = false
+                    excludedNumberError = false
+                }) {
+                    Text(stringResource(R.string.notes_cancel))
                 }
             },
         )

@@ -44,4 +44,11 @@
     <string name="notes_deleted_count">%1$d Einträge gelöscht.</string>
     <string name="notes_delete_partial">%1$d von %2$d Einträgen gelöscht.</string>
     <string name="notes_delete_failed">Die ausgewählten Einträge konnten nicht gelöscht werden.</string>
+    <string name="notes_call_exclude_caller">Diesen Anrufer nie aufnehmen</string>
+    <string name="notes_call_exclude_confirm_title">Diesen Anrufer ausschließen?</string>
+    <string name="notes_call_exclude_confirm">Anrufe mit %1$s werden verworfen, sobald sie erkannt werden. Es bleibt weder eine Anrufnotiz noch Audio erhalten. Vorhandene Aufnahmen bleiben.</string>
+    <string name="notes_call_exclude_confirm_action">Anrufer ausschließen</string>
+    <string name="notes_call_exclude_done">%1$s wird nicht aufgenommen</string>
+    <string name="notes_call_exclude_already">%1$s ist bereits ausgeschlossen</string>
+    <string name="notes_call_exclude_unavailable">Dieser Anruf hat keine Rufnummer und keinen Namen zum Ausschließen</string>
 </resources>

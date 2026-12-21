@@ -44,4 +44,11 @@
     <string name="notes_deleted_count">Deleted %1$d items.</string>
     <string name="notes_delete_partial">Deleted %1$d of %2$d items.</string>
     <string name="notes_delete_failed">Could not delete the selected items.</string>
+    <string name="notes_call_exclude_caller">Never record this caller</string>
+    <string name="notes_call_exclude_confirm_title">Exclude this caller?</string>
+    <string name="notes_call_exclude_confirm">Calls with %1$s will be discarded as soon as they are recognized. No call note or audio is kept. Existing recordings stay.</string>
+    <string name="notes_call_exclude_confirm_action">Exclude caller</string>
+    <string name="notes_call_exclude_done">%1$s will not be recorded</string>
+    <string name="notes_call_exclude_already">%1$s is already excluded</string>
+    <string name="notes_call_exclude_unavailable">This call has no caller number or name to exclude</string>
 </resources>

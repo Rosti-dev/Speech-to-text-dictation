@@ -73,4 +73,14 @@
     <string name="settings_call_audio_unlimited">Без обмеження</string>
     <string name="settings_call_audio_clear">Видалити все аудіо дзвінків зараз</string>
     <string name="settings_call_audio_cleared">Аудіо дзвінків видалено</string>
+    <string name="settings_call_excluded_title">Виключені абоненти</string>
+    <string name="settings_call_excluded_desc">Дзвінки від цих абонентів відкидаються, щойно VoxNote їх розпізнає. Додайте абонента з минулого дзвінка на вкладці «Дзвінки» або додайте номер тут.</string>
+    <string name="settings_no_excluded_callers">Виключених абонентів немає</string>
+    <string name="settings_call_excluded_add">Додати номер</string>
+    <string name="settings_call_excluded_number_hint">Номер телефону</string>
+    <string name="settings_call_excluded_invalid">Введіть дійсний номер телефону (щонайменше 6 цифр)</string>
+    <string name="settings_call_excluded_invalid_saved">%1$d збережених записів абонентів не вдалося прочитати, їх ігноровано</string>
+    <string name="settings_call_excluded_clear">Очистити виключених абонентів</string>
+    <string name="settings_call_excluded_clear_title">Очистити виключених абонентів?</string>
+    <string name="settings_call_excluded_clear_confirm">Видалити всіх виключених абонентів? Дзвінки від них знову записуватимуться.</string>
 </resources>

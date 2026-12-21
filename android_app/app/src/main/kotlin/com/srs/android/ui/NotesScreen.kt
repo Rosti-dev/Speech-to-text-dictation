@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -42,7 +43,9 @@ import com.srs.android.audio.RecordingService
 import com.srs.android.data.BulkExport
 import com.srs.android.data.BulkSelection
 import com.srs.android.data.CallAudioStore
+import com.srs.android.data.CallerExclusions
 import com.srs.android.data.DatePreset
+import com.srs.android.data.ExcludedCaller
 import com.srs.android.data.HealthMonitor
 import com.srs.android.data.NoteEntry
 import com.srs.android.data.NotesExporter
@@ -82,6 +85,7 @@ fun NotesScreen(
     var editing by remember { mutableStateOf<NoteEntry?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmDeleteSelected by remember { mutableStateOf(false) }
+    var confirmExcludeCaller by remember { mutableStateOf<ExcludedCaller?>(null) }
     var showDateRangeDialog by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     // 0 = Notes, 1 = Calls. Call transcripts share the note store but are
@@ -606,6 +610,24 @@ fun NotesScreen(
                                 selectedNoteIds = selectedNoteIds + note.id
                             },
                             onCopy = { onCopy(note.text) },
+                            onExcludeCaller = {
+                                scope.launch {
+                                    val entry = vm.excludedCallerForCall(callId, note.callWith)
+                                    when {
+                                        entry == null -> snackbarHostState.showSnackbar(
+                                            context.getString(R.string.notes_call_exclude_unavailable)
+                                        )
+                                        vm.excludedCallers.value.any { CallerExclusions.sameCaller(it, entry) } ->
+                                            snackbarHostState.showSnackbar(
+                                                context.getString(
+                                                    R.string.notes_call_exclude_already,
+                                                    entry.label,
+                                                )
+                                            )
+                                        else -> confirmExcludeCaller = entry
+                                    }
+                                }
+                            },
                             onToggleAudio = {
                                 if (callId != null) {
                                     CallAudioPlayer.toggle(context, callId, note.callAudio)
@@ -666,6 +688,32 @@ fun NotesScreen(
             onApply = { from, to ->
                 showDateRangeDialog = false
                 applyNotesPreset(DatePreset.CUSTOM, from, to)
+            },
+        )
+    }
+
+    confirmExcludeCaller?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { confirmExcludeCaller = null },
+            title = { Text(stringResource(R.string.notes_call_exclude_confirm_title)) },
+            text = { Text(stringResource(R.string.notes_call_exclude_confirm, entry.label)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmExcludeCaller = null
+                    vm.excludeCaller(entry)
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            context.getString(R.string.notes_call_exclude_done, entry.label)
+                        )
+                    }
+                }) {
+                    Text(stringResource(R.string.notes_call_exclude_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmExcludeCaller = null }) {
+                    Text(stringResource(R.string.notes_cancel))
+                }
             },
         )
     }
@@ -843,6 +891,7 @@ private fun NoteCard(
     onToggleSelected: () -> Unit,
     onLongPress: () -> Unit,
     onCopy: () -> Unit,
+    onExcludeCaller: () -> Unit,
     onToggleAudio: () -> Unit,
     onTranscribe: () -> Unit,
     onDelete: () -> Unit,
@@ -1007,6 +1056,14 @@ private fun NoteCard(
                             Icons.Outlined.ContentCopy,
                             contentDescription = stringResource(R.string.ui_copy),
                         )
+                    }
+                    if (isCall) {
+                        IconButton(onClick = onExcludeCaller) {
+                            Icon(
+                                painterResource(R.drawable.ic_block),
+                                contentDescription = stringResource(R.string.notes_call_exclude_caller),
+                            )
+                        }
                     }
                     IconButton(onClick = onDelete) {
                         Icon(

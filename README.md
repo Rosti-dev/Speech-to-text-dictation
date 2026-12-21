@@ -23,6 +23,7 @@ A native Android client for the same self-hosted host lives in `android_app/`. I
 - a draggable floating microphone bubble over other apps, which inserts the transcript into the focused field;
 - long-form meeting capture that survives the screen turning off;
 - call recording and call notes (Calls tab), with retained compressed audio, optional caller metadata, per-app enable/disable and local diagnostics for tuning WhatsApp/VoIP calls;
+- excluded callers can be added from a past call in the Calls tab or by number in Settings; calls from excluded callers are discarded as soon as VoxNote recognizes them (the call screen text and call log are used for caller identification);
 - a four-language UI (English, Deutsch, русский, український);
 - durable offline retry for recordings when the host is unreachable.
 

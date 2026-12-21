@@ -73,4 +73,14 @@
     <string name="settings_call_audio_unlimited">Unlimited</string>
     <string name="settings_call_audio_clear">Delete all call audio now</string>
     <string name="settings_call_audio_cleared">Call audio deleted</string>
+    <string name="settings_call_excluded_title">Excluded callers</string>
+    <string name="settings_call_excluded_desc">Calls from these callers are discarded as soon as VoxNote recognizes them. Add a caller from a past call in the Calls tab, or add a number here.</string>
+    <string name="settings_no_excluded_callers">No excluded callers</string>
+    <string name="settings_call_excluded_add">Add number</string>
+    <string name="settings_call_excluded_number_hint">Phone number</string>
+    <string name="settings_call_excluded_invalid">Enter a valid phone number (at least 6 digits)</string>
+    <string name="settings_call_excluded_invalid_saved">%1$d saved caller entries could not be read and are ignored</string>
+    <string name="settings_call_excluded_clear">Clear excluded callers</string>
+    <string name="settings_call_excluded_clear_title">Clear excluded callers?</string>
+    <string name="settings_call_excluded_clear_confirm">Remove all excluded callers? Calls from them will be recorded again.</string>
 </resources>

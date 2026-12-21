@@ -188,6 +188,19 @@ class CallRecorder(
             debugLog?.logError("call session begin failed", e)
             null
         }
+        if (begin?.excludedCaller == true) {
+            suppressed = true
+            recordingCallId = null
+            attributedPackage = null
+            CallAppTracker.activeCallPackage = null
+            onActiveCallPackageChanged()
+            debugLog?.log(
+                DebugLog.Tag.RECORDER,
+                "call excluded by caller setting",
+                "call=${begin.meta.callId.take(8)} app=${candidate ?: "?"} fg=${foreground ?: "?"} mode=$mode",
+            )
+            return@withContext
+        }
         val callId = begin?.meta?.callId ?: UUID.randomUUID().toString()
         if (!meeting.start(asCall = true, callId = callId)) {
             debugLog?.log(
@@ -269,7 +282,33 @@ class CallRecorder(
                 "call=${callId.take(8)} app=$foreground mode=$mode",
             )
         }
-        session?.onCallPulse(callId, foreground, mode, attributed)
+        val excluded = session?.onCallPulse(callId, foreground, mode, attributed) == true
+        if (excluded) {
+            suppressed = true
+            recordingCallId = null
+            attributedPackage = null
+            CallAppTracker.activeCallPackage = null
+            onActiveCallPackageChanged()
+            withContext(NonCancellable) {
+                if (meeting.meetingId == callId) {
+                    runCatching { meeting.abort() }
+                }
+                try {
+                    session?.abortCall(callId, reason = "excluded_caller")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debugLog?.logError("call abort after exclusion failed", e)
+                }
+                session?.noteExcludedCall(callId, attributed ?: foreground, foreground, mode, "pulse")
+            }
+            debugLog?.log(
+                DebugLog.Tag.RECORDER,
+                "call excluded by caller setting",
+                "call=${callId.take(8)} app=${attributed ?: "?"} fg=${foreground ?: "?"} mode=$mode",
+            )
+            return
+        }
     }
 
     private suspend fun handleCallEnd(mode: Int) = withContext(NonCancellable) {

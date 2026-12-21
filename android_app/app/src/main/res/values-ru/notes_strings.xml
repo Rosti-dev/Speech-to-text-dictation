@@ -44,4 +44,11 @@
     <string name="notes_deleted_count">Удалено элементов: %1$d.</string>
     <string name="notes_delete_partial">Удалено %1$d из %2$d элементов.</string>
     <string name="notes_delete_failed">Не удалось удалить выбранные элементы.</string>
+    <string name="notes_call_exclude_caller">Никогда не записывать этого звонящего</string>
+    <string name="notes_call_exclude_confirm_title">Исключить этого звонящего?</string>
+    <string name="notes_call_exclude_confirm">Звонки с %1$s будут отбрасываться сразу после распознавания. Не сохраняются ни заметка о звонке, ни аудио. Существующие записи остаются.</string>
+    <string name="notes_call_exclude_confirm_action">Исключить звонящего</string>
+    <string name="notes_call_exclude_done">%1$s не будет записан</string>
+    <string name="notes_call_exclude_already">%1$s уже исключён</string>
+    <string name="notes_call_exclude_unavailable">У этого звонка нет номера или имени, чтобы исключить звонящего</string>
 </resources>

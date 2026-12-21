@@ -9,7 +9,9 @@ import com.srs.android.data.CallDiagnosticsStore
 import com.srs.android.data.CallMeta
 import com.srs.android.data.CallMetaStore
 import com.srs.android.data.CallNoteDetails
+import com.srs.android.data.CallerExclusions
 import com.srs.android.data.DebugLog
+import com.srs.android.data.ExcludedCaller
 import com.srs.android.data.NotesStore
 import com.srs.android.data.PendingStore
 import kotlinx.coroutines.CoroutineScope
@@ -27,8 +29,15 @@ import java.util.Date
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-/** Result of [CallSessionManager.beginCall]: whether an unfinished call was adopted. */
-data class BeginCallResult(val meta: CallMeta, val adopted: Boolean)
+/**
+ * Result of [CallSessionManager.beginCall]: whether an unfinished call was
+ * adopted, and whether the caller is excluded (the session was already aborted).
+ */
+data class BeginCallResult(
+    val meta: CallMeta,
+    val adopted: Boolean,
+    val excludedCaller: Boolean = false,
+)
 
 /**
  * Owns the lifecycle of one phone/VoIP call recording:
@@ -52,6 +61,7 @@ class CallSessionManager(
     private val pendingStore: PendingStore? = null,
     private val resolver: CallIdentityResolver = CallIdentityResolver(context),
     private val ignoredApps: () -> Set<String> = { emptySet() },
+    private val excludedCallers: () -> List<ExcludedCaller> = { emptyList() },
     private val callAudioRetentionDays: () -> Int = { 30 },
     private val callAudioMaxMb: () -> Int = { 1024 },
     private val debugLog: DebugLog? = null,
@@ -60,6 +70,7 @@ class CallSessionManager(
     private val snapshots = ConcurrentHashMap<String, MutableList<String>>()
     private val lastForeground = ConcurrentHashMap<String, String>()
     private val lastAttributed = ConcurrentHashMap<String, String>()
+    private val lastSnapshotSampleAt = ConcurrentHashMap<String, Long>()
     private val lastHeartbeatAt = ConcurrentHashMap<String, Long>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -87,6 +98,25 @@ class CallSessionManager(
             if (existing != null && existing.endedAtMs == null && !existing.aborted &&
                 !metaStore.isAborted(existing.callId) && isFresh(existing, now)
             ) {
+                val snapshotTexts = snapshot?.texts.orEmpty()
+                val adoptedIds = CallerExclusions
+                    .identitiesFromCall(existing.number, existing.withName)
+                    .plus(CallerExclusions.identitiesFromWindowTexts(snapshotTexts, existing.appLabel))
+                if (CallerExclusions.matches(excludedCallers(), adoptedIds)) {
+                    abortCleanupLocked(existing.callId, "excluded_caller")
+                    diagnostic("call_ignored_excluded_caller", existing.callId) {
+                        put("reason", "adopt")
+                        put("appPackage", existing.appPackage ?: attributed)
+                        put("foreground", initialForeground)
+                        put("audioMode", audioMode)
+                    }
+                    logSummary(
+                        "call excluded by caller setting",
+                        existing.callId,
+                        "adopted=true app=${existing.appPackage ?: attributed ?: "?"} fg=${initialForeground ?: "?"}",
+                    )
+                    return BeginCallResult(existing, adopted = true, excludedCaller = true)
+                }
                 var meta = existing.copy(lastSeenAtMs = now)
                 if (attributed != null && attributed.isNotEmpty() &&
                     (meta.appPackage == null || meta.appPackage != attributed)
@@ -100,9 +130,19 @@ class CallSessionManager(
                 if (fg != null && fg !in meta.seenPackages) {
                     meta = meta.copy(seenPackages = meta.seenPackages + fg)
                 }
+                if (existing.withName == null) {
+                    val candidate = CallIdentityResolver.chooseWindowCallerCandidate(
+                        snapshotTexts,
+                        meta.appLabel,
+                    )
+                    if (candidate != null) {
+                        meta = meta.copy(withName = candidate, withSource = "call_screen")
+                    }
+                }
                 metaStore.save(meta)
                 metaStore.setActive(meta.callId, meta.startedAtMs)
                 snapshot?.let { recordSnapshotLocked(meta.callId, it) }
+                lastSnapshotSampleAt[meta.callId] = now
                 lastForeground[meta.callId] = fg.orEmpty()
                 lastAttributed[meta.callId] = meta.appPackage.orEmpty()
                 lastHeartbeatAt[meta.callId] = now
@@ -129,7 +169,7 @@ class CallSessionManager(
                 startedAt = now
             }
             val am = context.getSystemService(AudioManager::class.java)
-            val meta = CallMeta(
+            var meta = CallMeta(
                 callId = callId,
                 startedAtMs = startedAt,
                 lastSeenAtMs = now,
@@ -141,6 +181,36 @@ class CallSessionManager(
             metaStore.save(meta)
             metaStore.setActive(callId, startedAt)
             snapshot?.let { recordSnapshotLocked(callId, it) }
+            lastSnapshotSampleAt[callId] = now
+            val snapshotTexts = snapshot?.texts.orEmpty()
+            val callIds = CallerExclusions
+                .identitiesFromCall(meta.number, meta.withName)
+                .plus(CallerExclusions.identitiesFromWindowTexts(snapshotTexts, meta.appLabel))
+            if (CallerExclusions.matches(excludedCallers(), callIds)) {
+                abortCleanupLocked(callId, "excluded_caller")
+                diagnostic("call_ignored_excluded_caller", callId) {
+                    put("reason", "begin")
+                    put("appPackage", attributed)
+                    put("foreground", initialForeground)
+                    put("audioMode", audioMode)
+                }
+                logSummary(
+                    "call excluded by caller setting",
+                    callId,
+                    "adopted=false app=${attributed ?: "?"} fg=${initialForeground ?: "?"} mode=$audioMode",
+                )
+                return BeginCallResult(meta, adopted = false, excludedCaller = true)
+            }
+            if (meta.withName == null) {
+                val candidate = CallIdentityResolver.chooseWindowCallerCandidate(
+                    snapshotTexts,
+                    meta.appLabel,
+                )
+                if (candidate != null) {
+                    meta = meta.copy(withName = candidate, withSource = "call_screen")
+                    metaStore.save(meta)
+                }
+            }
             lastForeground[callId] = initialForeground.orEmpty()
             lastAttributed[callId] = attributed.orEmpty()
             lastHeartbeatAt[callId] = now
@@ -179,31 +249,88 @@ class CallSessionManager(
     }
 
     /**
-     * Called every poll while a call is active. Logs foreground package
-     * changes, updates seen packages, adopts an attributed call app (for
-     * example WhatsApp becoming foreground after answering from the lock
-     * screen) and captures a bounded call-screen snapshot for that package.
+     * Called every poll while a call is active. Checks the caller against the
+     * exclusion list first (returning true when the caller must be aborted),
+     * then logs foreground package changes, updates seen packages, adopts an
+     * attributed call app (for example WhatsApp becoming foreground after
+     * answering from the lock screen) and captures a bounded call-screen
+     * snapshot for the attributed call app only. Unknown/unattributed apps
+     * rely on end-of-call CallLog resolution and backfill. Snapshots are
+     * throttled to at most once every 3 s even when nothing changed.
      */
     suspend fun onCallPulse(
         callId: String,
         foreground: String?,
         audioMode: Int,
         attributedPackage: String?,
-    ) {
-        val fg = foreground?.takeIf { it.isNotBlank() } ?: return
-        val prevFg = lastForeground.put(callId, fg)
+    ): Boolean {
+        val fg = foreground?.takeIf { it.isNotBlank() }
+        val prevFg = lastForeground[callId]
         val prevAttr = lastAttributed[callId].orEmpty()
         val attr = attributedPackage?.trim()?.takeIf { it.isNotEmpty() }
         val attrChanged = attr != null && attr != prevAttr
-        if (prevFg == fg && !attrChanged) return
-        val snapshot = if (attr != null && (attrChanged || fg == attr)) snapshotFor(attr) else null
+        val attrStateChanged = attr.orEmpty() != prevAttr
+        val fgChanged = fg != null && fg != prevFg
+        val nowMs = System.currentTimeMillis()
+        val lastSampleAt = lastSnapshotSampleAt[callId] ?: 0L
+        val throttleElapsed = lastSampleAt == 0L || nowMs - lastSampleAt >= 3_000L
+        val shouldSample = attr != null && (fgChanged || attrStateChanged || throttleElapsed)
+        val snapshot = if (shouldSample && attr != null) snapshotFor(attr) else null
+        val freshTexts = snapshot?.texts.orEmpty()
+
+        val meta = metaStore.load(callId)
+        if (meta == null || meta.endedAtMs != null || metaStore.isAborted(callId)) return false
+
+        val storedTexts = callMutex.withLock { snapshots[callId]?.toList().orEmpty() }
+        val identityIds = CallerExclusions
+            .identitiesFromCall(meta.number, meta.withName)
+            .plus(
+                CallerExclusions.identitiesFromWindowTexts(
+                    storedTexts + freshTexts,
+                    meta.appLabel,
+                )
+            )
+        if (CallerExclusions.matches(excludedCallers(), identityIds)) {
+            logSummary(
+                "call excluded by caller setting",
+                callId,
+                "reason=pulse fg=${foreground ?: "?"} mode=$audioMode",
+            )
+            return true
+        }
+        if (shouldSample) lastSnapshotSampleAt[callId] = nowMs
+
+        val candidate = if (snapshot != null) {
+            CallIdentityResolver.chooseWindowCallerCandidate(freshTexts, meta.appLabel)
+        } else {
+            null
+        }
+        if (snapshot != null) {
+            callMutex.withLock {
+                val current = metaStore.load(callId)
+                if (current == null || current.endedAtMs != null || metaStore.isAborted(callId)) {
+                    return@withLock
+                }
+                recordSnapshotLocked(callId, snapshot)
+                if (candidate != null && current.withName == null) {
+                    val updated = current.copy(withName = candidate, withSource = "call_screen")
+                    metaStore.save(updated)
+                    notes.updateCallDetails(callId, updated.toDetails())
+                }
+            }
+        }
+
+        if (!fgChanged && !attrChanged) return false
+        if (fg != null) lastForeground[callId] = fg
 
         callMutex.withLock {
-            if (metaStore.isAborted(callId)) return
-            val meta = metaStore.load(callId) ?: return
-            if (meta.endedAtMs != null) return
-            var updated = meta
-            if (fg !in updated.seenPackages) updated = updated.copy(seenPackages = updated.seenPackages + fg)
+            if (metaStore.isAborted(callId)) return@withLock
+            val current = metaStore.load(callId) ?: return@withLock
+            if (current.endedAtMs != null) return@withLock
+            var updated = current
+            if (fg != null && fg !in updated.seenPackages) {
+                updated = updated.copy(seenPackages = updated.seenPackages + fg)
+            }
             if (attrChanged && attr != null) {
                 updated = updated.copy(
                     appPackage = attr,
@@ -213,7 +340,6 @@ class CallSessionManager(
             }
             updated = updated.copy(lastSeenAtMs = System.currentTimeMillis())
             metaStore.save(updated)
-            snapshot?.let { recordSnapshotLocked(callId, it) }
             if (attrChanged && attr != null) {
                 notes.updateCallDetails(callId, updated.toDetails())
                 diagnostic("call_app_attributed", callId) {
@@ -223,7 +349,7 @@ class CallSessionManager(
                     put("audioMode", audioMode)
                     snapshot?.let { putWindow(it) }
                 }
-                logSummary("call app attributed", callId, "app=$attr fg=$fg mode=$audioMode")
+                logSummary("call app attributed", callId, "app=$attr fg=${fg ?: "?"} mode=$audioMode")
             } else {
                 diagnostic("call_package_change", callId) {
                     put("foreground", fg)
@@ -233,6 +359,7 @@ class CallSessionManager(
                 }
             }
         }
+        return false
     }
 
     suspend fun onCallEnded(callId: String, lastForegroundPkg: String?, audioMode: Int) {
@@ -260,7 +387,9 @@ class CallSessionManager(
                 event = "call_end",
             )
         }
-        if (resolution?.withName == null) {
+        if (!metaStore.isAborted(callId) &&
+            (resolution?.source == null || resolution?.source == "call_log_number")
+        ) {
             scheduleIdentityBackfill(callId, started, ended)
         }
         runCatching { pruneCallAudioNow() }
@@ -361,6 +490,7 @@ class CallSessionManager(
      * adopts the same callId), otherwise finalize its note/metadata now.
      */
     suspend fun reconcileStartup(willResumeRecording: Boolean) {
+        val backfills = ArrayList<Triple<String, Long, Long>>()
         // Entire reconciliation runs under callMutex so beginCall can never
         // adopt a meta that is being finalized here.
         callMutex.withLock {
@@ -403,6 +533,11 @@ class CallSessionManager(
                     audioMode = meta.modeInitial ?: -1,
                     event = "call_reconciled",
                 )
+                if (!metaStore.isAborted(meta.callId) &&
+                    (resolution?.source == null || resolution?.source == "call_log_number")
+                ) {
+                    backfills.add(Triple(meta.callId, meta.startedAtMs, ended))
+                }
             }
             if (active != null && active.callId != keepActiveId) {
                 val remaining = metaStore.load(active.callId)
@@ -425,6 +560,9 @@ class CallSessionManager(
                 val valid = metaStore.allCallIds() + unfinished.map { it.callId }
                 audioStore.pruneOrphans(valid)
             }
+        }
+        for ((callId, startedAtMs, endedAtMs) in backfills) {
+            scheduleIdentityBackfill(callId, startedAtMs, endedAtMs)
         }
     }
 
@@ -469,6 +607,28 @@ class CallSessionManager(
             put("ignoredApps", JSONArray(ignoredApps().toList()))
         }
         logSummary("call ignored by app setting", appPackage ?: "unknown", "fg=${foreground ?: "?"} mode=$audioMode")
+    }
+
+    /** Record a call that was discarded because its caller is excluded. */
+    suspend fun noteExcludedCall(
+        callId: String?,
+        appPackage: String?,
+        foreground: String?,
+        audioMode: Int,
+        reason: String,
+    ) {
+        val id = callId ?: appPackage ?: "unknown"
+        diagnostic("call_ignored_excluded_caller", id) {
+            put("reason", reason)
+            put("appPackage", appPackage)
+            put("foreground", foreground)
+            put("audioMode", audioMode)
+        }
+        logSummary(
+            "call excluded by caller setting",
+            id,
+            "reason=$reason fg=${foreground ?: "?"} mode=$audioMode",
+        )
     }
 
     /** Record a call that was not recorded because another recording owns the mic. */
@@ -650,17 +810,51 @@ class CallSessionManager(
         val appLabel = existing?.appLabel ?: CallAppCatalog.appLabel(context, fallbackPkg)
             ?: CallAppCatalog.appLabel(context, lastForegroundPkg)
         val windowCandidate = CallIdentityResolver.chooseWindowCallerCandidate(texts, appLabel)
-        val resolvedWith = resolution?.withName ?: windowCandidate
-        val source = resolution?.source ?: if (windowCandidate != null) "call_screen" else null
+        val persistedScreen = existing
+            ?.takeIf { it.withSource == "call_screen" }
+            ?.withName
+            ?.takeIf { it.isNotBlank() }
+        val callScreen = windowCandidate ?: persistedScreen
+        val resolvedWith = resolution?.withName
+        val resolutionSource = resolution?.source
+        val finalWith = when {
+            resolvedWith == null -> callScreen
+            resolutionSource == "call_log_number" -> callScreen ?: resolvedWith
+            else -> resolvedWith ?: callScreen
+        }
+        val finalSource = when {
+            resolutionSource == "contact" || resolutionSource == "call_log_name" -> resolutionSource
+            callScreen != null -> "call_screen"
+            else -> resolutionSource ?: existing?.withSource
+        }
+        val finalNumber = resolution?.number ?: existing?.number
+
+        val exclusionIds = CallerExclusions
+            .identitiesFromCall(existing?.number, existing?.withName)
+            .plus(CallerExclusions.identitiesFromCall(resolution?.number, resolution?.withName))
+            .plus(CallerExclusions.identitiesFromCall(finalNumber, finalWith))
+            .plus(CallerExclusions.identitiesFromWindowTexts(texts, appLabel))
+        if (CallerExclusions.matches(excludedCallers(), exclusionIds)) {
+            abortCleanupLocked(callId, "excluded_caller")
+            diagnostic("call_ignored_excluded_caller", callId) {
+                put("reason", event)
+                put("appPackage", existing?.appPackage ?: fallbackPkg)
+                put("appLabel", appLabel)
+                put("audioMode", audioMode)
+            }
+            logSummary("call excluded by caller setting", callId, "reason=$event")
+            return
+        }
+
         val seen = (existing?.seenPackages.orEmpty() + listOfNotNull(lastForegroundPkg?.takeIf { it.isNotBlank() })).distinct()
         val meta = (existing ?: CallMeta(callId, startedFallbackMs)).copy(
             startedAtMs = existing?.startedAtMs ?: startedFallbackMs,
             endedAtMs = endedAtMs,
             appPackage = fallbackPkg,
             appLabel = appLabel,
-            withName = resolvedWith,
-            number = resolution?.number,
-            withSource = source,
+            withName = finalWith,
+            number = finalNumber,
+            withSource = finalSource,
             seenPackages = seen,
         )
         metaStore.save(meta)
@@ -711,31 +905,48 @@ class CallSessionManager(
     }
 
     /**
-     * CallLog rows are often inserted a few seconds after a call ends, so a
-     * call with no CallLog result yet is retried briefly and backfilled into
+     * CallLog rows are often inserted up to two minutes after a call ends, so
+     * a call with no CallLog result yet is retried and backfilled into
      * meta/note. Only runs when READ_CALL_LOG is granted.
      */
     private fun scheduleIdentityBackfill(callId: String, startedAtMs: Long, endedAtMs: Long) {
-        if (!resolver.hasCallLogPermission()) return
+        if (metaStore.isAborted(callId) || !resolver.hasCallLogPermission()) return
         scope.launch {
-            for (delayMs in listOf(4_000L, 12_000L)) {
+            for (delayMs in listOf(4_000L, 12_000L, 30_000L, 60_000L, 120_000L)) {
                 delay(delayMs)
                 if (metaStore.isAborted(callId)) return@launch
                 val res = withContext(Dispatchers.IO) {
                     runCatching { resolver.resolve(startedAtMs, endedAtMs) }.getOrNull()
                 } ?: continue
-                if (res.withName == null) continue
-                val applied = callMutex.withLock {
-                    if (metaStore.isAborted(callId)) return@withLock false
-                    val meta = metaStore.load(callId) ?: return@withLock false
-                    if (meta.endedAtMs == null) return@withLock false
-                    if (meta.withSource == "contact" || meta.withSource == "call_log_name" ||
-                        meta.withSource == "call_log_number"
-                    ) return@withLock false
+                val stop = callMutex.withLock {
+                    if (metaStore.isAborted(callId)) return@withLock true
+                    val meta = metaStore.load(callId) ?: return@withLock true
+                    if (meta.endedAtMs == null) return@withLock true
+                    val ids = CallerExclusions.identitiesFromCall(meta.number, meta.withName)
+                        .plus(CallerExclusions.identitiesFromCall(res.number, res.withName))
+                    if (CallerExclusions.matches(excludedCallers(), ids)) {
+                        abortCleanupLocked(callId, "excluded_caller")
+                        diagnostic("call_ignored_excluded_caller", callId) {
+                            put("reason", "backfill")
+                            put("appPackage", meta.appPackage)
+                            put("audioMode", meta.modeInitial)
+                        }
+                        logSummary("call excluded by caller setting", callId, "reason=backfill")
+                        return@withLock true
+                    }
+                    val currentStrong = meta.withSource == "contact" || meta.withSource == "call_log_name"
+                    val resStrong = res.source == "contact" || res.source == "call_log_name"
+                    val newNumber = !res.number.isNullOrBlank() && meta.number.isNullOrBlank()
+                    val newName = resStrong && !currentStrong
+                    if (!newNumber && !newName) return@withLock false
                     val updated = meta.copy(
-                        withName = res.withName,
-                        number = res.number,
-                        withSource = res.source,
+                        withName = if (newName) res.withName ?: meta.withName else meta.withName,
+                        number = if (newNumber) res.number else meta.number,
+                        withSource = when {
+                            newName -> res.source
+                            newNumber -> meta.withSource ?: "call_log_number"
+                            else -> meta.withSource
+                        },
                     )
                     metaStore.save(updated)
                     notes.updateCallDetails(callId, updated.toDetails())
@@ -745,9 +956,9 @@ class CallSessionManager(
                         put("withSource", updated.withSource)
                     }
                     logSummary("call identity backfilled", callId, "source=${updated.withSource}")
-                    true
+                    newName
                 }
-                if (applied) return@launch
+                if (stop) return@launch
             }
         }
     }
@@ -772,6 +983,7 @@ class CallSessionManager(
         snapshots.remove(callId)
         lastForeground.remove(callId)
         lastAttributed.remove(callId)
+        lastSnapshotSampleAt.remove(callId)
     }
 
     private fun titleFor(meta: CallMeta, fallbackMs: Long): String {

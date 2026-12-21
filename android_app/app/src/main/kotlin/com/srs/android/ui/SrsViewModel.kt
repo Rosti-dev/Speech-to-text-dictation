@@ -14,7 +14,9 @@ import com.srs.android.audio.AudioSourceSelector
 import com.srs.android.audio.CallMicAccess
 import com.srs.android.audio.MeetingRecorder
 import com.srs.android.data.CallAudioStore
+import com.srs.android.data.CallerExclusions
 import com.srs.android.data.DebugLog
+import com.srs.android.data.ExcludedCaller
 import com.srs.android.data.DestinationGate
 import com.srs.android.data.AudioFormats
 import com.srs.android.data.HealthMonitor
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -531,6 +534,29 @@ class SrsViewModel(
     fun ignoreCallApp(pkg: String) = viewModelScope.launch { settings.ignoreCallApp(pkg) }
     fun unignoreCallApp(pkg: String) = viewModelScope.launch { settings.unignoreCallApp(pkg) }
     fun clearIgnoredCallApps() = viewModelScope.launch { settings.clearIgnoredCallApps() }
+
+    /** Persistent excluded-caller list and the count of unreadable stored entries. */
+    val excludedCallers: StateFlow<List<ExcludedCaller>> = settings.excludedCallersState
+        .map { it.entries }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val excludedCallerParseErrors: StateFlow<Int> = settings.excludedCallersState
+        .map { it.invalidCount }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    fun excludeCaller(entry: ExcludedCaller) = viewModelScope.launch { settings.addExcludedCaller(entry) }
+    fun unexcludeCaller(entry: ExcludedCaller) = viewModelScope.launch { settings.removeExcludedCaller(entry) }
+    fun clearExcludedCallers() = viewModelScope.launch { settings.clearExcludedCallers() }
+
+    /** Build the exclusion entry for a past call from its stored metadata. */
+    suspend fun excludedCallerForCall(callGroupId: String?, callWith: String?): ExcludedCaller? {
+        val meta = if (callGroupId.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { SrsApplication.instance.callMeta.load(callGroupId) }.getOrNull()
+            }
+        }
+        return CallerExclusions.entryForCall(meta?.number, meta?.withName ?: callWith, callWith)
+    }
 
     // --- History mutations ------------------------------------------------
     fun deleteEntry(id: Long) = viewModelScope.launch {

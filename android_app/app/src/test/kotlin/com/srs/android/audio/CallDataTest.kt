@@ -137,4 +137,55 @@ class CallDataTest {
         )
         assertNull(CallIdentityResolver.chooseWindowCallerCandidate(listOf("End call", "WhatsApp", "01:02"), "WhatsApp"))
     }
+
+    @Test
+    fun `plausible caller texts returns all candidates and first matches choose`() {
+        val texts = listOf(
+            "WhatsApp",
+            "00:12",
+            "End call",
+            "Alice",
+            "Mute",
+            "Bob",
+            "+49 123 456",
+        )
+        val candidates = CallIdentityResolver.plausibleCallerTexts(texts, "WhatsApp")
+        assertEquals(listOf("Alice", "Bob", "+49 123 456"), candidates)
+        assertEquals(candidates.first(), CallIdentityResolver.chooseWindowCallerCandidate(texts, "WhatsApp"))
+    }
+
+    @Test
+    fun `plausible caller texts applies the same number and name filters`() {
+        val texts = listOf(
+            "WhatsApp",
+            "01:02",
+            "+49 123 456",
+            "123456",
+            "123456789",
+            "A",
+            "One two three four five six seven",
+            "Alice Smith",
+        )
+        val candidates = CallIdentityResolver.plausibleCallerTexts(texts, "WhatsApp")
+        assertEquals(listOf("+49 123 456", "123456789", "Alice Smith"), candidates)
+        assertEquals(
+            "+49 123 456",
+            CallIdentityResolver.chooseWindowCallerCandidate(texts, "WhatsApp"),
+        )
+    }
+
+    @Test
+    fun `plausible caller texts returns empty when only ui labels remain`() {
+        val texts = listOf("End call", "WhatsApp", "01:02", "Mute", "123456")
+        assertTrue(CallIdentityResolver.plausibleCallerTexts(texts, "WhatsApp").isEmpty())
+        assertNull(CallIdentityResolver.chooseWindowCallerCandidate(texts, "WhatsApp"))
+    }
+
+    @Test
+    fun `plausible caller texts accepts unicode digit numbers`() {
+        val arabicDigits = "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
+        val texts = listOf("WhatsApp", "01:02", arabicDigits, "Alice")
+        assertEquals(listOf(arabicDigits, "Alice"), CallIdentityResolver.plausibleCallerTexts(texts, "WhatsApp"))
+        assertEquals(arabicDigits, CallIdentityResolver.chooseWindowCallerCandidate(texts, "WhatsApp"))
+    }
 }

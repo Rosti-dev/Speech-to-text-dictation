@@ -86,16 +86,17 @@ class CallIdentityResolver(private val context: Context) {
         )
 
         private val TIME_LIKE = Regex("^\\d{1,2}[:.]\\d{2}([:.]\\d{2})?$")
-        private val DIAL_CHARS = Regex("^[\\d\\s+()./-]+$")
+        private val DIAL_CHARS = Regex("^[\\p{Nd}\\s+()./-]+$")
 
         /**
-         * Conservative fallback for WhatsApp-style call screens: pick the first
+         * Conservative fallback for WhatsApp-style call screens: collect every
          * short text that looks like a contact name or number and not like a
-         * button/time/status label. The whole snapshot is still stored in
-         * diagnostics for later tuning.
+         * button/time/status label, in snapshot order. The whole snapshot is
+         * still stored in diagnostics for later tuning.
          */
-        fun chooseWindowCallerCandidate(texts: List<String>, appLabel: String? = null): String? {
+        fun plausibleCallerTexts(texts: List<String>, appLabel: String? = null): List<String> {
             val app = appLabel?.trim()?.lowercase()
+            val out = ArrayList<String>()
             for (raw in texts) {
                 val text = raw.replace(Regex("\\s+"), " ").trim()
                 if (text.length !in 2..60) continue
@@ -106,16 +107,23 @@ class CallIdentityResolver(private val context: Context) {
                 if (DIAL_CHARS.matches(text)) {
                     // A phone number, but not a clock/duration or short code.
                     val digits = text.count { it.isDigit() }
-                    if (digits >= 7 && (text.startsWith("+") || digits >= 9)) return text
+                    if (digits >= 7 && (text.startsWith("+") || digits >= 9)) out.add(text)
                     continue
                 }
                 if (!text.any { it.isLetter() }) continue
                 // Long sentences are message previews, not caller labels.
                 if (text.count { it == ' ' } > 5) continue
-                return text
+                out.add(text)
             }
-            return null
+            return out
         }
+
+        /**
+         * Conservative fallback for WhatsApp-style call screens: pick the first
+         * plausible caller text (contact name or number).
+         */
+        fun chooseWindowCallerCandidate(texts: List<String>, appLabel: String? = null): String? =
+            plausibleCallerTexts(texts, appLabel).firstOrNull()
     }
 
     fun hasCallLogPermission(): Boolean =

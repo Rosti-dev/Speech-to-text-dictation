@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Application state: pairing, transport, model.
@@ -70,6 +72,7 @@ class SettingsStore(private val app: Context) {
         val RECORD_CALLS = booleanPreferencesKey("record_calls")
         val REMOTE_OUTPUT_GRANTED = booleanPreferencesKey("remote_output_granted")
         val IGNORED_CALL_APPS = stringSetPreferencesKey("ignored_call_apps")
+        val EXCLUDED_CALLERS = stringSetPreferencesKey("excluded_callers")
         val FLOATING_BUBBLE = booleanPreferencesKey("floating_bubble")
         val PAUSE_MEDIA_ON_RECORD = booleanPreferencesKey("pause_media_on_record")
         val CALL_AUDIO_RETENTION_DAYS = intPreferencesKey("call_audio_retention_days")
@@ -233,6 +236,80 @@ class SettingsStore(private val app: Context) {
 
     suspend fun clearIgnoredCallApps() {
         app.prefsDataStore.edit { it[Plain.IGNORED_CALL_APPS] = emptySet() }
+    }
+
+    /**
+     * Persistent exclusion list of callers. Each element is one JSON-encoded
+     * [ExcludedCaller]; corrupt entries are skipped individually.
+     */
+    @Volatile
+    private var excludedCache: List<ExcludedCaller> = emptyList()
+    private val excludedMutex = Mutex()
+
+    val excludedCallersState: StateFlow<DecodedExcludedCallers> = app.prefsDataStore.data.map { prefs ->
+        val decoded = CallerExclusions.decodeSet(prefs[Plain.EXCLUDED_CALLERS] ?: emptySet())
+        decoded.copy(entries = CallerExclusions.sortForUi(decoded.entries))
+    }.stateIn(scope, SharingStarted.Eagerly, DecodedExcludedCallers(emptyList(), 0))
+
+    /** Warm cache for the synchronous call-recorder path. */
+    fun excludedCallersNow(): List<ExcludedCaller> = excludedCache
+
+    private fun splitStoredCallers(raw: Set<String>): Pair<List<ExcludedCaller>, List<String>> {
+        val valid = ArrayList<ExcludedCaller>(raw.size)
+        val invalid = ArrayList<String>()
+        for (item in raw) {
+            val entry = CallerExclusions.decodeEntry(item)
+            if (entry == null) invalid.add(item) else valid.add(entry)
+        }
+        return valid to invalid
+    }
+
+    /** One-shot disk read for startup warm-up and reconciliation. */
+    suspend fun loadExcludedCallers(): List<ExcludedCaller> {
+        return excludedMutex.withLock {
+            val prefs = app.prefsDataStore.data.first()
+            val decoded = CallerExclusions.decodeSet(prefs[Plain.EXCLUDED_CALLERS] ?: emptySet())
+            val sorted = CallerExclusions.sortForUi(decoded.entries)
+            excludedCache = sorted
+            sorted
+        }
+    }
+
+    suspend fun addExcludedCaller(entry: ExcludedCaller) {
+        excludedMutex.withLock {
+            var updated: List<ExcludedCaller> = emptyList()
+            app.prefsDataStore.edit { prefs ->
+                val (current, invalidRaw) = splitStoredCallers(prefs[Plain.EXCLUDED_CALLERS] ?: emptySet())
+                val merged = CallerExclusions.mergedForAdd(current, entry)
+                prefs[Plain.EXCLUDED_CALLERS] =
+                    (invalidRaw + merged.map { CallerExclusions.encodeEntry(it) }).toSet()
+                updated = merged
+            }
+            excludedCache = CallerExclusions.sortForUi(updated)
+        }
+    }
+
+    suspend fun removeExcludedCaller(entry: ExcludedCaller) {
+        excludedMutex.withLock {
+            var updated: List<ExcludedCaller> = emptyList()
+            app.prefsDataStore.edit { prefs ->
+                val (current, invalidRaw) = splitStoredCallers(prefs[Plain.EXCLUDED_CALLERS] ?: emptySet())
+                val remaining = current.filterNot {
+                    it == entry || CallerExclusions.sameCaller(it, entry)
+                }
+                prefs[Plain.EXCLUDED_CALLERS] =
+                    (invalidRaw + remaining.map { CallerExclusions.encodeEntry(it) }).toSet()
+                updated = remaining
+            }
+            excludedCache = CallerExclusions.sortForUi(updated)
+        }
+    }
+
+    suspend fun clearExcludedCallers() {
+        excludedMutex.withLock {
+            app.prefsDataStore.edit { it[Plain.EXCLUDED_CALLERS] = emptySet() }
+            excludedCache = emptyList()
+        }
     }
 
     /** Whether the user has gone through pairing at least once. */

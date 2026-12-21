@@ -44,4 +44,11 @@
     <string name="notes_deleted_count">Видалено елементів: %1$d.</string>
     <string name="notes_delete_partial">Видалено %1$d з %2$d елементів.</string>
     <string name="notes_delete_failed">Не вдалося видалити вибрані елементи.</string>
+    <string name="notes_call_exclude_caller">Ніколи не записувати цього абонента</string>
+    <string name="notes_call_exclude_confirm_title">Виключити цього абонента?</string>
+    <string name="notes_call_exclude_confirm">Дзвінки з %1$s відкидатимуться щойно після розпізнавання. Не зберігаються ні нотатка про дзвінок, ні аудіо. Наявні записи залишаються.</string>
+    <string name="notes_call_exclude_confirm_action">Виключити абонента</string>
+    <string name="notes_call_exclude_done">%1$s не буде записано</string>
+    <string name="notes_call_exclude_already">%1$s уже виключено</string>
+    <string name="notes_call_exclude_unavailable">У цього дзвінка немає номера чи імені, щоб виключити абонента</string>
 </resources>
