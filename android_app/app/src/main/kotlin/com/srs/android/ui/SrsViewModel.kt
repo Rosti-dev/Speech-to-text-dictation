@@ -20,9 +20,16 @@ import com.srs.android.data.ExcludedCaller
 import com.srs.android.data.DestinationGate
 import com.srs.android.data.AudioFormats
 import com.srs.android.data.HealthMonitor
+import com.srs.android.data.HostIdentityException
+import com.srs.android.data.HostPin
+import com.srs.android.data.HostUrl
 import com.srs.android.data.NoteEntry
 import com.srs.android.data.NotesStore
-import com.srs.android.data.PairCompleteResponse
+import com.srs.android.data.PairCompletePollResponse
+import com.srs.android.data.PairMeResponse
+import com.srs.android.data.PairingApproval
+import com.srs.android.data.PairingCrypto
+import com.srs.android.data.PairingSas
 import com.srs.android.data.PendingStore
 import com.srs.android.data.PendingStore.PendingItem
 import com.srs.android.data.SrsApi
@@ -34,6 +41,7 @@ import com.srs.android.data.JobTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,79 +80,408 @@ class SrsViewModel(
     private val appContext: Context,
 ) : ViewModel() {
 
-    // --- Pairing ----------------------------------------------------------
+    // --- Pairing (v3 method 3: matching code + host Allow) -----------------
     sealed interface PairingState {
         data object Idle : PairingState
         data object InFlight : PairingState
-        data class Done(val deviceName: String) : PairingState
+        data class Codes(val code: String, val role: String) : PairingState
+        data class WaitingForHost(val code: String, val role: String) : PairingState
+        data class Done(
+            val deviceName: String,
+            val role: String,
+            val scopes: List<String>,
+        ) : PairingState
         data class Failed(val message: String, val detail: String? = null) : PairingState
     }
 
-    data class PairParams(val host: String, val port: Int, val deviceName: String, val pin: String)
+    data class PairParams(val host: String, val port: Int?, val deviceName: String)
+
+    private data class PendingPairing(
+        val host: String,
+        val port: Int,
+        val deviceName: String,
+        val pin: HostPin,
+        val sessionId: String,
+        val claimToken: String,
+        val role: String,
+        val code: String,
+        val startedAtMs: Long,
+    )
 
     private val _pairingState = MutableStateFlow<PairingState>(PairingState.Idle)
     val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
 
+    private var pendingPairing: PendingPairing? = null
+    private var pairingJob: Job? = null
+
+    /** Roles/permissions the host advertised for this pairing (Settings UI). */
+    val pairRole: StateFlow<String> = settings.pairRole
+    val pairScopes: StateFlow<List<String>> = settings.pairScopes
+
+    private fun failPairing(state: PairingState.Failed) {
+        pendingPairing = null
+        _pairingState.value = state
+    }
+
+    private fun identityFailure(e: HostIdentityException): PairingState.Failed {
+        val message = appContext.getString(
+            if (e.expired) R.string.ui_pair_error_cert_invalid
+            else R.string.ui_pair_error_host_changed
+        )
+        val detail = e.message?.takeIf { it.isNotBlank() && it != message }
+        return PairingState.Failed(message, detail)
+    }
+
+    private fun beginHttpFailure(e: SrsApi.HttpException): PairingState.Failed {
+        val why = e.reason
+        val detail = (e.detailMessage ?: e.body).take(160).takeIf { it.isNotBlank() }
+        val message = when {
+            why == "pair_expired" || e.code == 410 ->
+                appContext.getString(R.string.ui_pair_error_expired)
+            why == "pair_no_session" -> appContext.getString(R.string.ui_pair_error_no_session)
+            why == "pair_session_claimed" -> appContext.getString(R.string.ui_pair_error_claimed)
+            why == "pair_invalid_claim" -> appContext.getString(R.string.ui_pair_error_invalid)
+            e.code == 429 -> appContext.getString(R.string.ui_pair_error_rate)
+            else -> appContext.getString(R.string.ui_pair_error_http_status, e.code)
+        }
+        return PairingState.Failed(message, detail?.takeIf { it != message })
+    }
+
+    private fun beginFailure(e: Exception): PairingState.Failed = when (e) {
+        is HostIdentityException -> identityFailure(e)
+        is SrsApi.HttpException -> beginHttpFailure(e)
+        is IOException -> PairingState.Failed(
+            appContext.getString(R.string.ui_pair_error_reach),
+            e.message ?: e.javaClass.simpleName,
+        )
+        is IllegalStateException -> PairingState.Failed(
+            appContext.getString(R.string.ui_pair_error_invalid),
+            e.message,
+        )
+        else -> PairingState.Failed(appContext.getString(R.string.ui_pair_error_generic), e.message)
+    }
+
+    private fun pollHttpFailure(e: SrsApi.HttpException): PairingState.Failed {
+        val why = e.reason
+        val detail = (e.detailMessage ?: e.body).take(160).takeIf { it.isNotBlank() }
+        val message = when {
+            e.code == 410 || why == "pair_expired" ->
+                appContext.getString(R.string.ui_pair_error_expired)
+            why == "pair_denied" -> appContext.getString(R.string.ui_pair_error_denied)
+            why == "pair_cancelled" -> appContext.getString(R.string.ui_pair_error_cancelled)
+            why == "pair_invalid_claim" -> appContext.getString(R.string.ui_pair_error_invalid)
+            why == "pair_no_session" -> appContext.getString(R.string.ui_pair_error_no_session)
+            why == "pair_session_claimed" -> appContext.getString(R.string.ui_pair_error_claimed)
+            e.code == 429 -> appContext.getString(R.string.ui_pair_error_rate)
+            e.code == 403 || e.code == 409 -> appContext.getString(R.string.ui_pair_error_invalid)
+            else -> appContext.getString(R.string.ui_pair_error_http_status, e.code)
+        }
+        return PairingState.Failed(message, detail?.takeIf { it != message })
+    }
+
     fun pair(params: PairParams) {
-        if (params.host.isBlank()) { _pairingState.value = PairingState.Failed("Enter the host IP.") ; return }
-        if (params.pin.isBlank()) { _pairingState.value = PairingState.Failed("Enter the PIN.") ; return }
-        if (params.port !in 1..65535) { _pairingState.value = PairingState.Failed("Port must be 1..65535.") ; return }
+        val rawHost = params.host.trim()
+        if (rawHost.startsWith("http://", ignoreCase = true)) {
+            _pairingState.value = PairingState.Failed(appContext.getString(R.string.ui_pair_error_http))
+            return
+        }
+        val entry = HostUrl.parseEntry(rawHost)
+        val port = params.port
+        if (entry == null || port == null || port !in 1..65535) {
+            _pairingState.value = PairingState.Failed(appContext.getString(R.string.ui_pair_error_host))
+            return
+        }
+        val hostNorm = entry.host
+        val name = params.deviceName.trim().ifBlank { "android" }.take(64)
+
+        pairingJob?.cancel()
+        pairingJob = null
+        pendingPairing = null
         _pairingState.value = PairingState.InFlight
-        debugLog.log(DebugLog.Tag.PAIR, "→ POST /pair/complete", "host=${params.host}:${params.port} dev=${params.deviceName}")
-        viewModelScope.launch {
+        // Never log secrets: no session id, claim token, code or bearer.
+        debugLog.log(
+            DebugLog.Tag.PAIR,
+            "→ POST /pair/begin",
+            "host=$hostNorm:$port dev=$name",
+        )
+        pairingJob = viewModelScope.launch {
             try {
-                val resp: PairCompleteResponse = api.pair(
-                    params.host, params.port, params.pin, params.deviceName.ifBlank { "android" }
-                )
-                // Fail-closed order: drop the previous pairing's remembered PC
-                // grant BEFORE saving the new credentials/host, so a new pairing
-                // never inherits it and a mid-pair process death leaves no grant.
+                // Fail closed: drop any previous PC-output grant and stale
+                // pairing material before contacting a new host.
                 settings.resetPcOutputPermission()
-                settings.saveToken(resp.token)
-                settings.setHost(params.host)
-                settings.setPort(params.port)
-                settings.setDeviceName(params.deviceName.ifBlank { "android" })
-                _pairingState.value = PairingState.Done(resp.name)
-                debugLog.log(DebugLog.Tag.PAIR, "← paired", "device_id=${resp.device_id.take(8)} name=${resp.name}")
-            } catch (e: SrsApi.HttpException) {
-                val authRejected = e.code == 401 || e.code == 403
-                val headline = if (authRejected) {
-                    "Wrong PIN or host rejected the request - check the PIN and host address"
-                } else {
-                    "HTTP ${e.code}: ${e.body.take(160)}"
-                }
-                _pairingState.value = PairingState.Failed(
-                    message = headline,
-                    detail = if (authRejected) "HTTP ${e.code}: ${e.body.take(160)}" else null,
+                settings.clearPairingCredentials()
+                val nonceB64 = PairingCrypto.b64Url(PairingCrypto.randomNonce16())
+                val ephB64 = PairingCrypto.b64Url(PairingCrypto.generateP256SpkiDer())
+                val observed = api.pairBegin(
+                    host = hostNorm,
+                    port = port,
+                    deviceName = name,
+                    platform = "android",
+                    phoneNonceB64 = nonceB64,
+                    phoneEphPubB64 = ephB64,
                 )
-                debugLog.logError("pair failed (HTTP ${e.code})", e)
+                val resp = observed.response
+                val claimBytes = PairingCrypto.b64UrlDecodeCanonical(resp.claim_token)
+                val hostNonceBytes = PairingCrypto.b64UrlDecodeCanonical(resp.host_nonce)
+                val hostEphBytes = PairingCrypto.b64UrlDecodeCanonical(resp.host_eph_pub)
+                val valid = PairingCrypto.isSessionId(resp.session_id) &&
+                    claimBytes != null && claimBytes.size == 32 &&
+                    (resp.role == "guest" || resp.role == "owner") &&
+                    hostNonceBytes != null && hostNonceBytes.size == 16 &&
+                    hostEphBytes != null && PairingCrypto.isP256SpkiDer(hostEphBytes) &&
+                    PairingCrypto.isHex64(resp.host_id)
+                if (!valid) throw IllegalStateException("Invalid pairing response")
+                if (resp.host_id != observed.pin.hostId) {
+                    throw HostIdentityException("Host identity mismatch. Start pairing again.")
+                }
+                val code = PairingSas.compute(
+                    sessionId = resp.session_id,
+                    role = resp.role,
+                    phoneNonceB64 = nonceB64,
+                    hostNonceB64 = resp.host_nonce,
+                    phoneEphPubB64 = ephB64,
+                    hostEphPubB64 = resp.host_eph_pub,
+                    hostSpkiB64 = observed.hostSpkiB64,
+                )
+                pendingPairing = PendingPairing(
+                    host = hostNorm,
+                    port = port,
+                    deviceName = name,
+                    pin = observed.pin,
+                    sessionId = resp.session_id,
+                    claimToken = resp.claim_token,
+                    role = resp.role,
+                    code = code,
+                    startedAtMs = System.currentTimeMillis(),
+                )
+                _pairingState.value = PairingState.Codes(code, resp.role)
+                debugLog.log(
+                    DebugLog.Tag.PAIR,
+                    "← POST /pair/begin",
+                    "host=$hostNorm:$port role=${resp.role}",
+                )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                val reachable = e is java.net.UnknownHostException ||
-                    e is java.net.SocketTimeoutException ||
-                    e is java.net.ConnectException
-                val headline = if (reachable) {
-                    "Cannot reach the host - check the IP/port and Wi-Fi"
-                } else {
-                    e.message ?: "Pairing failed"
-                }
-                _pairingState.value = PairingState.Failed(
-                    message = headline,
-                    detail = if (reachable) (e.message ?: e.javaClass.simpleName) else null,
-                )
-                debugLog.logError("pair failed", e)
+                failPairing(beginFailure(e))
+                // Never log secrets (session id, claim token, code, bearer).
+                debugLog.log(DebugLog.Tag.PAIR, "pair begin failed", e.javaClass.simpleName)
             }
         }
     }
 
-    fun unpair() {
-        // Fail-closed order: clear the old pairing's remembered PC grant first,
-        // then the token; a mid-unpair process death leaves no grant.
-        viewModelScope.launch {
-            settings.resetPcOutputPermission()
-            settings.clearToken()
+    fun confirmPairing() {
+        val p = pendingPairing ?: return
+        if (_pairingState.value !is PairingState.Codes) return
+        _pairingState.value = PairingState.WaitingForHost(p.code, p.role)
+        pairingJob = viewModelScope.launch {
+            try {
+                val deadline = p.startedAtMs + 135_000L
+                var approved: PairCompletePollResponse? = null
+                var lastPollIssue: String? = null
+                while (approved == null) {
+                    if (System.currentTimeMillis() >= deadline) {
+                        failPairing(PairingState.Failed(
+                            appContext.getString(R.string.ui_pair_error_expired), lastPollIssue,
+                        ))
+                        return@launch
+                    }
+                    try {
+                        val poll = api.pairCompleteSas(
+                            host = p.host,
+                            port = p.port,
+                            pin = p.pin,
+                            sessionId = p.sessionId,
+                            claimToken = p.claimToken,
+                        )
+                        when (poll.status) {
+                            "pending" -> Unit
+                            "approved" -> {
+                                if (poll.host_id != p.pin.hostId ||
+                                    poll.token.isNullOrBlank() ||
+                                    poll.device_id.isNullOrBlank() ||
+                                    (poll.role != null && poll.role != p.role)
+                                ) {
+                                    failPairing(PairingState.Failed(
+                                        appContext.getString(R.string.ui_pair_error_invalid)
+                                    ))
+                                    return@launch
+                                }
+                                approved = poll
+                            }
+                            else -> {
+                                failPairing(PairingState.Failed(
+                                    appContext.getString(R.string.ui_pair_error_invalid)
+                                ))
+                                return@launch
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: HostIdentityException) {
+                        failPairing(identityFailure(e))
+                        debugLog.log(DebugLog.Tag.PAIR, "pair poll identity failed", e.javaClass.simpleName)
+                        return@launch
+                    } catch (e: SrsApi.HttpException) {
+                        if (e.code in 500..599) {
+                            lastPollIssue = e.detailMessage ?: "HTTP ${e.code}"
+                        } else {
+                            failPairing(pollHttpFailure(e))
+                            debugLog.log(
+                                DebugLog.Tag.PAIR,
+                                "pair poll failed",
+                                "HTTP ${e.code}",
+                            )
+                            return@launch
+                        }
+                    } catch (e: IOException) {
+                        // Transient transport failure: retry until the deadline.
+                        lastPollIssue = e.message ?: e.javaClass.simpleName
+                    } catch (e: Exception) {
+                        failPairing(PairingState.Failed(
+                            appContext.getString(R.string.ui_pair_error_generic), e.message,
+                        ))
+                        return@launch
+                    }
+                    if (approved == null) delay(1_000L)
+                }
+
+                val approvedResp = approved ?: return@launch
+                val token = approvedResp.token!!
+                var me: PairMeResponse? = null
+                var lastMeIssue: String? = null
+                while (me == null) {
+                    if (System.currentTimeMillis() >= deadline) {
+                        failPairing(PairingState.Failed(
+                            appContext.getString(R.string.ui_pair_error_expired), lastMeIssue,
+                        ))
+                        return@launch
+                    }
+                    try {
+                        val candidate = api.pairMe(token, p.host, p.port, p.pin)
+                        if (candidate.role != p.role) {
+                            failPairing(PairingState.Failed(
+                                appContext.getString(R.string.ui_pair_error_invalid)
+                            ))
+                            return@launch
+                        }
+                        me = PairingApproval.validate(approvedResp, candidate, p.pin)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: HostIdentityException) {
+                        failPairing(identityFailure(e))
+                        debugLog.log(DebugLog.Tag.PAIR, "pair me identity failed", e.javaClass.simpleName)
+                        return@launch
+                    } catch (e: SrsApi.HttpException) {
+                        if (e.code in 500..599) {
+                            lastMeIssue = e.detailMessage ?: "HTTP ${e.code}"
+                        } else {
+                            val detail = (e.detailMessage ?: e.body).take(160)
+                                .takeIf { it.isNotBlank() }
+                            val message = if (e.code == 401 || e.code == 403) {
+                                appContext.getString(R.string.ui_pair_error_me)
+                            } else {
+                                appContext.getString(R.string.ui_pair_error_http_status, e.code)
+                            }
+                            failPairing(PairingState.Failed(message, detail))
+                            debugLog.log(DebugLog.Tag.PAIR, "pair me failed", "HTTP ${e.code}")
+                            return@launch
+                        }
+                    } catch (e: IOException) {
+                        lastMeIssue = e.message ?: e.javaClass.simpleName
+                    } catch (e: IllegalStateException) {
+                        failPairing(PairingState.Failed(
+                            appContext.getString(R.string.ui_pair_error_me), e.message,
+                        ))
+                        return@launch
+                    } catch (e: Exception) {
+                        failPairing(PairingState.Failed(
+                            appContext.getString(R.string.ui_pair_error_generic), e.message,
+                        ))
+                        return@launch
+                    }
+                    if (me == null) delay(1_000L)
+                }
+
+                val meResp = me ?: return@launch
+                if (meResp.role != p.role) {
+                    failPairing(PairingState.Failed(
+                        appContext.getString(R.string.ui_pair_error_invalid)
+                    ))
+                    return@launch
+                }
+                ensureActive()
+                try {
+                    // Fail-closed persist order under the pairing mutex: reset
+                    // the remembered PC grant first, persist host/role, then
+                    // the token and pin last.
+                    settings.savePairing(
+                        host = p.host,
+                        port = p.port,
+                        deviceName = meResp.name.ifBlank { p.deviceName },
+                        role = meResp.role,
+                        scopes = meResp.scopes,
+                        token = token,
+                        pin = p.pin,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failPairing(PairingState.Failed(
+                        appContext.getString(R.string.ui_pair_error_generic), e.message,
+                    ))
+                    debugLog.log(DebugLog.Tag.PAIR, "pair save failed", e.javaClass.simpleName)
+                    return@launch
+                }
+                if (!settings.isPairedNow()) {
+                    failPairing(PairingState.Failed(
+                        appContext.getString(R.string.ui_pair_error_generic)
+                    ))
+                    debugLog.log(DebugLog.Tag.PAIR, "pair save not persisted", "isPaired=false")
+                    return@launch
+                }
+                pendingPairing = null
+                _pairingState.value = PairingState.Done(
+                    meResp.name.ifBlank { p.deviceName },
+                    meResp.role,
+                    meResp.scopes,
+                )
+                debugLog.log(
+                    DebugLog.Tag.PAIR,
+                    "← paired",
+                    "role=${meResp.role} scopes=${meResp.scopes.joinToString(",")}",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            }
         }
+    }
+
+    fun cancelPairing() {
+        pairingJob?.cancel()
+        pairingJob = null
+        pendingPairing = null
         _pairingState.value = PairingState.Idle
+    }
+
+    fun unpair() {
+        pairingJob?.cancel()
+        pairingJob = null
+        pendingPairing = null
+        _pairingState.value = PairingState.Idle
+        // Fail-closed order: clear the old pairing's remembered PC grant first,
+        // then all pairing credentials (token, pairing id, pinned pin). Each
+        // step runs in its own runCatching so a DataStore error in the grant
+        // reset never prevents credential clearing.
+        viewModelScope.launch {
+            runCatching { settings.resetPcOutputPermission() }
+            runCatching { settings.clearPairingCredentials() }.onFailure {
+                _pairingState.value = PairingState.Failed(
+                    appContext.getString(R.string.ui_pair_error_generic),
+                    it.message,
+                )
+            }
+        }
     }
 
     fun clearPairState() { _pairingState.value = PairingState.Idle }
@@ -585,8 +922,15 @@ class SrsViewModel(
             _pendingMessage.value = "Could not clear History: ${e.message}"
         }
     }
-    fun setHostPortDevice(h: String, p: Int, d: String) = viewModelScope.launch {
-        settings.setHost(h); settings.setPort(p); settings.setDeviceName(d)
+    fun setHostPortDevice(h: String, p: Int, d: String) {
+        val entry = HostUrl.parseEntry(h) ?: return
+        val effective = entry.port ?: p
+        if (effective !in 1..65535) return
+        viewModelScope.launch {
+            settings.setHost(entry.host)
+            settings.setPort(effective)
+            settings.setDeviceName(d)
+        }
     }
 
     // --- Audio-file transcription ------------------------------------------

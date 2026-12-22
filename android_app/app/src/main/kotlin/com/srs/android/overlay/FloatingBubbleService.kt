@@ -411,7 +411,7 @@ class FloatingBubbleService : Service() {
             toast(R.string.settings_bubble_needs_mic)
             return
         }
-        if (!app.settings.hasToken()) {
+        if (!app.settings.isPairedNow()) {
             toast(R.string.ime_pair_to_continue)
             return
         }

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -34,6 +35,9 @@ private val Context.prefsDataStore by preferencesDataStore(name = "srs_settings"
 private const val SECURE_FILE = "srs_secure_prefs"
 private const val KEY_TOKEN = "endpoint_token"
 private const val KEY_PAIRING_ID = "pairing_identity"
+/** Pinned host identity (pairing v3): 64-hex SPKI SHA-256 and certificate PEM. */
+private const val KEY_HOST_ID = "host_id"
+private const val KEY_CERT_PEM = "host_cert_pem"
 /** Default retention for finished job metadata and History dedupe receipts. */
 private const val DEFAULT_RETENTION_DAYS = 90
 /** Default meeting segment length: 5 minutes. */
@@ -77,6 +81,19 @@ class SettingsStore(private val app: Context) {
         val PAUSE_MEDIA_ON_RECORD = booleanPreferencesKey("pause_media_on_record")
         val CALL_AUDIO_RETENTION_DAYS = intPreferencesKey("call_audio_retention_days")
         val CALL_AUDIO_MAX_MB = intPreferencesKey("call_audio_max_mb")
+        val PAIR_ROLE = stringPreferencesKey("pair_role")
+        val PAIR_SCOPES = stringSetPreferencesKey("pair_scopes")
+    }
+
+    // Serializes pairing credential mutations (startup legacy discard, clear,
+    // persist) so a startup discard can never race a fresh pairing save.
+    private val pairingMutex = Mutex()
+
+    // Bumped whenever pairing credentials (token or host pin) change so the
+    // combined `isPaired` flow re-evaluates without polling encrypted prefs.
+    private val credentialRevision = MutableStateFlow(0L)
+    private fun bumpCredentialRevision() {
+        credentialRevision.update { it + 1 }
     }
 
     val host: StateFlow<String> = app.prefsDataStore.data.map { it[Plain.HOST] ?: "" }
@@ -312,10 +329,46 @@ class SettingsStore(private val app: Context) {
         }
     }
 
-    /** Whether the user has gone through pairing at least once. */
-    val isPaired: Flow<Boolean> = kotlinx.coroutines.flow.combine(host, port) { h, p ->
-        h.isNotBlank() && p > 0
-    }.map { it && hasToken() }
+    /**
+     * Whether the user has a complete pairing v3 state: host, valid port,
+     * bearer token AND a validated pinned host certificate.
+     */
+    val isPaired: Flow<Boolean> = kotlinx.coroutines.flow.combine(
+        app.prefsDataStore.data, credentialRevision
+    ) { prefs, _ ->
+        PairingPolicy.isPairedValue(
+            prefs[Plain.HOST],
+            prefs[Plain.PORT] ?: 9000,
+            hasToken(),
+            loadHostPin() != null,
+        )
+    }
+
+    /** Direct fail-closed read for call sites that cannot await the flow. */
+    fun isPairedNow(): Boolean =
+        host.value.isNotBlank() && port.value in 1..65535 && hasToken() && loadHostPin() != null
+
+    /** Pairing role advertised by the host ("guest" or "owner"; "" if unset). */
+    val pairRole: StateFlow<String> = app.prefsDataStore.data.map {
+        it[Plain.PAIR_ROLE] ?: ""
+    }.stateIn(scope, SharingStarted.Eagerly, "")
+
+    /** Scopes advertised by the host, in canonical order. */
+    val pairScopes: StateFlow<List<String>> = app.prefsDataStore.data.map { prefs ->
+        val stored = prefs[Plain.PAIR_SCOPES] ?: emptySet()
+        listOf("transcribe", "remote_output").filter { it in stored }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    suspend fun setPairingInfo(role: String, scopes: List<String>) {
+        val normalizedRole = if (role == "guest" || role == "owner") role else ""
+        val normalizedScopes = scopes
+            .filter { it == "transcribe" || it == "remote_output" }
+            .distinct()
+        app.prefsDataStore.edit { prefs ->
+            prefs[Plain.PAIR_ROLE] = normalizedRole
+            prefs[Plain.PAIR_SCOPES] = normalizedScopes.toSet()
+        }
+    }
 
     /**
      * Last non-SRS keyboard the user selected (component id). The IME's switch
@@ -482,7 +535,7 @@ class SettingsStore(private val app: Context) {
         localeState.value = normalized
     }
 
-    // --- Secure storage: bearer token ------------------------------------
+    // --- Secure storage: bearer token + pinned host identity -----------------
     private val securePrefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         val masterKey = MasterKey.Builder(app)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -496,6 +549,17 @@ class SettingsStore(private val app: Context) {
         )
     }
 
+    // In-memory cache for the pinned host identity (validated on load).
+    @Volatile
+    private var pinCache: HostPin? = null
+    private var pinLoaded = false
+
+    @Synchronized
+    private fun invalidatePinCache() {
+        pinCache = null
+        pinLoaded = true
+    }
+
     // Every read and write of the encrypted prefs is guarded: a keystore or
     // file failure must turn into "not paired" (the pairing screen) instead of
     // killing the app process during first composition.
@@ -506,6 +570,51 @@ class SettingsStore(private val app: Context) {
     fun loadToken(): String = runCatching {
         securePrefs.getString(KEY_TOKEN, null).orEmpty()
     }.getOrDefault("")
+
+    /**
+     * Pinned host identity, cached after first read. A missing, malformed or
+     * hash-mismatched stored pin is treated as unpaired (cached as null).
+     */
+    @Synchronized
+    fun loadHostPin(): HostPin? {
+        if (pinLoaded) return pinCache
+        pinLoaded = true
+        val loaded = runCatching {
+            val id = securePrefs.getString(KEY_HOST_ID, null)
+            val pem = securePrefs.getString(KEY_CERT_PEM, null)
+            if (id == null || pem == null || !PairingCrypto.isHex64(id)) {
+                null
+            } else {
+                val cert = HostTls.parseCertPem(pem)
+                if (cert == null || HostTls.spkiSha256Hex(cert) != id) null
+                else HostPin(id, pem)
+            }
+        }.getOrNull()
+        pinCache = loaded
+        return loaded
+    }
+
+    /** Persist the pinned host identity (validated) and commit synchronously. */
+    @Synchronized
+    fun saveHostPin(pin: HostPin) {
+        val cert = HostTls.parseCertPem(pin.certPem)
+        check(
+            PairingCrypto.isHex64(pin.hostId) &&
+                cert != null &&
+                HostTls.spkiSha256Hex(cert) == pin.hostId
+        ) { "Invalid host pin" }
+        val pem = HostTls.certToPem(cert)
+        val saved = runCatching {
+            securePrefs.edit()
+                .putString(KEY_HOST_ID, pin.hostId)
+                .putString(KEY_CERT_PEM, pem)
+                .commit()
+        }.getOrDefault(false)
+        check(saved) { "Could not save pairing credentials" }
+        pinCache = HostPin(pin.hostId, pem)
+        pinLoaded = true
+        bumpCredentialRevision()
+    }
 
     /** Opaque credential reference; no token ever appears in job sidecars. */
     @Synchronized
@@ -527,10 +636,117 @@ class SettingsStore(private val app: Context) {
             securePrefs.edit().putString(KEY_TOKEN, token).putString(KEY_PAIRING_ID, id).commit()
         }.getOrDefault(false)
         check(saved) { "Could not save pairing credentials" }
+        bumpCredentialRevision()
     }
 
-    fun clearToken() {
-        runCatching { securePrefs.edit().remove(KEY_TOKEN).remove(KEY_PAIRING_ID).apply() }
+    /**
+     * Forget the pairing completely: bearer token, pairing id, pinned host
+     * identity and the host-advertised role/scopes. Does NOT touch the
+     * remembered PC output grant; callers reset that FIRST (fail-closed).
+     *
+     * The secure commit, the DataStore edit and the revision bump run
+     * independently so one failure never skips the others. A failed secure
+     * commit drops the pin cache as "not loaded" (so the next read reflects
+     * disk) and throws after the cleanup, which callers catch.
+     */
+    suspend fun clearPairingCredentials() = pairingMutex.withLock {
+        val committed = runCatching {
+            securePrefs.edit()
+                .remove(KEY_TOKEN)
+                .remove(KEY_PAIRING_ID)
+                .remove(KEY_HOST_ID)
+                .remove(KEY_CERT_PEM)
+                .commit()
+        }.getOrDefault(false)
+        if (committed) {
+            invalidatePinCache()
+        } else {
+            synchronized(this@SettingsStore) {
+                pinCache = null
+                pinLoaded = false
+            }
+        }
+        runCatching {
+            app.prefsDataStore.edit { prefs ->
+                prefs.remove(Plain.PAIR_ROLE)
+                prefs.remove(Plain.PAIR_SCOPES)
+            }
+        }
+        bumpCredentialRevision()
+        if (!committed) {
+            throw IllegalStateException("Could not clear pairing credentials")
+        }
+    }
+
+    /**
+     * Persist a complete pairing under the pairing mutex in fail-closed order:
+     * reset the remembered PC grant first, then host/role metadata, then the
+     * bearer token and the pinned host certificate last.
+     */
+    suspend fun savePairing(
+        host: String,
+        port: Int,
+        deviceName: String,
+        role: String,
+        scopes: List<String>,
+        token: String,
+        pin: HostPin,
+    ) = pairingMutex.withLock {
+        resetPcOutputPermission()
+        setHost(host)
+        setPort(port)
+        setDeviceName(deviceName)
+        setPairingInfo(role, scopes)
+        saveToken(token)
+        saveHostPin(pin)
+    }
+
+    /**
+     * Startup reconciliation for legacy/partial installs: old tokens without a
+     * valid pin, orphan pins, http:// hosts and non-canonical hosts are
+     * cleared or migrated by [PairingPolicy.planLegacy]. Returns true when
+     * anything was cleared or migrated.
+     */
+    suspend fun discardLegacyPairing(): Boolean = pairingMutex.withLock {
+        val prefs = app.prefsDataStore.data.first()
+        val hostRaw = prefs[Plain.HOST] ?: ""
+        val plan = PairingPolicy.planLegacy(hasToken(), loadHostPin() != null, hostRaw)
+        var changed = false
+        if (plan.clearPin) {
+            runCatching {
+                securePrefs.edit().remove(KEY_HOST_ID).remove(KEY_CERT_PEM).commit()
+            }
+            invalidatePinCache()
+            changed = true
+        }
+        if (plan.clearCredentials) {
+            runCatching {
+                securePrefs.edit().remove(KEY_TOKEN).remove(KEY_PAIRING_ID).commit()
+            }
+            app.prefsDataStore.edit { editable ->
+                editable.remove(Plain.PAIR_ROLE)
+                editable.remove(Plain.PAIR_SCOPES)
+            }
+            resetPcOutputPermission()
+            changed = true
+        }
+        if (plan.clearHost) {
+            app.prefsDataStore.edit { editable -> editable.remove(Plain.HOST) }
+            changed = true
+        } else {
+            val migrated = plan.newHost
+            if (migrated != null) {
+                app.prefsDataStore.edit { editable -> editable[Plain.HOST] = migrated }
+                changed = true
+            }
+        }
+        if (changed) bumpCredentialRevision()
+        // An orphan pin without a token (or leftover partial state) must not
+        // keep a remembered PC output grant from a previous pairing.
+        if (!(hasToken() && loadHostPin() != null)) {
+            resetPcOutputPermission()
+        }
+        changed
     }
 
     /**

@@ -61,14 +61,37 @@
 
     <!-- Pairing screen -->
     <string name="ui_pair_title">Mit VoxNote koppeln</string>
-    <string name="ui_pair_desc">Gib den Host-Endpunkt und die PIN ein, die im Dialog „Neues Gerät koppeln“ des Hosts angezeigt wird.</string>
+    <string name="ui_pair_desc">Gib die Host-Adresse ein (https://...). Vergleiche den passenden Code im Dialog „Neues Gerät koppeln“ auf dem Host und tippe auf „Codes stimmen überein“.</string>
     <string name="ui_pair_host_label">Host-URL/IP</string>
     <string name="ui_pair_device_label">Gerätename (optional)</string>
-    <string name="ui_pair_pin_label">PIN (12 Zeichen vom Host)</string>
-    <string name="ui_pair_success">Gekoppelt als „%1$s“. Zur Live-Ansicht gewechselt.</string>
+    <string name="ui_pair_success">Gekoppelt als „%1$s“ (%2$s). Zur Live-Ansicht gewechselt.</string>
     <string name="ui_pairing_in_progress">Kopplung läuft…</string>
     <string name="ui_pair">Koppeln</string>
-    <string name="ui_pair_host_hint">Auf dem Host: Rechtsklick auf das Tray-Symbol → „Neues Gerät koppeln…“. Eine PIN wird einmal angezeigt und ist etwa zwei Minuten gültig. Abgelaufene PINs werden neu erzeugt, indem du erneut auf „Neues Gerät koppeln…“ klickst.</string>
+    <string name="ui_pair_host_hint">Auf dem Host: Rechtsklick auf das Tray-Symbol, „Neues Gerät koppeln…“ öffnen, den passenden Code auf beiden Bildschirmen vergleichen, im Host-Dialog auf „Erlauben“ klicken und hier auf „Codes stimmen überein“ tippen.</string>
+    <string name="ui_pair_code_title">Passender Code</string>
+    <string name="ui_pair_code_hint">Vergleiche diesen Code mit dem Code auf dem Host. Tippe nur auf „Codes stimmen überein“, wenn beide identisch sind.</string>
+    <string name="ui_pair_codes_match">Codes stimmen überein</string>
+    <string name="ui_pair_waiting_host">Warte darauf, dass der Host-Bediener dieses Gerät erlaubt…</string>
+    <string name="ui_pair_cancel">Abbrechen</string>
+    <string name="ui_pair_role_label">Rolle: %1$s</string>
+    <string name="ui_pair_role_guest">Gast (nur Transkription)</string>
+    <string name="ui_pair_role_owner">Besitzer (PC-Ausgabe erlaubt)</string>
+    <string name="ui_pair_error_host">Gib eine gültige Host-Adresse und einen Port (1-65535) ein.</string>
+    <string name="ui_pair_error_http">Nur https://-Host-Adressen sind erlaubt. Vergiss den Host und kopple neu.</string>
+    <string name="ui_pair_error_denied">Der Host-Bediener hat diese Kopplungsanfrage abgelehnt.</string>
+    <string name="ui_pair_error_cancelled">Die Kopplungsanfrage wurde auf dem Host abgebrochen.</string>
+    <string name="ui_pair_error_expired">Die Kopplungssitzung ist abgelaufen. Starte die Kopplung erneut.</string>
+    <string name="ui_pair_error_invalid">Der Host hat die Kopplungsdaten abgelehnt. Starte die Kopplung erneut.</string>
+    <string name="ui_pair_error_no_session">Auf dem Host gibt es keine aktive Kopplungssitzung. Starte dort zuerst „Neues Gerät koppeln“.</string>
+    <string name="ui_pair_error_claimed">Ein anderes Gerät hat diese Kopplungssitzung bereits beansprucht. Starte die Kopplung erneut.</string>
+    <string name="ui_pair_error_rate">Zu viele Kopplungsversuche. Warte kurz und versuche es erneut.</string>
+    <string name="ui_pair_error_host_changed">Host-Identität geändert. Vergiss den Host und kopple neu.</string>
+    <string name="ui_pair_error_cert_invalid">Das Host-Zertifikat ist abgelaufen oder noch nicht gültig. Prüfe Datum und Uhrzeit des Telefons oder vergiss den Host und kopple neu.</string>
+    <string name="ui_pair_error_me">Der Host konnte dieses Gerät nicht bestätigen. Starte die Kopplung erneut.</string>
+    <string name="ui_pair_error_reach">Host nicht erreichbar. Prüfe Adresse, Port und WLAN sowie ob der Host https:// anzeigt.</string>
+    <string name="ui_pair_error_generic">Kopplung fehlgeschlagen.</string>
+    <string name="ui_pair_error_http_status">Host antwortete mit HTTP %1$d.</string>
+    <string name="host_identity_changed">Host-Identität geändert oder das Zertifikat ist nicht mehr gültig. Vergiss den Host und kopple neu.</string>
 
     <!-- Diagnostics panel -->
     <string name="ui_diagnostics">Diagnose</string>

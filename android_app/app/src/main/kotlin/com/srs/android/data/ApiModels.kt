@@ -10,22 +10,55 @@ import kotlinx.serialization.Serializable
  * out of scope. See docs/api.md in the project root.
  */
 
-// --- /pair/complete ------------------------------------------------------
+// --- /pair/begin -----------------------------------------------------------
 @Serializable
-data class PairCompleteRequest(
-    /** 12-hex PIN shown by the host tray. Caps sent uppercase. */
-    val pin: String,
-    /** Cosmetic label; the host tray uses this in the device list. */
+data class PairBeginRequest(
     val device_name: String,
-    /** Optional back-compat field; tray pairing uses the PIN-only payload. */
-    val session_id: String? = null,
+    val platform: String,
+    /** Canonical base64url (no padding) of 16 random bytes. */
+    val phone_nonce: String,
+    /** Canonical base64url (no padding) of the phone's P-256 SPKI DER. */
+    val phone_eph_pub: String,
 )
 
 @Serializable
-data class PairCompleteResponse(
+data class PairBeginResponse(
+    val session_id: String,
+    val claim_token: String,
+    val role: String,
+    val host_id: String,
+    val host_nonce: String,
+    val host_eph_pub: String,
+)
+
+// --- /pair/complete (method 3 poll, mode A) --------------------------------
+@Serializable
+data class PairCompleteSasRequest(
+    val session_id: String,
+    val claim_token: String,
+)
+
+@Serializable
+data class PairCompletePollResponse(
+    val status: String,
+    val session_id: String? = null,
+    val role: String? = null,
+    val device_id: String? = null,
+    val token: String? = null,
+    val name: String? = null,
+    val host_id: String? = null,
+)
+
+// --- /pair/me --------------------------------------------------------------
+@Serializable
+data class PairMeResponse(
     val device_id: String,
-    val token: String,
-    val name: String,
+    val name: String = "",
+    val role: String = "guest",
+    val scopes: List<String> = emptyList(),
+    val host_id: String,
+    val spki_sha256: String = "",
+    val remote_output_allowed: Boolean = false,
 )
 
 // --- /health -------------------------------------------------------------
@@ -35,6 +68,7 @@ data class HealthResponse(
     val model: String,
     val model_loaded: Boolean,
     val available_models: List<String> = emptyList(),
+    val host_id: String? = null,
     // Non-loopback IPv4 address hints for multi-route host failover.
     // Empty when the host's lookup fails; treat as a hint, not truth.
     val addresses: List<String> = emptyList(),

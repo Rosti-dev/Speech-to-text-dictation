@@ -129,8 +129,14 @@ class SrsApplication : Application() {
         super.onCreate()
         surfaceLastCrash()
         client = defaultHttpClient()
-        api = SrsApi(clientLazy = lazy { client })
         settings = SettingsStore(this)
+        api = SrsApi(
+            clientLazy = lazy { client },
+            pinProvider = { settings.loadHostPin() },
+        )
+        // Fail-closed startup reconciliation for legacy/partial pairing state:
+        // unpinned tokens, orphan pins and http:// hosts are cleared/migrated.
+        appScope.launch { runCatching { settings.discardLegacyPairing() } }
         imeMemory = ImeMemory(this)
         transcripts = TranscriptStore(this)
         notes = NotesStore(this)

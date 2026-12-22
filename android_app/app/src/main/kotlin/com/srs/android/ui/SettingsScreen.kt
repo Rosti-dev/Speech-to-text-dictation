@@ -42,6 +42,8 @@ import com.srs.android.SrsApplication
 import com.srs.android.audio.CallAppCatalog
 import com.srs.android.audio.CallMicAccess
 import com.srs.android.data.CallerExclusions
+import com.srs.android.data.HealthMonitor
+import com.srs.android.data.HostUrl
 import com.srs.android.data.LocaleHelper
 import com.srs.android.data.NotesExporter
 import com.srs.android.data.SettingsStore
@@ -76,6 +78,9 @@ fun SettingsScreen(
     val port by vm.port.collectAsState()
     val deviceName by vm.deviceName.collectAsState()
     val isPaired by vm.isPaired.collectAsState()
+    val pairRole by vm.pairRole.collectAsState()
+    val pairScopes by vm.pairScopes.collectAsState()
+    val healthStatus by vm.health.status.collectAsState()
     val outputDestination by vm.outputDestination.collectAsState("phone")
     val hostOutputAllowed by vm.hostOutputAllowed.collectAsState(false)
     val ignoredCallApps by vm.ignoredCallApps.collectAsState(emptySet())
@@ -874,12 +879,29 @@ fun SettingsScreen(
             }
 
             Section(stringResource(R.string.connection)) {
+                val hostEntryDraft = HostUrl.parseEntry(hostDraft)
+                val hostDraftInvalid = hostDraft.isNotBlank() && hostEntryDraft == null
+                val inlinePortDraft = hostEntryDraft?.port
+                val portDraftInt = portDraft.toIntOrNull()
+                val effectivePortDraft = if (inlinePortDraft != null && portDraft == port.toString()) {
+                    inlinePortDraft
+                } else {
+                    portDraftInt ?: port
+                }
+                val connectionValid = hostEntryDraft != null &&
+                    effectivePortDraft in 1..65535
                 OutlinedTextField(
                     value = hostDraft,
                     onValueChange = { hostDraft = it },
                     label = { Text(stringResource(R.string.host)) },
-                    placeholder = { Text("192.168.1.50") },
+                    placeholder = { Text("https://192.168.1.50") },
                     singleLine = true,
+                    isError = hostDraftInvalid,
+                    supportingText = if (hostDraftInvalid) {
+                        { Text(stringResource(R.string.settings_host_invalid)) }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -911,16 +933,65 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.weight(1f))
                 }
+                if (isPaired) {
+                    val roleText = when (pairRole) {
+                        "owner" -> stringResource(R.string.ui_pair_role_owner)
+                        "guest" -> stringResource(R.string.ui_pair_role_guest)
+                        else -> pairRole
+                    }
+                    if (roleText.isNotBlank()) {
+                        Text(
+                            stringResource(R.string.settings_pair_role, roleText),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        )
+                    }
+                    if (pairScopes.isNotEmpty()) {
+                        val scopeLabels = ArrayList<String>(pairScopes.size)
+                        for (scope in pairScopes) {
+                            scopeLabels.add(
+                                when (scope) {
+                                    "transcribe" -> stringResource(R.string.settings_scope_transcribe)
+                                    "remote_output" -> stringResource(R.string.settings_scope_remote_output)
+                                    else -> scope
+                                }
+                            )
+                        }
+                        Text(
+                            stringResource(R.string.settings_pair_scopes, scopeLabels.joinToString(", ")),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        )
+                    }
+                }
+                if (healthStatus is HealthMonitor.Status.IdentityProblem) {
+                    Text(
+                        stringResource(R.string.host_identity_changed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
+                            val entry = hostEntryDraft ?: return@Button
+                            val inlinePort = entry.port
+                            val effectivePort = if (inlinePort != null &&
+                                portDraft == port.toString()
+                            ) {
+                                inlinePort
+                            } else {
+                                portDraftInt ?: port
+                            }
+                            if (effectivePort !in 1..65535) return@Button
                             vm.setHostPortDevice(
-                                h = hostDraft,
-                                p = portDraft.toIntOrNull() ?: port,
+                                h = entry.host,
+                                p = effectivePort,
                                 d = deviceDraft,
                             )
+                            portDraft = effectivePort.toString()
                         },
-                        enabled = hostDraft.isNotBlank(),
+                        enabled = connectionValid,
                     ) {
                         Text(stringResource(R.string.save_connection))
                     }

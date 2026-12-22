@@ -61,14 +61,37 @@
 
     <!-- Pairing screen -->
     <string name="ui_pair_title">Сопряжение с VoxNote</string>
-    <string name="ui_pair_desc">Укажите адрес host и PIN, показанный в диалоге «Сопряжение нового устройства» на host.</string>
+    <string name="ui_pair_desc">Укажите адрес host (https://...). Сравните совпадающий код в диалоге «Сопряжение нового устройства» на host и нажмите «Коды совпадают».</string>
     <string name="ui_pair_host_label">URL/IP host</string>
     <string name="ui_pair_device_label">Имя устройства (необязательно)</string>
-    <string name="ui_pair_pin_label">PIN (12 символов от host)</string>
-    <string name="ui_pair_success">Сопряжено как «%1$s». Выполнен переход на живой экран.</string>
+    <string name="ui_pair_success">Сопряжено как «%1$s» (%2$s). Выполнен переход на живой экран.</string>
     <string name="ui_pairing_in_progress">Идёт сопряжение…</string>
     <string name="ui_pair">Сопрячь</string>
-    <string name="ui_pair_host_hint">На host: щёлкните правой кнопкой по значку в трее → «Сопрячь новое устройство…». PIN показывается один раз и действует около двух минут. Просроченный PIN создаётся заново нажатием «Сопрячь новое устройство…».</string>
+    <string name="ui_pair_host_hint">На host: щёлкните правой кнопкой по значку в трее, откройте «Сопрячь новое устройство…», сравните совпадающий код на обоих экранах, нажмите «Разрешить» в диалоге host и затем «Коды совпадают» здесь.</string>
+    <string name="ui_pair_code_title">Совпадающий код</string>
+    <string name="ui_pair_code_hint">Сравните этот код с кодом на host. Нажимайте «Коды совпадают», только если они одинаковые.</string>
+    <string name="ui_pair_codes_match">Коды совпадают</string>
+    <string name="ui_pair_waiting_host">Ожидание, пока оператор host разрешит это устройство…</string>
+    <string name="ui_pair_cancel">Отмена</string>
+    <string name="ui_pair_role_label">Роль: %1$s</string>
+    <string name="ui_pair_role_guest">Гость (только транскрипция)</string>
+    <string name="ui_pair_role_owner">Владелец (вывод на ПК разрешён)</string>
+    <string name="ui_pair_error_host">Введите допустимый адрес host и порт (1-65535).</string>
+    <string name="ui_pair_error_http">Разрешены только адреса host с https://. Забудьте host и выполните сопряжение заново.</string>
+    <string name="ui_pair_error_denied">Оператор host отклонил этот запрос на сопряжение.</string>
+    <string name="ui_pair_error_cancelled">Запрос на сопряжение отменён на host.</string>
+    <string name="ui_pair_error_expired">Сессия сопряжения истекла. Начните сопряжение заново.</string>
+    <string name="ui_pair_error_invalid">Host отклонил данные сопряжения. Начните сопряжение заново.</string>
+    <string name="ui_pair_error_no_session">На host нет активной сессии сопряжения. Сначала запустите «Сопрячь новое устройство» на host.</string>
+    <string name="ui_pair_error_claimed">Другое устройство уже заняло эту сессию сопряжения. Начните сопряжение заново.</string>
+    <string name="ui_pair_error_rate">Слишком много попыток сопряжения. Подождите немного и повторите.</string>
+    <string name="ui_pair_error_host_changed">Идентичность host изменилась. Забудьте host и выполните сопряжение заново.</string>
+    <string name="ui_pair_error_cert_invalid">Сертификат host просрочен или ещё не действителен. Проверьте дату и время на телефоне или забудьте host и выполните сопряжение заново.</string>
+    <string name="ui_pair_error_me">Host не смог подтвердить это устройство. Начните сопряжение заново.</string>
+    <string name="ui_pair_error_reach">Не удаётся связаться с host. Проверьте адрес, порт, Wi-Fi и то, что host показывает https://.</string>
+    <string name="ui_pair_error_generic">Не удалось выполнить сопряжение.</string>
+    <string name="ui_pair_error_http_status">Host вернул HTTP %1$d.</string>
+    <string name="host_identity_changed">Идентичность host изменилась или его сертификат больше не действителен. Забудьте host и выполните сопряжение заново.</string>
 
     <!-- Diagnostics panel -->
     <string name="ui_diagnostics">Диагностика</string>

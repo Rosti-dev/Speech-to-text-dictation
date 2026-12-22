@@ -83,4 +83,11 @@
     <string name="settings_call_excluded_clear">Очистити виключених абонентів</string>
     <string name="settings_call_excluded_clear_title">Очистити виключених абонентів?</string>
     <string name="settings_call_excluded_clear_confirm">Видалити всіх виключених абонентів? Дзвінки від них знову записуватимуться.</string>
+
+    <!-- Налаштування: роль і дозволи сполучення (сполучення v3) -->
+    <string name="settings_pair_role">Роль: %1$s</string>
+    <string name="settings_pair_scopes">Дозволи: %1$s</string>
+    <string name="settings_scope_transcribe">Транскрипція</string>
+    <string name="settings_scope_remote_output">Виведення на ПК</string>
+    <string name="settings_host_invalid">Введіть адресу хоста, наприклад https://192.168.1.50 або 192.168.1.50</string>
 </resources>

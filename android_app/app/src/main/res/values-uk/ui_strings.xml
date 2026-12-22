@@ -61,14 +61,37 @@
 
     <!-- Pairing screen -->
     <string name="ui_pair_title">Сполучення з VoxNote</string>
-    <string name="ui_pair_desc">Укажіть адресу хоста й PIN, показаний у діалозі «Сполучити новий пристрій» на хості.</string>
+    <string name="ui_pair_desc">Укажіть адресу хоста (https://...). Порівняйте збіжний код у діалозі «Сполучити новий пристрій» на хості й натисніть «Коди збігаються».</string>
     <string name="ui_pair_host_label">URL/IP хоста</string>
     <string name="ui_pair_device_label">Назва пристрою (необов’язково)</string>
-    <string name="ui_pair_pin_label">PIN (12 символів від хоста)</string>
-    <string name="ui_pair_success">Сполучено як «%1$s». Перемкнено на живий екран.</string>
+    <string name="ui_pair_success">Сполучено як «%1$s» (%2$s). Перемкнено на живий екран.</string>
     <string name="ui_pairing_in_progress">Триває сполучення…</string>
     <string name="ui_pair">Сполучити</string>
-    <string name="ui_pair_host_hint">На хості: клацніть правою кнопкою по значку в лотку → «Сполучити новий пристрій…». PIN показується один раз і діє близько двох хвилин. Прострочений PIN створюється заново натисканням «Сполучити новий пристрій…».</string>
+    <string name="ui_pair_host_hint">На хості: клацніть правою кнопкою по значку в лотку, відкрийте «Сполучити новий пристрій…», порівняйте збіжний код на обох екранах, натисніть «Дозволити» в діалозі хоста й потім «Коди збігаються» тут.</string>
+    <string name="ui_pair_code_title">Збіжний код</string>
+    <string name="ui_pair_code_hint">Порівняйте цей код із кодом на хості. Натискайте «Коди збігаються», лише якщо вони однакові.</string>
+    <string name="ui_pair_codes_match">Коди збігаються</string>
+    <string name="ui_pair_waiting_host">Очікування, поки оператор хоста дозволить цей пристрій…</string>
+    <string name="ui_pair_cancel">Скасувати</string>
+    <string name="ui_pair_role_label">Роль: %1$s</string>
+    <string name="ui_pair_role_guest">Гість (лише транскрипція)</string>
+    <string name="ui_pair_role_owner">Власник (виведення на ПК дозволено)</string>
+    <string name="ui_pair_error_host">Введіть дійсну адресу хоста й порт (1-65535).</string>
+    <string name="ui_pair_error_http">Дозволені лише адреси хоста з https://. Забудьте хост і виконайте сполучення знову.</string>
+    <string name="ui_pair_error_denied">Оператор хоста відхилив цей запит на сполучення.</string>
+    <string name="ui_pair_error_cancelled">Запит на сполучення скасовано на хості.</string>
+    <string name="ui_pair_error_expired">Сесія сполучення прострочена. Почніть сполучення знову.</string>
+    <string name="ui_pair_error_invalid">Хост відхилив дані сполучення. Почніть сполучення знову.</string>
+    <string name="ui_pair_error_no_session">На хості немає активної сесії сполучення. Спершу запустіть «Сполучити новий пристрій» на хості.</string>
+    <string name="ui_pair_error_claimed">Інший пристрій уже зайняв цю сесію сполучення. Почніть сполучення знову.</string>
+    <string name="ui_pair_error_rate">Забагато спроб сполучення. Зачекайте трохи й повторіть.</string>
+    <string name="ui_pair_error_host_changed">Ідентичність хоста змінилася. Забудьте хост і виконайте сполучення знову.</string>
+    <string name="ui_pair_error_cert_invalid">Сертифікат хоста прострочений або ще не дійсний. Перевірте дату й час на телефоні або забудьте хост і виконайте сполучення знову.</string>
+    <string name="ui_pair_error_me">Хост не зміг підтвердити цей пристрій. Почніть сполучення знову.</string>
+    <string name="ui_pair_error_reach">Не вдається зв’язатися з хостом. Перевірте адресу, порт, Wi-Fi і те, що хост показує https://.</string>
+    <string name="ui_pair_error_generic">Не вдалося виконати сполучення.</string>
+    <string name="ui_pair_error_http_status">Хост повернув HTTP %1$d.</string>
+    <string name="host_identity_changed">Ідентичність хоста змінилася або його сертифікат більше не дійсний. Забудьте хост і виконайте сполучення знову.</string>
 
     <!-- Diagnostics panel -->
     <string name="ui_diagnostics">Діагностика</string>

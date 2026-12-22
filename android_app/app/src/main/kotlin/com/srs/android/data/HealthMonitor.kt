@@ -59,6 +59,8 @@ class HealthMonitor(
         data class Http(val code: Int) : Status
         data class Unauthorized(val code: Int) : Status
         data class Unreachable(val message: String) : Status
+        /** Pinned host certificate/identity mismatch or expired cert. */
+        data class IdentityProblem(val message: String) : Status
     }
 
     private val supervisor = SupervisorJob()
@@ -103,6 +105,7 @@ class HealthMonitor(
             is Try.Http -> Status.Http(r.code)
             is Try.Unauthorized -> Status.Unauthorized(r.code)
             is Try.Unreachable -> Status.Unreachable(r.message)
+            is Try.IdentityProblem -> Status.IdentityProblem(r.message)
             is Try.Empty -> Status.Idle
         }
         _status.value = s
@@ -128,6 +131,7 @@ class HealthMonitor(
         data class Http(val code: Int) : Try
         data class Unauthorized(val code: Int) : Try
         data class Unreachable(val message: String) : Try
+        data class IdentityProblem(val message: String) : Try
     }
 
     private suspend fun tryPoll(): Try {
@@ -138,6 +142,12 @@ class HealthMonitor(
             if (tok.isBlank()) api.health(h, p) else api.health(tok, h, p)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: HostIdentityException) {
+            // Pinned certificate changed/expired or the stored pin is missing:
+            // fail closed as an identity problem, not a transient network drop.
+            return Try.IdentityProblem(
+                e.message ?: "Host identity changed. Forget the host and pair again."
+            )
         } catch (e: SrsApi.HttpException) {
             // health() now throws on non-2xx; a 401 means the token is
             // expired/revoked (auth problem), anything else is a transient

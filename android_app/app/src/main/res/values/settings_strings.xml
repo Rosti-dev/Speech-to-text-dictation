@@ -83,4 +83,11 @@
     <string name="settings_call_excluded_clear">Clear excluded callers</string>
     <string name="settings_call_excluded_clear_title">Clear excluded callers?</string>
     <string name="settings_call_excluded_clear_confirm">Remove all excluded callers? Calls from them will be recorded again.</string>
+
+    <!-- Settings: pairing role and permissions (pairing v3) -->
+    <string name="settings_pair_role">Role: %1$s</string>
+    <string name="settings_pair_scopes">Permissions: %1$s</string>
+    <string name="settings_scope_transcribe">Transcription</string>
+    <string name="settings_scope_remote_output">PC output</string>
+    <string name="settings_host_invalid">Enter the host address, for example https://192.168.1.50 or 192.168.1.50</string>
 </resources>

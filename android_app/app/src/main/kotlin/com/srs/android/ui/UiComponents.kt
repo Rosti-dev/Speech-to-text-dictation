@@ -94,6 +94,7 @@ private fun healthLabel(h: HealthMonitor.Status): String = when (h) {
     is HealthMonitor.Status.Http -> stringResource(R.string.ui_health_http, h.code)
     is HealthMonitor.Status.Unauthorized -> stringResource(R.string.ui_health_auth, h.code)
     is HealthMonitor.Status.Unreachable -> stringResource(R.string.ui_health_down)
+    is HealthMonitor.Status.IdentityProblem -> stringResource(R.string.host_identity_changed)
 }
 
 @Composable
@@ -103,6 +104,7 @@ private fun healthDetail(h: HealthMonitor.Status): String = when (h) {
     is HealthMonitor.Status.Http -> stringResource(R.string.ui_health_server_response, h.code)
     is HealthMonitor.Status.Unauthorized -> stringResource(R.string.ui_health_token_expired, h.code)
     is HealthMonitor.Status.Unreachable -> h.message
+    is HealthMonitor.Status.IdentityProblem -> h.message
 }
 
 /**
@@ -169,6 +171,8 @@ fun HealthPill(health: HealthMonitor.Status, modifier: Modifier = Modifier) {
             stringResource(R.string.ui_health_auth_short)
         is HealthMonitor.Status.Unreachable -> MaterialTheme.colorScheme.error to
             stringResource(R.string.ui_health_down)
+        is HealthMonitor.Status.IdentityProblem -> MaterialTheme.colorScheme.error to
+            stringResource(R.string.host_identity_changed)
     }
     // Dot only: colour carries the state (green ready, amber loading, red
     // offline) and the label stays for accessibility. No text keeps the header

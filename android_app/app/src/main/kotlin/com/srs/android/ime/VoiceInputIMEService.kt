@@ -526,6 +526,7 @@ class VoiceInputIMEService : InputMethodService() {
             status is HealthMonitor.Status.Ok -> R.string.ime_host_loading
             status is HealthMonitor.Status.Idle -> R.string.ime_host_checking
             status is HealthMonitor.Status.Unauthorized -> R.string.ime_pair_again
+            status is HealthMonitor.Status.IdentityProblem -> R.string.ime_pair_again
             else -> R.string.ime_host_offline
         }
         hostDot?.backgroundTintList =
@@ -1328,7 +1329,7 @@ class VoiceInputIMEService : InputMethodService() {
             // (restarting) and not immediately after a session in this app.
             !restarting &&
             info?.packageName != suppressAutoStartForPackage &&
-            app.settings.hasToken() &&
+            app.settings.isPairedNow() &&
             hasMic &&
             p.state.value == RecordingPipeline.State.IDLE &&
             isSafeToAutoStart(info)
@@ -1393,7 +1394,7 @@ class VoiceInputIMEService : InputMethodService() {
     private fun startRecordingSession() {
         // Inspect pairing state synchronously; if no token, route to MainActivity.
         val app = SrsApplication.instance
-        if (!app.settings.hasToken()) {
+        if (!app.settings.isPairedNow()) {
             launchAppForPairing()
             return
         }

@@ -111,8 +111,14 @@ After `adb install`:
    at the cursor via `currentInputConnection.commitText`.
 
 If the IME prompts you to pair with the host, tapping **Settings** in the
-candidate view opens the app's Pairing screen, where you submit the IP, the
-port, and the 12-character PIN minted on the host tray by **Pair New Device...**
+candidate view opens the app's Pairing screen. Enter the host `https://`
+address and port (for example `https://192.168.1.50`, port `9000`). On the
+host, open **Pair New Device...** in the tray, pick the device role (Guest or
+Owner), then compare the 12-character matching code shown on both screens.
+Tap **Codes match** in the app, then click **Allow** in the host dialog.
+There is no PIN, no QR code and no cleartext HTTP fallback: pairing and all
+later API traffic use HTTPS only, and the app pins the host's self-signed
+certificate by the SHA-256 of its SPKI (`host_id`).
 
 Network note
 ------------
@@ -127,9 +133,13 @@ New-NetFirewallRule -DisplayName "VoxNote API" `
                     -Action Allow -Profile Private
 ```
 
-The Android client only talks to the public surface: `/pair/complete`,
-`/health`, `/asr`, and `/client/logs`. The admin surface (loopback 9001)
-is unused.
+The Android client only talks to the public HTTPS surface: `/pair/begin`,
+`/pair/complete` (method 3 poll), `/pair/me`, `/health`, `/asr`,
+`/client/logs`, and `/client/key`. The admin surface (loopback 9001) is
+unused. Any persisted `http://` host URL is rejected (forget the host and
+pair again). The self-signed host certificate is pinned by SPKI hash on the
+phone, so no CA needs to be installed; `/health`, `/pair/complete` and
+`/pair/me` fail closed if the certificate or reported `host_id` changes.
 
 Shipped logs and quality reports
 ---------------------------------

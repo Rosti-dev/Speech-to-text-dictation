@@ -83,4 +83,11 @@
     <string name="settings_call_excluded_clear">Ausgeschlossene Anrufer löschen</string>
     <string name="settings_call_excluded_clear_title">Ausgeschlossene Anrufer löschen?</string>
     <string name="settings_call_excluded_clear_confirm">Alle ausgeschlossenen Anrufer entfernen? Anrufe von ihnen werden wieder aufgenommen.</string>
+
+    <!-- Einstellungen: Kopplungsrolle und Berechtigungen (Kopplung v3) -->
+    <string name="settings_pair_role">Rolle: %1$s</string>
+    <string name="settings_pair_scopes">Berechtigungen: %1$s</string>
+    <string name="settings_scope_transcribe">Transkription</string>
+    <string name="settings_scope_remote_output">PC-Ausgabe</string>
+    <string name="settings_host_invalid">Gib die Host-Adresse ein, zum Beispiel https://192.168.1.50 oder 192.168.1.50</string>
 </resources>

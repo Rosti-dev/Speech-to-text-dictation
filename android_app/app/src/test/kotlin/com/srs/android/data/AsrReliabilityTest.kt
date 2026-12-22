@@ -75,7 +75,7 @@ class AsrReliabilityTest {
         retryAfter?.let { exchange.response.setHeader("Retry-After", it) }
     }
 
-    private fun api(): SrsApi = SrsApi(lazy {
+    private fun api(): SrsApi = SrsApi.forTests(lazy {
         OkHttpClient.Builder().retryOnConnectionFailure(false)
             .connectTimeout(1, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).build()
     })

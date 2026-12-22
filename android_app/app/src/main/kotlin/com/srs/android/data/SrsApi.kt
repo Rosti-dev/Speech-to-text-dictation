@@ -36,6 +36,8 @@ import kotlin.coroutines.resumeWithException
  */
 class SrsApi(
     private val clientLazy: Lazy<OkHttpClient>,
+    /** Null only in the unpinned unit-test transport; production always pins. */
+    private val pinProvider: (() -> HostPin?)?,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -43,32 +45,51 @@ class SrsApi(
         prettyPrint = false
     }
 
-    /**
-     * Longer upload timeouts for user-picked files. The host may return
-     * asr_pending before inference finishes; this is not a transcription.
-     */
-    private val longClientLazy: Lazy<OkHttpClient> = lazy {
-        clientLazy.value.newBuilder()
-            .readTimeout(600, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(600, java.util.concurrent.TimeUnit.SECONDS)
-            .callTimeout(3600, java.util.concurrent.TimeUnit.SECONDS)
-            .build()
+    private val pinnedMode: Boolean get() = pinProvider != null
+
+    // Pinned clients are cached by hostId + certPem. The lock is only held
+    // while building a client, never across a network call.
+    private val pinnedLock = Any()
+    private var pinnedKey: String? = null
+    private var pinnedCached: OkHttpClient? = null
+
+    private fun pinnedClient(pin: HostPin): OkHttpClient {
+        val key = pin.hostId + "\n" + pin.certPem
+        synchronized(pinnedLock) {
+            val cached = pinnedCached
+            if (cached != null && pinnedKey == key) return cached
+            val built = HostTls.buildPinnedClient(clientLazy.value, pin)
+            pinnedKey = key
+            pinnedCached = built
+            return built
+        }
     }
 
-    /** Normalize a user-entered host string to a URL with a scheme. */
+    /**
+     * Base client + pin for the current mode. Pinned mode fails closed when no
+     * valid host identity is stored; test mode returns the unpinned client.
+     */
+    private fun baseClient(): Pair<OkHttpClient, HostPin?> {
+        val provider = pinProvider ?: return clientLazy.value to null
+        val pin = provider() ?: throw HostIdentityException(
+            "Host is not paired. Forget the host and pair again."
+        )
+        return pinnedClient(pin) to pin
+    }
+
+    /** Normalize a user-entered host string to a URL with a scheme (test transport only). */
     private fun normalize(host: String): String =
         host.trim().let { if (it.contains("://")) it else "http://$it" }
 
     /**
-     * Returns the base URL with no trailing slash, e.g. http://192.168.1.5:9000.
+     * Returns the base URL with no trailing slash, e.g. https://192.168.1.5:9000.
      *
-     * The user may enter a bare host ("192.168.1.5"), a host with a port
-     * ("192.168.1.5:9000"), or a full URL ("http://192.168.1.5:9000/path").
-     * We never blindly append ":port" (that would produce a double port when
-     * the user already typed one); instead we parse any URL shape, then
-     * rebuild it with the configured [port] and no path/trailing slash.
+     * Paired mode uses [HostUrl.baseUrl] (HTTPS only, no cleartext fallback).
+     * The unpinned unit-test transport keeps the old http:// behavior so the
+     * loopback MockWebServer suites stay HTTP.
      */
     private fun baseUrl(host: String, port: Int): String {
+        if (pinnedMode) return HostUrl.baseUrl(host, port)
         val parsed = normalize(host).toHttpUrlOrNull()
         return if (parsed != null) {
             parsed.newBuilder()
@@ -99,19 +120,98 @@ class SrsApi(
         }
     }
 
-    // --- /pair/complete ----------------------------------------------------
-    /** Submit the PIN and persist the returned bearer token. */
-    suspend fun pair(host: String, port: Int, pin: String, deviceName: String): PairCompleteResponse {
-        val url = "${baseUrl(host, port)}/pair/complete"
+    // --- pairing v3 (method 3: matching code + host Allow, HTTPS only) -----
+    /** Result of the bootstrap /pair/begin call plus the certificate pin. */
+    data class PairBeginObserved(
+        val response: PairBeginResponse,
+        val pin: HostPin,
+        val hostSpkiB64: String,
+    )
+
+    /**
+     * POST /pair/begin on a fresh bootstrap TLS client: the self-signed host
+     * certificate is accepted for this no-credential step only, and the pin is
+     * derived from the exact leaf certificate observed on the connection.
+     */
+    suspend fun pairBegin(
+        host: String,
+        port: Int,
+        deviceName: String,
+        platform: String,
+        phoneNonceB64: String,
+        phoneEphPubB64: String,
+    ): PairBeginObserved {
+        val url = "${HostUrl.baseUrl(host, port)}/pair/begin"
+        val observer = ObservingTrustManager()
+        val client = HostTls.buildObservingClient(clientLazy.value, observer)
         val body = json.encodeToString(
-            PairCompleteRequest(pin = pin.uppercase().trim(), device_name = deviceName)
+            PairBeginRequest(
+                device_name = deviceName,
+                platform = platform,
+                phone_nonce = phoneNonceB64,
+                phone_eph_pub = phoneEphPubB64,
+            )
         ).toRequestBody(APPLICATION_JSON)
         val request = okhttp3.Request.Builder()
             .url(url)
             .post(body)
             .build()
-        val resp = run(clientLazy.value, request, url)
-        return json.decodeFromString(PairCompleteResponse.serializer(), resp)
+        val raw = runRaw(client, request, url)
+        val resp = json.decodeFromString(PairBeginResponse.serializer(), raw.body)
+        // OkHttp's Handshake.peerCertificates runs the chain through its
+        // CertificateChainCleaner, which yields an empty list when the trust
+        // manager reports no accepted issuers (our SPKI-pinning managers do,
+        // by design). Fall back to the leaf recorded by the ObservingTrustManager
+        // during this exact TLS handshake.
+        val leaf = (raw.handshake?.peerCertificates?.firstOrNull() as? java.security.cert.X509Certificate)
+            ?: observer.observed
+            ?: throw HostIdentityException("Could not verify the host certificate. Pair again.")
+        if (!HostTls.isValidAt(leaf, System.currentTimeMillis())) {
+            throw HostIdentityException(
+                "Host certificate is expired or not yet valid. Check the phone date and time, or forget the host and pair again.",
+                expired = true,
+            )
+        }
+        val pin = HostPin(HostTls.spkiSha256Hex(leaf), HostTls.certToPem(leaf))
+        if (resp.host_id != pin.hostId) {
+            throw HostIdentityException("Host identity mismatch. Start pairing again.")
+        }
+        val hostSpkiB64 = PairingCrypto.b64Url(HostTls.spkiDer(leaf))
+        return PairBeginObserved(resp, pin, hostSpkiB64)
+    }
+
+    /** Mode A /pair/complete poll on the pinned TLS connection. */
+    suspend fun pairCompleteSas(
+        host: String,
+        port: Int,
+        pin: HostPin,
+        sessionId: String,
+        claimToken: String,
+    ): PairCompletePollResponse {
+        val url = "${HostUrl.baseUrl(host, port)}/pair/complete"
+        val client = pinnedClient(pin)
+        val body = json.encodeToString(
+            PairCompleteSasRequest(session_id = sessionId, claim_token = claimToken)
+        ).toRequestBody(APPLICATION_JSON)
+        val request = okhttp3.Request.Builder()
+            .url(url)
+            .post(body)
+            .build()
+        val resp = run(client, request, url)
+        return json.decodeFromString(PairCompletePollResponse.serializer(), resp)
+    }
+
+    /** GET /pair/me with the freshly minted device bearer on the pinned TLS connection. */
+    suspend fun pairMe(token: String, host: String, port: Int, pin: HostPin): PairMeResponse {
+        val url = "${HostUrl.baseUrl(host, port)}/pair/me"
+        val client = pinnedClient(pin)
+        val request = okhttp3.Request.Builder()
+            .url(url)
+            .headers(authHeaders(token))
+            .get()
+            .build()
+        val resp = run(client, request, url)
+        return json.decodeFromString(PairMeResponse.serializer(), resp)
     }
 
     // --- /health -----------------------------------------------------------
@@ -119,32 +219,46 @@ class SrsApi(
      * Poll connectivity. Throws on non-2xx (so [HealthMonitor] can tell a 401
      * apart from a network drop) and uses a short 5s timeout so a hung host
      * doesn't stall the poller. Transport errors and cancellation also propagate.
+     * In paired mode the reported host_id must match the pinned identity.
      */
-    suspend fun health(host: String, port: Int): HealthResponse {
-        val url = "${baseUrl(host, port)}/health"
-        val req = okhttp3.Request.Builder().url(url).get().build()
-        val resp = run(quickClient(), req, url)
-        return json.decodeFromString(HealthResponse.serializer(), resp)
-    }
+    suspend fun health(host: String, port: Int): HealthResponse = healthOn(null, host, port)
 
-    suspend fun health(token: String, host: String, port: Int): HealthResponse {
+    suspend fun health(token: String, host: String, port: Int): HealthResponse =
+        healthOn(token, host, port)
+
+    private suspend fun healthOn(token: String?, host: String, port: Int): HealthResponse {
         val url = "${baseUrl(host, port)}/health"
+        val (base, pin) = baseClient()
         val req = okhttp3.Request.Builder()
             .url(url)
-            .headers(authHeaders(token))
+            .apply { if (token != null) headers(authHeaders(token)) }
             .get()
             .build()
-        val resp = run(quickClient(), req, url)
-        return json.decodeFromString(HealthResponse.serializer(), resp)
+        val resp = run(quickClient(base), req, url)
+        val decoded = json.decodeFromString(HealthResponse.serializer(), resp)
+        if (pin != null) {
+            if (decoded.host_id == null || decoded.host_id != pin.hostId) {
+                throw HostIdentityException("Host identity changed. Forget the host and pair again.")
+            }
+        }
+        return decoded
     }
 
     /** A one-off client with 5s connect/read/write/call timeouts for /health. */
-    private fun quickClient(): OkHttpClient =
-        clientLazy.value.newBuilder()
+    private fun quickClient(base: OkHttpClient): OkHttpClient =
+        base.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.SECONDS)
+            .build()
+
+    /** Longer upload timeouts for user-picked files (not a transcription). */
+    private fun longClient(base: OkHttpClient): OkHttpClient =
+        base.newBuilder()
+            .readTimeout(600, TimeUnit.SECONDS)
+            .writeTimeout(600, TimeUnit.SECONDS)
+            .callTimeout(3600, TimeUnit.SECONDS)
             .build()
 
     // --- /asr --------------------------------------------------------------
@@ -175,17 +289,20 @@ class SrsApi(
         outputDestination: String = "client",
         textFilters: Boolean = false,
         requestId: String? = null,
-    ): AsrResponse = transcribeOn(
-        client = clientLazy.value,
-        media = AUDIO_OGG,
-        token = token,
-        host = host,
-        port = port,
-        audio = audio,
-        outputDestination = outputDestination,
-        textFilters = textFilters,
-        requestId = requestId,
-    )
+    ): AsrResponse {
+        val base = baseClient().first
+        return transcribeOn(
+            client = base,
+            media = AUDIO_OGG,
+            token = token,
+            host = host,
+            port = port,
+            audio = audio,
+            outputDestination = outputDestination,
+            textFilters = textFilters,
+            requestId = requestId,
+        )
+    }
 
     /**
      * Transcribe a user-picked media file (audio or video container: mp4,
@@ -206,17 +323,20 @@ class SrsApi(
         textFilters: Boolean = false,
         requestId: String? = null,
         mediaType: String? = null,
-    ): AsrResponse = transcribeOn(
-        client = longClientLazy.value,
-        media = (mediaType ?: AudioFormats.mediaTypeFor(audio.extension)).toMediaTypeOrNull(),
-        token = token,
-        host = host,
-        port = port,
-        audio = audio,
-        outputDestination = outputDestination,
-        textFilters = textFilters,
-        requestId = requestId,
-    )
+    ): AsrResponse {
+        val base = baseClient().first
+        return transcribeOn(
+            client = longClient(base),
+            media = (mediaType ?: AudioFormats.mediaTypeFor(audio.extension)).toMediaTypeOrNull(),
+            token = token,
+            host = host,
+            port = port,
+            audio = audio,
+            outputDestination = outputDestination,
+            textFilters = textFilters,
+            requestId = requestId,
+        )
+    }
 
     /**
      * Shared /asr upload. [media] only affects the multipart content type; the
@@ -319,7 +439,8 @@ class SrsApi(
             .headers(authHeaders(token))
             .post(builder.build())
             .build()
-        val resp = run(clientLazy.value, request, url)
+        val base = baseClient().first
+        val resp = run(base, request, url)
         return json.decodeFromString(ClientLogResponse.serializer(), resp)
     }
 
@@ -363,7 +484,8 @@ class SrsApi(
             .headers(authHeaders(token))
             .post(builder.build())
             .build()
-        val resp = run(quickClient(), request, url)
+        val base = baseClient().first
+        val resp = run(quickClient(base), request, url)
         return json.decodeFromString(KeyResponse.serializer(), resp).status == "ok"
     }
 
@@ -375,33 +497,85 @@ class SrsApi(
         if (token.isBlank()) emptyMap<String, String>().toHeaders()
         else mapOf("Authorization" to "Bearer $token").toHeaders()
 
+    /** Raw HTTP result; [handshake] carries the peer certificate seen on TLS. */
+    private data class RawResponse(
+        val code: Int,
+        val body: String,
+        val handshake: okhttp3.Handshake?,
+    )
+
+    /**
+     * Map only certificate/trust failures to [HostIdentityException]. Walks the
+     * cause chain because OkHttp wraps trust failures in SSLHandshakeException:
+     * a [HostIdentityCertificateException] keeps its message and expired vs
+     * mismatch classification, and SSLPeerUnverifiedException maps to the
+     * generic identity message. Other SSL failures (plain HTTP server,
+     * protocol/cipher mismatch) stay the original IOException so callers map
+     * them to "cannot reach".
+     */
+    private fun classifyFailure(e: IOException): IOException {
+        var c: Throwable? = e
+        while (c != null) {
+            if (c is HostIdentityCertificateException) {
+                return HostIdentityException(
+                    c.message ?: "Host identity could not be verified. Forget the host and pair again.",
+                    e,
+                    expired = !c.mismatch,
+                )
+            }
+            if (c is javax.net.ssl.SSLPeerUnverifiedException) {
+                return HostIdentityException(
+                    "Host identity could not be verified. Forget the host and pair again.",
+                    e,
+                )
+            }
+            c = c.cause
+        }
+        return e
+    }
+
     /** Cancel only the local HTTP call, never assume accepted host work stopped. */
     private suspend fun run(client: OkHttpClient, req: okhttp3.Request, url: String): String =
-        suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(req)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : okhttp3.Callback {
-                override fun onFailure(call: okhttp3.Call, e: IOException) {
+        runRaw(client, req, url).body
+
+    private suspend fun runRaw(
+        client: OkHttpClient,
+        req: okhttp3.Request,
+        url: String,
+    ): RawResponse = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(req)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(classifyFailure(e))
+            }
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                try {
+                    val raw = response.use { resp ->
+                        val rawBody = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            throw HttpException(url, resp.code, rawBody, resp.header("Retry-After"))
+                        }
+                        RawResponse(resp.code, rawBody, resp.handshake)
+                    }
+                    if (continuation.isActive) continuation.resume(raw)
+                } catch (e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(classifyFailure(e))
+                } catch (e: Exception) {
                     if (continuation.isActive) continuation.resumeWithException(e)
                 }
-                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                    try {
-                        val body = response.use { resp ->
-                            val raw = resp.body?.string().orEmpty()
-                            if (!resp.isSuccessful) {
-                                throw HttpException(url, resp.code, raw, resp.header("Retry-After"))
-                            }
-                            raw
-                        }
-                        if (continuation.isActive) continuation.resume(body)
-                    } catch (e: Exception) {
-                        if (continuation.isActive) continuation.resumeWithException(e)
-                    }
-                }
-            })
-        }
+            }
+        })
+    }
 
     companion object {
+        /**
+         * Unpinned HTTP transport for loopback MockWebServer unit tests only.
+         * Production code must pass a pin provider so TLS identity is enforced.
+         */
+        fun forTests(clientLazy: Lazy<OkHttpClient>): SrsApi =
+            SrsApi(clientLazy, pinProvider = null)
+
         /** Header the host reads on POST /asr to paste the transcript locally. */
         const val OUTPUT_DESTINATION_HEADER = "X-SpeechRecognitionSystem-Output-Destination"
         /** Value of OUTPUT_DESTINATION_HEADER that makes the host paste. */
@@ -442,6 +616,20 @@ class SrsApi(
                 ?.get("code")?.jsonPrimitive?.contentOrNull
         } catch (_: Exception) { null }
 
+        /**
+         * Human-readable server detail: a plain string `detail`, or an object's
+         * `message` fallback to its `code`. Null when the body has neither.
+         */
+        val detailMessage: String? = try {
+            val detail = Json.parseToJsonElement(body).jsonObject["detail"]
+            when {
+                detail == null -> null
+                detail is kotlinx.serialization.json.JsonPrimitive -> detail.contentOrNull
+                else -> detail.jsonObject["message"]?.jsonPrimitive?.contentOrNull
+                    ?: detail.jsonObject["code"]?.jsonPrimitive?.contentOrNull
+            }
+        } catch (_: Exception) { null }
+
         val retryable: Boolean get() = code == 429 || code == 503 || code in 500..599
 
         fun retryAfterMillis(nowMs: Long = System.currentTimeMillis()): Long? {
@@ -465,4 +653,6 @@ fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .writeTimeout(60, TimeUnit.SECONDS)
     .callTimeout(150, TimeUnit.SECONDS)  // total cap; aborts hung chunks
     .retryOnConnectionFailure(true)
+    .followRedirects(false)
+    .followSslRedirects(false)
     .build()
