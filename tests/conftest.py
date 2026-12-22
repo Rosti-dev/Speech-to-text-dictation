@@ -72,13 +72,31 @@ def _never_drive_real_input(monkeypatch, tmp_path):
     monkeypatch.setattr(api_server_module._asr_jobs, "_accepting", True)
     # Never touch the real pairing store from a test. Several generic API
     # tests call get_pairing(); without this they loaded the user's real
-    # device file and ran the v1->v2 migration against it.
+    # device file.
     monkeypatch.setattr(
         api_server_module,
         "PAIRING_STORAGE_PATH",
         tmp_path / ".paired_api_clients.json",
     )
     monkeypatch.setattr(api_server_module, "_pairing", None)
+    # Never touch the user's real host identity (DPAPI/temp files). Every test
+    # gets an isolated identity path and a fresh in-process cache.
+    monkeypatch.setenv(
+        "SRS_HOST_IDENTITY_PATH", str(tmp_path / "host_identity.bin")
+    )
+    try:
+        import src.host_identity as host_identity_module
+
+        host_identity_module.reset_identity_cache()
+    except Exception:
+        pass
+    # Reset the pairing endpoint rate-limit buckets so TestClient's shared
+    # "testclient" bucket never leaks across tests.
+    for attr in ("_pair_start_hits", "_pair_begin_hits"):
+        try:
+            getattr(api_server_module, attr).clear()
+        except Exception:
+            pass
     # Never let a test scan/kill live SRS processes (the user's running app).
     # The candidate scan alone is not enough: launcher.main() also reads the
     # real .run.pid and taskkills its holder. Field report (2026-12-03): a

@@ -12,13 +12,18 @@ explicitly, and that ``is_running`` reflects the truth either way.
 
 from __future__ import annotations
 
+import json
 import socket
+import ssl
 import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from src.host import server as server_module
 from src.host.server import HostedApiServer
+from src.host_identity import get_identity
 from src.models.service import TranscriptionService
 
 
@@ -287,6 +292,226 @@ class TestSuccessfulStart:
             host.stop(timeout=3.0)
 
 
+def _tls_http_get(port: int, path: str = "/health") -> tuple[str, bytes]:
+    identity = get_identity()
+    ctx = ssl.create_default_context(cadata=identity.cert_pem)
+    ctx.check_hostname = False
+    raw = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+    tls = ctx.wrap_socket(raw, server_hostname="voxnote-host")
+    try:
+        version = tls.version()
+        tls.sendall(
+            f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Connection: close\r\n\r\n".encode("ascii")
+        )
+        chunks: list[bytes] = []
+        while True:
+            try:
+                chunk = tls.recv(65536)
+            except (socket.timeout, OSError):
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return version, b"".join(chunks)
+    finally:
+        tls.close()
+
+
+def _plain_http_raw(port: int, path: str = "/health") -> bytes:
+    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as s:
+        s.settimeout(3.0)
+        s.sendall(
+            f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Connection: close\r\n\r\n".encode("ascii")
+        )
+        chunks: list[bytes] = []
+        while True:
+            try:
+                chunk = s.recv(65536)
+            except (socket.timeout, ConnectionResetError, OSError):
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+
+class TestTlsConfiguration:
+    def test_build_config_forwards_ssl_and_enforces_min_tls(self):
+        import uvicorn
+
+        cfg = server_module._build_uvicorn_config(
+            uvicorn,
+            lambda *args: None,
+            "127.0.0.1",
+            0,
+            "warning",
+            ssl_certfile="C:/tmp/cert.pem",
+            ssl_keyfile="C:/tmp/key.pem",
+        )
+        assert cfg.ssl_certfile == "C:/tmp/cert.pem"
+        assert cfg.ssl_keyfile == "C:/tmp/key.pem"
+        assert cfg.ssl_version == ssl.PROTOCOL_TLS_SERVER
+
+    def test_build_config_fails_closed_without_ssl_support(self):
+        class FakeConfig:
+            def __init__(
+                self,
+                app,
+                host,
+                port,
+                log_level=None,
+                access_log=None,
+                lifespan=None,
+                log_config=None,
+            ):
+                self.app = app
+
+        class FakeConfigModule:
+            LOGGING_CONFIG = {
+                "formatters": {"default": {}, "access": {}},
+            }
+
+        class FakeUvicorn:
+            Config = FakeConfig
+            config = FakeConfigModule()
+
+        with pytest.raises(server_module.HostUnavailableError):
+            server_module._build_uvicorn_config(
+                FakeUvicorn,
+                lambda *args: None,
+                "127.0.0.1",
+                0,
+                "warning",
+                ssl_certfile="cert.pem",
+                ssl_keyfile="key.pem",
+            )
+
+    def test_build_config_requires_both_ssl_paths(self):
+        import uvicorn
+
+        with pytest.raises(server_module.HostUnavailableError):
+            server_module._build_uvicorn_config(
+                uvicorn,
+                lambda *args: None,
+                "127.0.0.1",
+                0,
+                "warning",
+                ssl_certfile="cert.pem",
+            )
+
+    def test_failed_config_closes_materialized_tls_files(self, monkeypatch):
+        captured: dict = {}
+
+        def fake_build(
+            uvicorn_module,
+            app,
+            host,
+            port,
+            log_level,
+            ssl_certfile=None,
+            ssl_keyfile=None,
+        ):
+            captured["cert"] = ssl_certfile
+            captured["key"] = ssl_keyfile
+            raise server_module.HostUnavailableError("simulated no TLS")
+
+        monkeypatch.setattr(server_module, "_build_uvicorn_config", fake_build)
+        public_port = _grab_free_port()
+        admin_port = _grab_free_port()
+        host = HostedApiServer()
+        try:
+            with pytest.raises(server_module.HostUnavailableError):
+                host.start(
+                    service=_make_service(),
+                    host="127.0.0.1",
+                    port=public_port,
+                    log_level="warning",
+                    admin_host="127.0.0.1",
+                    admin_port=admin_port,
+                )
+            assert captured["cert"] and captured["key"]
+            assert not Path(captured["cert"]).exists()
+            assert not Path(captured["key"]).exists()
+            assert host._ssl_certfile is None
+            assert host._ssl_keyfile is None
+            assert host.is_running is False
+        finally:
+            host.stop(timeout=2.0)
+
+
+class TestHostedTls:
+    def test_public_endpoint_is_https_and_negotiates_tls12_plus(self):
+        public_port = _grab_free_port()
+        admin_port = _grab_free_port()
+        host = HostedApiServer()
+        try:
+            host.start(
+                service=_make_service(),
+                host="127.0.0.1",
+                port=public_port,
+                log_level="warning",
+                admin_host="127.0.0.1",
+                admin_port=admin_port,
+            )
+            assert host.endpoint == f"https://127.0.0.1:{public_port}"
+            assert host.admin_endpoint == f"http://127.0.0.1:{admin_port}"
+            certfile = host._ssl_certfile
+            keyfile = host._ssl_keyfile
+            assert certfile and Path(certfile).is_file()
+            assert keyfile and Path(keyfile).is_file()
+
+            version, response = _tls_http_get(public_port, "/health")
+            assert version in ("TLSv1.2", "TLSv1.3")
+            assert response.startswith(b"HTTP/1.1 200")
+            head, body = response.split(b"\r\n\r\n", 1)
+            payload = json.loads(body.decode("utf-8"))
+            assert payload["host_id"] == get_identity().host_id
+
+            # Plain HTTP against the public port must not produce an HTTP response.
+            plain = _plain_http_raw(public_port, "/health")
+            assert not plain.startswith(b"HTTP/")
+
+            # Admin surface stays loopback plain HTTP.
+            admin_plain = _plain_http_raw(admin_port, "/pair/devices")
+            assert admin_plain.startswith(b"HTTP/1.1 200")
+        finally:
+            host.stop(timeout=3.0)
+        assert host.endpoint == ""
+        assert host._ssl_certfile is None
+        assert not Path(certfile).exists()
+        assert not Path(keyfile).exists()
+
+    def test_watchdog_restart_keeps_tls(self):
+        public_port = _grab_free_port()
+        admin_port = _grab_free_port()
+        host = HostedApiServer()
+        try:
+            host.start(
+                service=_make_service(),
+                host="127.0.0.1",
+                port=public_port,
+                log_level="warning",
+                admin_host="127.0.0.1",
+                admin_port=admin_port,
+            )
+            certfile = host._ssl_certfile
+            old_thread = host._public_thread
+            host._public_server.should_exit = True
+            old_thread.join(timeout=5.0)
+            assert not old_thread.is_alive()
+
+            assert host._restart_worker("public") is True
+            assert host._ssl_certfile == certfile
+            assert Path(certfile).is_file()
+            version, response = _tls_http_get(public_port, "/health")
+            assert version in ("TLSv1.2", "TLSv1.3")
+            assert response.startswith(b"HTTP/1.1 200")
+        finally:
+            host.stop(timeout=3.0)
+
+
 class TestWorkerWatchdog:
     """A dead uvicorn worker used to leave port 9000 permanently closed
     while the app lived on -- clients got connection-refused forever.
@@ -347,6 +572,32 @@ class TestWorkerWatchdog:
             assert revived, "watchdog did not revive the dead public worker"
         finally:
             host.stop(timeout=3.0)
+
+    def test_run_api_standalone_uses_materialized_https_files(self, monkeypatch):
+        import run as run_module
+        import uvicorn
+
+        captured: dict = {}
+
+        def fake_run(app, **kwargs):
+            captured["app"] = app
+            captured.update(kwargs)
+            cert_path = Path(kwargs["ssl_certfile"])
+            key_path = Path(kwargs["ssl_keyfile"])
+            identity = get_identity()
+            assert cert_path.is_file()
+            assert key_path.is_file()
+            assert cert_path.read_text(encoding="ascii") == identity.cert_pem
+            assert key_path.read_text(encoding="ascii") == identity.key_pem
+            captured["cert_path"] = cert_path
+            captured["key_path"] = key_path
+
+        monkeypatch.setattr(uvicorn, "run", fake_run)
+        run_module._run_api("127.0.0.1", 9000)
+        assert captured["app"] == "src.api_server:app"
+        assert captured["ssl_version"] == ssl.PROTOCOL_TLS_SERVER
+        assert not captured["cert_path"].exists()
+        assert not captured["key_path"].exists()
 
     def test_restart_budget_exhausted_short_circuits(self) -> None:
         host = HostedApiServer()

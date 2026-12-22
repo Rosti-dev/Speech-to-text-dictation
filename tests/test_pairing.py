@@ -11,8 +11,12 @@ Coverage:
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import logging
+import os
+import secrets
 import tempfile
 import threading
 import time
@@ -32,12 +36,17 @@ from src.api_server import (
     _paste_on_host,
     set_external_service,
 )
+from src.host_identity import HostIdentity, get_identity, reset_identity_cache
 from src.pairing import (
     DEFAULT_PIN_MAX_ATTEMPTS,
     DEFAULT_PIN_TTL_SECONDS,
     PAIRING_STORE_VERSION,
+    SAS_CODE_LENGTH,
     PairingError,
     PairingManager,
+    PairingProtocolError,
+    b64url_encode,
+    compute_sas_code,
     is_loopback_host,
 )
 
@@ -105,9 +114,10 @@ def mocked_service(monkeypatch):
 def client(pairing_store, mocked_service) -> Iterator[TestClient]:
     """Yield a FastAPI TestClient with reset state per test."""
     api_server.set_api_key(None)
-    # Reset the pairing-start rate-limit table so the default-bucket IP
+    # Reset the pairing-start/begin rate-limit tables so the default-bucket IP
     # (TestClient reports "testclient") does not leak state across tests.
     api_server._pair_start_hits.clear()
+    api_server._pair_begin_hits.clear()
     # Reset the retry-dedupe cache: every test posts the same synthetic
     # WAV bytes, which the content-hash dedupe would otherwise treat as
     # a retry of the previous test's upload.
@@ -116,7 +126,82 @@ def client(pairing_store, mocked_service) -> Iterator[TestClient]:
         yield tc
     api_server.set_api_key(None)
     api_server._pair_start_hits.clear()
+    api_server._pair_begin_hits.clear()
     api_server._reset_asr_dedupe()
+
+
+def _deterministic_spki(seed_hex: str) -> tuple[bytes, str]:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.derive_private_key(int(seed_hex, 16), ec.SECP256R1())
+    der = key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return der, b64url_encode(der)
+
+
+_PHONE_EPH_DER, _PHONE_EPH_B64 = _deterministic_spki("11" * 32)
+_HOST_EPH_DER, _HOST_EPH_B64 = _deterministic_spki("22" * 32)
+_HOST_IDENTITY_SPKI_DER, _HOST_IDENTITY_SPKI_B64 = _deterministic_spki(
+    "33" * 32
+)
+
+# Contract test vector (pairing v3 SAS code). The Android implementation must
+# reuse these exact inputs and expect the same code.
+SAS_TEST_VECTOR = {
+    "session_id": "0123456789abcdef0123456789abcdef",
+    "role": "guest",
+    "phone_nonce": b64url_encode(
+        bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    ),
+    "host_nonce": b64url_encode(
+        bytes.fromhex("101112131415161718191a1b1c1d1e1f")
+    ),
+    "phone_eph_pub": _PHONE_EPH_B64,
+    "host_eph_pub": _HOST_EPH_B64,
+    "host_spki_der_b64url": _HOST_IDENTITY_SPKI_B64,
+    "host_spki_der_hex": _HOST_IDENTITY_SPKI_DER.hex(),
+    "expected_code": "XCRT-JV53-K3PK",
+}
+
+
+def _make_phone_claim(
+    device_name: str = "Pixel",
+    platform: str = "android",
+    phone_key=None,
+    nonce: Optional[bytes] = None,
+) -> tuple[dict, object, bytes]:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    if phone_key is None:
+        phone_key = ec.generate_private_key(ec.SECP256R1())
+    if nonce is None:
+        nonce = os.urandom(16)
+    spki = phone_key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    payload = {
+        "device_name": device_name,
+        "platform": platform,
+        "phone_nonce": b64url_encode(nonce),
+        "phone_eph_pub": b64url_encode(spki),
+    }
+    return payload, phone_key, nonce
+
+
+class _FakeClock:
+    def __init__(self, start: float = 1_000_000.0) -> None:
+        self.now = float(start)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += float(seconds)
 
 
 def _classify_request(client_host: Optional[str]) -> Request:
@@ -382,14 +467,13 @@ class TestCompleteByPin:
             manager.complete_pairing_by_pin(pin="123456", device_name="X")
         assert manager.list_devices() == []
 
-    def test_wrong_pin_locks_all_active_sessions(
+    def test_wrong_pin_locks_active_session_and_old_session_is_cancelled(
         self, tmp_path: Path
     ) -> None:
-        """Brute-force protection: a wrong PIN-only guess must lock out
-        every active session, not just one. With multiple hosts/users
-        initiating pairings, an attacker cannot iterate the PIN space by
-        picking a new session id per attempt - they all share the
-        attempts counter on a wrong guess."""
+        """Pairing v3 allows one live session at a time: starting s2
+        cancels s1. Wrong PIN-only guesses bump/evict the created session;
+        the cancelled terminal session stays for retention but cannot be
+        completed."""
         m = PairingManager(
             storage_path=tmp_path / "store.json",
             pin_ttl_seconds=120,
@@ -397,22 +481,23 @@ class TestCompleteByPin:
         )
         s1 = m.start_pairing(name_hint="alice")
         s2 = m.start_pairing(name_hint="bob")
+        assert m.get_session_status(s1["session_id"])["state"] == "cancelled"
+        assert m.get_session_status(s2["session_id"])["state"] == "created"
 
-        # Two wrong guesses (one per session) push both past the cap of
-        # 3 if the attempts are aggregated - but the design is
-        # per-session: each wrong guess increments every active session.
-        # With max_attempts=3, a single wrong guess bumps both sessions
-        # to 1; a second bumps them to 2; a third bumps them to 3 and
-        # evicts them. Verify the eviction after max_attempts wrong
-        # PIN-only calls.
+        # Attempts only count against the live created session.
         for _ in range(3):
             with pytest.raises(PairingError, match="Invalid PIN"):
                 m.complete_pairing_by_pin(pin="000000", device_name="X")
 
-        # Both sessions must now be evicted: the lockout applies to all
-        # active sessions, not just one.
-        assert s1["session_id"] not in m._sessions
         assert s2["session_id"] not in m._sessions
+        # s1 is terminal (cancelled) and retained, but PIN completion fails.
+        assert m.get_session_status(s1["session_id"])["state"] == "cancelled"
+        with pytest.raises((PairingError, PairingProtocolError)):
+            m.complete_pairing(
+                session_id=s1["session_id"],
+                pin=s1["pin"],
+                device_name="X",
+            )
 
     def test_token_returned_only_once(self, manager: PairingManager) -> None:
         started = manager.start_pairing()
@@ -602,14 +687,20 @@ class TestPersistence:
 
     def test_invalid_device_entries_skipped(self, tmp_path: Path) -> None:
         path = tmp_path / "store.json"
-        # Mix valid + invalid records; the invalid ones should be skipped
-        # but the valid one should be loaded.
+        # Mix valid + invalid records in a current v3 store; the invalid ones
+        # should be skipped but the valid one should be loaded.
         path.write_text(
             json.dumps(
                 {
-                    "version": 1,
+                    "version": PAIRING_STORE_VERSION,
                     "devices": [
-                        {"device_id": "ok", "name": "x", "token_hash": "abc"},
+                        {
+                            "device_id": "ok",
+                            "name": "x",
+                            "token_hash": "abc",
+                            "paired_at": 1.0,
+                            "confirmed_at": 1.0,
+                        },
                         {"name": "missing-id"},
                         "not-a-dict",
                     ],
@@ -640,27 +731,26 @@ class TestPersistence:
 
 
 class TestConcurrency:
-    def test_concurrent_pairing_isolates_sessions(
+    def test_concurrent_starts_leave_single_active_session(
         self, manager: PairingManager
     ) -> None:
-        # Two threads pairing two different devices concurrently; the
-        # cross-attempt counter must not bleed between sessions.
+        # Pairing v3 has one live session at a time. Concurrent /pair/start
+        # calls must not crash or corrupt state; exactly one created session
+        # survives (others are cancelled) and can be paired.
         results: list = []
         errors: list = []
+        lock = threading.Lock()
 
-        def pair(name: str) -> None:
+        def start() -> None:
             try:
-                s = manager.start_pairing()
-                d, t = manager.complete_pairing(
-                    session_id=s["session_id"],
-                    pin=s["pin"],
-                    device_name=name,
-                )
-                results.append((d, t))
+                result = manager.start_pairing()
+                with lock:
+                    results.append(result)
             except Exception as exc:  # noqa: BLE001
-                errors.append(exc)
+                with lock:
+                    errors.append(exc)
 
-        threads = [threading.Thread(target=pair, args=(f"Laptop {i}",)) for i in range(8)]
+        threads = [threading.Thread(target=start) for _ in range(8)]
         for t in threads:
             t.start()
         for t in threads:
@@ -668,10 +758,20 @@ class TestConcurrency:
 
         assert not errors
         assert len(results) == 8
-        tokens = {tok for _, tok in results}
-        assert len(tokens) == 8
-        for device_id, token in results:
-            assert manager.validate_bearer(token) == device_id
+        live = [
+            s
+            for s in manager._sessions.values()
+            if manager.get_session_status(s.session_id)["state"] == "created"
+        ]
+        assert len(live) == 1
+        survivor_id = live[0].session_id
+        survivor = next(r for r in results if r["session_id"] == survivor_id)
+        device_id, token = manager.complete_pairing(
+            session_id=survivor_id,
+            pin=survivor["pin"],
+            device_name="Laptop",
+        )
+        assert manager.validate_bearer(token) == device_id
 
 
 # ---------------------------------------------------------------------------
@@ -1200,85 +1300,84 @@ class TestPairBootstrap:
         assert missing.status_code == 401
         send_key.assert_not_called()
 
-    def test_v1_devices_are_migrated_but_new_devices_start_denied(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("legacy_version", [1, 2])
+    def test_legacy_store_refused_without_rewrite(
+        self, tmp_path: Path, legacy_version: int
     ) -> None:
-        import hashlib
-
+        """v1/v2 stores load zero devices, old tokens are invalid, and the
+        file is not rewritten on read/list/validate. No migration exists."""
         path = tmp_path / "store.json"
-        path.write_text(
-            json.dumps(
+        old_token = b"old-token"
+        payload = {
+            "version": legacy_version,
+            "devices": [
                 {
-                    "version": 1,
-                    "devices": [
-                        {
-                            "device_id": "old-device",
-                            "name": "Old Laptop",
-                            "token_hash": hashlib.sha256(b"old-token").hexdigest(),
-                            "paired_at": 1.0,
-                        }
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
-        manager = PairingManager(storage_path=path)
-        manager.migrate_remote_output_v2(allow_existing=True)
-        assert manager.device_allows_remote_host_output("old-device") is True
+                    "device_id": "old-device",
+                    "name": "Old Laptop",
+                    "token_hash": hashlib.sha256(old_token).hexdigest(),
+                    "paired_at": 1.0,
+                    "allow_remote_host_output": True,
+                },
+                {
+                    "device_id": "old-b",
+                    "name": "Old Laptop B",
+                    "token_hash": hashlib.sha256(b"token-b").hexdigest(),
+                    "paired_at": 2.0,
+                    "revoked": False,
+                },
+            ],
+        }
+        raw = json.dumps(payload, indent=2).encode("utf-8")
+        path.write_bytes(raw)
 
-        reloaded = PairingManager(storage_path=path)
-        assert reloaded.list_devices()[0]["allow_remote_host_output"] is True
-        started = reloaded.start_pairing()
-        new_id, _ = reloaded.complete_pairing(
+        manager = PairingManager(storage_path=path)
+        assert not hasattr(manager, "migrate_remote_output_v2")
+        assert manager.list_devices() == []
+        assert manager.validate_bearer("old-token") is None
+        assert manager.device_allowed_by_token("old-token") is None
+        assert manager.device_allows_remote_host_output("old-device") is False
+        assert manager.set_device_remote_host_output("old-device", True) is False
+        manager.reload_devices()
+        assert manager.list_devices() == []
+        # Reading/listing/validating a legacy store never rewrites it.
+        assert path.read_bytes() == raw
+
+        # Explicit pairing mutation later replaces it with a v3 store that
+        # contains only the new device; legacy devices are never promoted.
+        started = manager.start_pairing()
+        new_id, new_token = manager.complete_pairing(
             session_id=started["session_id"],
             pin=started["pin"],
             device_name="New Laptop",
         )
-        assert reloaded.device_allows_remote_host_output(new_id) is False
+        assert manager.validate_bearer(new_token) == new_id
+        assert manager.validate_bearer("old-token") is None
+        assert manager.device_allows_remote_host_output(new_id) is False
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["version"] == PAIRING_STORE_VERSION
+        assert [d["device_id"] for d in saved["devices"]] == [new_id]
 
-    def test_v1_migration_does_not_promote_multiple_devices(
-        self, tmp_path: Path
+    def test_new_device_role_defaults_for_remote_output(
+        self, manager: PairingManager
     ) -> None:
-        """Ambiguous multi-device stores grant nothing; approval is explicit."""
-        import hashlib
-
-        path = tmp_path / "store.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "devices": [
-                        {
-                            "device_id": "old-a",
-                            "name": "Old Laptop A",
-                            "token_hash": hashlib.sha256(b"token-a").hexdigest(),
-                            "paired_at": 1.0,
-                        },
-                        {
-                            "device_id": "old-b",
-                            "name": "Old Laptop B",
-                            "token_hash": hashlib.sha256(b"token-b").hexdigest(),
-                            "paired_at": 2.0,
-                        },
-                    ],
-                }
-            ),
-            encoding="utf-8",
+        guest = manager.start_pairing(role="guest")
+        guest_id, _ = manager.complete_pairing(
+            session_id=guest["session_id"],
+            pin=guest["pin"],
+            device_name="Guest Laptop",
         )
-        manager = PairingManager(storage_path=path)
-        manager.migrate_remote_output_v2(allow_existing=True)
-        assert manager.device_allows_remote_host_output("old-a") is False
-        assert manager.device_allows_remote_host_output("old-b") is False
-
-        reloaded = PairingManager(storage_path=path)
-        assert all(
-            d["allow_remote_host_output"] is False
-            for d in reloaded.list_devices()
+        assert manager.device_allows_remote_host_output(guest_id) is False
+        owner = manager.start_pairing(role="owner")
+        owner_id, _ = manager.complete_pairing(
+            session_id=owner["session_id"],
+            pin=owner["pin"],
+            device_name="Owner Laptop",
         )
-        # Explicit per-device approval still works.
-        assert reloaded.set_device_remote_host_output("old-a", True) is True
-        assert reloaded.device_allows_remote_host_output("old-a") is True
-        assert reloaded.device_allows_remote_host_output("old-b") is False
+        assert manager.device_allows_remote_host_output(owner_id) is True
+        listed = {d["device_id"]: d for d in manager.list_devices()}
+        assert listed[guest_id]["role"] == "guest"
+        assert listed[owner_id]["role"] == "owner"
+        assert listed[guest_id]["confirmed_at"] is None
 
     def test_concurrent_host_output_serializes_history(self, monkeypatch) -> None:
         monkeypatch.setattr(api_server.config.output, "clipboard_restore_delay", 0)
@@ -1973,10 +2072,19 @@ class TestSplitPortArchitecture:
 
     def test_public_app_exposes_only_public_routes(self) -> None:
         paths = self._route_paths(api_server.public_app)
-        for required in ("/health", "/asr", "/v1/audio/transcriptions",
-                         "/pair/start", "/pair/complete"):
+        for required in (
+            "/health",
+            "/asr",
+            "/v1/audio/transcriptions",
+            "/pair/begin",
+            "/pair/complete",
+            "/pair/me",
+        ):
             assert required in paths, f"public_app missing {required}"
         for forbidden in (
+            "/pair/start",
+            "/pair/session/{session_id}",
+            "/pair/session/{session_id}/decision",
             "/pair/devices",
             "/pair/devices/{device_id}",
             "/model/switch",
@@ -1986,21 +2094,40 @@ class TestSplitPortArchitecture:
     def test_admin_app_exposes_only_admin_routes(self) -> None:
         paths = self._route_paths(api_server.admin_app)
         for required in (
+            "/pair/start",
+            "/pair/session/{session_id}",
+            "/pair/session/{session_id}/decision",
             "/pair/devices",
             "/pair/devices/{device_id}",
             "/model/switch",
         ):
             assert required in paths, f"admin_app missing {required}"
-        for forbidden in ("/health", "/asr", "/v1/audio/transcriptions",
-                          "/pair/start", "/pair/complete"):
+        for forbidden in (
+            "/health",
+            "/asr",
+            "/v1/audio/transcriptions",
+            "/pair/begin",
+            "/pair/complete",
+            "/pair/me",
+        ):
             assert forbidden not in paths, f"admin_app leaks {forbidden}"
 
     def test_combined_app_exposes_everything(self) -> None:
         paths = self._route_paths(api_server.app)
-        for required in ("/health", "/asr", "/v1/audio/transcriptions",
-                         "/pair/start", "/pair/complete",
-                         "/pair/devices", "/pair/devices/{device_id}",
-                         "/model/switch"):
+        for required in (
+            "/health",
+            "/asr",
+            "/v1/audio/transcriptions",
+            "/pair/begin",
+            "/pair/complete",
+            "/pair/me",
+            "/pair/start",
+            "/pair/session/{session_id}",
+            "/pair/session/{session_id}/decision",
+            "/pair/devices",
+            "/pair/devices/{device_id}",
+            "/model/switch",
+        ):
             assert required in paths, f"combined app missing {required}"
 
 
@@ -2216,3 +2343,1018 @@ class TestHostHistorySessionCombining:
         finally:
             self._reset()
         assert [e.text for e in mgr.get_recent(10)] == ["hello", "world"]
+
+
+# ---------------------------------------------------------------------------
+# Pairing v3: SAS test vector, state machine, roles, confirmation
+# ---------------------------------------------------------------------------
+
+
+class TestSasTestVector:
+    def test_contract_vector_matches_expected_code(self):
+        v = SAS_TEST_VECTOR
+        host_spki = bytes.fromhex(v["host_spki_der_hex"])
+        assert b64url_encode(host_spki) == v["host_spki_der_b64url"]
+        code = compute_sas_code(
+            session_id=v["session_id"],
+            role=v["role"],
+            phone_nonce_b64=v["phone_nonce"],
+            host_nonce_b64=v["host_nonce"],
+            phone_eph_pub_b64=v["phone_eph_pub"],
+            host_eph_pub_b64=v["host_eph_pub"],
+            host_spki_der=host_spki,
+        )
+        assert code == v["expected_code"]
+        assert len(code.replace("-", "")) == SAS_CODE_LENGTH
+        assert len(code) == 14
+        parts = code.split("-")
+        assert [len(p) for p in parts] == [4, 4, 4]
+        for part in parts:
+            assert all(ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" for ch in part)
+
+    def test_role_is_bound_into_code(self):
+        v = SAS_TEST_VECTOR
+        host_spki = bytes.fromhex(v["host_spki_der_hex"])
+        guest = compute_sas_code(
+            v["session_id"],
+            "guest",
+            v["phone_nonce"],
+            v["host_nonce"],
+            v["phone_eph_pub"],
+            v["host_eph_pub"],
+            host_spki,
+        )
+        owner = compute_sas_code(
+            v["session_id"],
+            "owner",
+            v["phone_nonce"],
+            v["host_nonce"],
+            v["phone_eph_pub"],
+            v["host_eph_pub"],
+            host_spki,
+        )
+        assert guest != owner
+
+
+def _sas_manager(
+    tmp_path: Path, *, ttl: int = 120, clock: Optional[_FakeClock] = None
+) -> PairingManager:
+    return PairingManager(
+        storage_path=tmp_path / "sas_store.json",
+        pin_ttl_seconds=ttl,
+        time_fn=clock,
+    )
+
+
+def _assert_protocol_error(exc_info, status: int, code: str) -> None:
+    assert exc_info.value.status == status, exc_info.value
+    assert exc_info.value.code == code, exc_info.value
+
+
+class TestSasStateMachine:
+    def test_begin_without_session_is_pair_no_session(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        payload, _, _ = _make_phone_claim()
+        with pytest.raises(PairingProtocolError) as ei:
+            m.begin_pairing(
+                payload["device_name"],
+                payload["platform"],
+                payload["phone_nonce"],
+                payload["phone_eph_pub"],
+            )
+        _assert_protocol_error(ei, 409, "pair_no_session")
+
+    def test_begin_binds_claim_and_computes_sas_code(
+        self, manager: PairingManager
+    ) -> None:
+        started = manager.start_pairing(role="guest")
+        status_before = manager.get_session_status(started["session_id"])
+        assert status_before["state"] == "created"
+        assert status_before["code"] is None
+
+        payload, _, _ = _make_phone_claim(device_name="Pixel 9", platform="android")
+        result = manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+            source_ip="192.0.2.50",
+        )
+        identity = get_identity()
+        assert result["session_id"] == started["session_id"]
+        assert result["role"] == "guest"
+        assert result["host_id"] == identity.host_id
+        assert len(result["host_nonce"]) <= 24
+        assert result["host_eph_pub"].startswith("MFkw")
+        assert result["claim_token"]
+
+        session = manager._sessions[started["session_id"]]
+        # Received wire strings are stored verbatim and hashed verbatim.
+        assert session.phone_nonce == payload["phone_nonce"]
+        assert session.phone_eph_pub == payload["phone_eph_pub"]
+        assert session.claim_token_hash == hashlib.sha256(
+            result["claim_token"].encode("utf-8")
+        ).hexdigest()
+        assert not hasattr(session, "claim_token")
+        assert result["claim_token"] not in json.dumps(
+            session.__dict__, default=str
+        )
+
+        status = manager.get_session_status(started["session_id"])
+        assert status["state"] == "claimed"
+        assert status["device_name"] == "Pixel 9"
+        assert status["platform"] == "android"
+        assert status["source_ip"] == "192.0.2.50"
+        assert status["phone_confirmed"] is False
+        assert status["host_id"] == identity.host_id
+        expected_code = compute_sas_code(
+            started["session_id"],
+            "guest",
+            payload["phone_nonce"],
+            result["host_nonce"],
+            payload["phone_eph_pub"],
+            result["host_eph_pub"],
+            identity.spki_der,
+        )
+        assert status["code"] == expected_code
+
+    def test_second_begin_while_claimed_returns_409(
+        self, manager: PairingManager
+    ) -> None:
+        manager.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        payload2, _, _ = _make_phone_claim(device_name="Other")
+        with pytest.raises(PairingProtocolError) as ei:
+            manager.begin_pairing(
+                payload2["device_name"],
+                payload2["platform"],
+                payload2["phone_nonce"],
+                payload2["phone_eph_pub"],
+            )
+        _assert_protocol_error(ei, 409, "pair_session_claimed")
+
+    @pytest.mark.parametrize(
+        "mutator",
+        [
+            lambda p: p.update(device_name=""),
+            lambda p: p.update(device_name="   "),
+            lambda p: p.update(device_name="x" * 65),
+            lambda p: p.update(device_name=None),
+            lambda p: p.update(platform="plan9"),
+            lambda p: p.update(phone_nonce=p["phone_nonce"] + "="),
+            lambda p: p.update(phone_nonce="+" + p["phone_nonce"][1:]),
+            lambda p: p.update(phone_nonce=b64url_encode(b"short")),
+            lambda p: p.update(
+                phone_nonce=
+                # canonical for 16 bytes ends in 'w'; 'x' decodes identically
+                # but is non-canonical (spare bits set).
+                p["phone_nonce"][:-1] + "x"
+            ),
+            lambda p: p.update(phone_eph_pub="AAAA"),
+            lambda p: p.update(phone_eph_pub=p["phone_eph_pub"] + "="),
+        ],
+    )
+    def test_begin_invalid_schema_returns_400(
+        self, manager: PairingManager, mutator
+    ) -> None:
+        manager.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        mutator(payload)
+        with pytest.raises(PairingProtocolError) as ei:
+            manager.begin_pairing(
+                payload["device_name"],
+                payload["platform"],
+                payload["phone_nonce"],
+                payload["phone_eph_pub"],
+            )
+        _assert_protocol_error(ei, 400, "pair_invalid_claim")
+
+    def test_begin_rejects_non_p256_key(self, manager: PairingManager) -> None:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        manager.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        key384 = ec.generate_private_key(ec.SECP384R1())
+        der = key384.public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        payload["phone_eph_pub"] = b64url_encode(der)
+        with pytest.raises(PairingProtocolError) as ei:
+            manager.begin_pairing(
+                payload["device_name"],
+                payload["platform"],
+                payload["phone_nonce"],
+                payload["phone_eph_pub"],
+            )
+        _assert_protocol_error(ei, 400, "pair_invalid_claim")
+
+    def test_begin_after_expiry_returns_410(self, tmp_path: Path) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=10, clock=clock)
+        m.start_pairing()
+        clock.advance(11)
+        payload, _, _ = _make_phone_claim()
+        with pytest.raises(PairingProtocolError) as ei:
+            m.begin_pairing(
+                payload["device_name"],
+                payload["platform"],
+                payload["phone_nonce"],
+                payload["phone_eph_pub"],
+            )
+        _assert_protocol_error(ei, 410, "pair_expired")
+
+    def test_complete_created_session_not_claimed(
+        self, manager: PairingManager
+    ) -> None:
+        started = manager.start_pairing()
+        with pytest.raises(PairingProtocolError) as ei:
+            manager.complete_pairing_sas(started["session_id"], "anything")
+        _assert_protocol_error(ei, 409, "pair_not_claimed")
+
+    def test_complete_wrong_or_unknown_claim_returns_403(
+        self, manager: PairingManager
+    ) -> None:
+        started = manager.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        begun = manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        for sid, token in (
+            (started["session_id"], "wrong-token"),
+            (started["session_id"], ""),
+            ("0" * 32, begun["claim_token"]),
+        ):
+            with pytest.raises(PairingProtocolError) as ei:
+                manager.complete_pairing_sas(sid, token)
+            _assert_protocol_error(ei, 403, "pair_invalid_claim")
+
+    def test_full_sas_flow_allow_mints_once_and_poll_is_idempotent(
+        self, manager: PairingManager
+    ) -> None:
+        started = manager.start_pairing(role="guest")
+        payload, _, _ = _make_phone_claim(
+            device_name="Pixel 9", platform="android"
+        )
+        begun = manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        sid = started["session_id"]
+        claim = begun["claim_token"]
+
+        first = manager.complete_pairing_sas(sid, claim)
+        assert first == {"status": "pending", "session_id": sid, "role": "guest"}
+        assert manager.get_session_status(sid)["state"] == "phone_confirmed"
+        assert manager.get_session_status(sid)["phone_confirmed"] is True
+        # Re-poll before Allow stays pending.
+        assert manager.complete_pairing_sas(sid, claim)["status"] == "pending"
+
+        allowed = manager.decide_pairing(sid, True)
+        assert allowed["state"] == "approved"
+        assert manager.get_session_status(sid)["state"] == "approved"
+
+        approved = manager.complete_pairing_sas(sid, claim)
+        assert approved["status"] == "approved"
+        assert approved["device_id"]
+        assert approved["token"]
+        assert approved["name"] == "Pixel 9"
+        assert approved["role"] == "guest"
+        assert approved["host_id"] == get_identity().host_id
+        assert manager.get_session_status(sid)["state"] == "consumed"
+
+        # Repeating the poll returns the exact same token response.
+        again = manager.complete_pairing_sas(sid, claim)
+        assert again == approved
+        assert manager.validate_bearer(approved["token"]) == approved["device_id"]
+        devices = manager.list_devices()
+        assert len(devices) == 1
+        d = devices[0]
+        assert d["role"] == "guest"
+        assert d["platform"] == "android"
+        assert d["confirmed_at"] is None
+        assert d["allow_remote_host_output"] is False
+        assert "token_hash" not in d and "token" not in d
+
+    def test_allow_before_phone_confirmed_returns_409(
+        self, manager: PairingManager
+    ) -> None:
+        started = manager.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        with pytest.raises(PairingProtocolError) as ei:
+            manager.decide_pairing(started["session_id"], True)
+        _assert_protocol_error(ei, 409, "pair_not_confirmed")
+
+    def test_deny_flow_returns_pair_denied(self, manager: PairingManager) -> None:
+        started = manager.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        begun = manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        sid = started["session_id"]
+        manager.complete_pairing_sas(sid, begun["claim_token"])
+        denied = manager.decide_pairing(sid, False)
+        assert denied["state"] == "denied"
+        with pytest.raises(PairingProtocolError) as ei:
+            manager.complete_pairing_sas(sid, begun["claim_token"])
+        _assert_protocol_error(ei, 403, "pair_denied")
+        assert manager.list_devices() == []
+
+    def test_expiry_fails_complete_and_decision_410(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=10, clock=clock)
+        started = m.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        begun = m.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        clock.advance(11)
+        with pytest.raises(PairingProtocolError) as ei:
+            m.complete_pairing_sas(started["session_id"], begun["claim_token"])
+        _assert_protocol_error(ei, 410, "pair_expired")
+        with pytest.raises(PairingProtocolError) as ei2:
+            m.decide_pairing(started["session_id"], True)
+        _assert_protocol_error(ei2, 410, "pair_expired")
+
+    def test_new_start_cancels_previous_claim(
+        self, manager: PairingManager
+    ) -> None:
+        s1 = manager.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        begun = manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        s2 = manager.start_pairing()
+        assert manager.get_session_status(s1["session_id"])["state"] == "cancelled"
+        assert manager.get_session_status(s2["session_id"])["state"] == "created"
+        with pytest.raises(PairingProtocolError) as ei:
+            manager.complete_pairing_sas(s1["session_id"], begun["claim_token"])
+        _assert_protocol_error(ei, 403, "pair_cancelled")
+
+        # The new session can be claimed.
+        payload2, _, _ = _make_phone_claim(device_name="Second Phone")
+        begun2 = manager.begin_pairing(
+            payload2["device_name"],
+            payload2["platform"],
+            payload2["phone_nonce"],
+            payload2["phone_eph_pub"],
+        )
+        assert begun2["session_id"] == s2["session_id"]
+
+    def test_pin_after_begin_is_rejected(
+        self, manager: PairingManager
+    ) -> None:
+        started = manager.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        with pytest.raises(PairingProtocolError) as ei:
+            manager.complete_pairing(
+                started["session_id"], started["pin"], "PIN Laptop"
+            )
+        _assert_protocol_error(ei, 409, "pair_invalid_claim")
+        with pytest.raises(PairingProtocolError) as ei2:
+            manager.complete_pairing_by_pin(started["pin"], "PIN Laptop")
+        _assert_protocol_error(ei2, 409, "pair_invalid_claim")
+        assert manager.list_devices() == []
+
+    def test_pin_after_consumed_is_rejected(
+        self, manager: PairingManager
+    ) -> None:
+        started = manager.start_pairing()
+        payload, _, _ = _make_phone_claim()
+        begun = manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        sid = started["session_id"]
+        manager.complete_pairing_sas(sid, begun["claim_token"])
+        manager.decide_pairing(sid, True)
+        manager.complete_pairing_sas(sid, begun["claim_token"])
+        with pytest.raises(PairingError):
+            manager.complete_pairing(sid, started["pin"], "PIN Laptop")
+        with pytest.raises(PairingError):
+            manager.complete_pairing_by_pin(started["pin"], "PIN Laptop")
+        assert len(manager.list_devices()) == 1
+
+    @pytest.mark.parametrize("role", ["guest", "owner"])
+    def test_role_controls_default_remote_output(
+        self, manager: PairingManager, role: str
+    ) -> None:
+        started = manager.start_pairing(role=role)
+        payload, _, _ = _make_phone_claim()
+        begun = manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+        sid = started["session_id"]
+        manager.complete_pairing_sas(sid, begun["claim_token"])
+        manager.decide_pairing(sid, True)
+        approved = manager.complete_pairing_sas(sid, begun["claim_token"])
+        assert approved["role"] == role
+        device_id = approved["device_id"]
+        assert manager.device_allows_remote_host_output(device_id) is (
+            role == "owner"
+        )
+        listed = manager.list_devices()[0]
+        assert listed["role"] == role
+        assert listed["allow_remote_host_output"] is (role == "owner")
+
+    def test_session_retention_then_purge(self, tmp_path: Path) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=10, clock=clock)
+        expired = m.start_pairing()
+        clock.advance(11)
+        status = m.get_session_status(expired["session_id"])
+        assert status["state"] == "expired"
+        clock.advance(200)
+        assert m.get_session_status(expired["session_id"]) is not None
+        clock.advance(200)  # past expires_at + 300
+        assert m.get_session_status(expired["session_id"]) is None
+
+        cancelled = m.start_pairing()
+        clock.advance(1)
+        m.start_pairing()
+        assert m.get_session_status(cancelled["session_id"])["state"] == "cancelled"
+        clock.advance(299)
+        assert m.get_session_status(cancelled["session_id"]) is not None
+        clock.advance(2)
+        assert m.get_session_status(cancelled["session_id"]) is None
+
+    def test_unconfirmed_device_auto_revoked_after_15_minutes(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, clock=clock)
+        started = m.start_pairing()
+        device_id, token = m.complete_pairing(
+            started["session_id"], started["pin"], "Unconfirmed"
+        )
+        assert m.validate_bearer(token) == device_id
+        clock.advance(901)
+
+        assert m.validate_bearer(token) is None
+        assert m.device_allowed_by_token(token) is None
+        assert m.device_allows_remote_host_output(device_id) is False
+        listed = m.list_devices()
+        assert len(listed) == 1
+        assert listed[0]["revoked"] is True
+        assert listed[0]["revoked_at"] is not None
+
+    def test_confirm_device_persists_and_prevents_auto_revoke(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, clock=clock)
+        started = m.start_pairing()
+        device_id, token = m.complete_pairing(
+            started["session_id"], started["pin"], "Confirmed"
+        )
+        assert m.confirm_device("nope") is False
+        assert m.confirm_device(device_id) is True
+        confirmed_at = m.list_devices()[0]["confirmed_at"]
+        assert confirmed_at == clock.now
+        # Confirming again does not move confirmed_at.
+        clock.advance(10)
+        assert m.confirm_device(device_id) is True
+        assert m.list_devices()[0]["confirmed_at"] == confirmed_at
+        clock.advance(901)
+        assert m.validate_bearer(token) == device_id
+        assert m.list_devices()[0]["revoked"] is False
+
+        # Persisted across reload.
+        reloaded = PairingManager(
+            storage_path=m._storage_path, time_fn=clock
+        )
+        assert reloaded.get_device(device_id)["confirmed_at"] == confirmed_at
+
+
+class TestPairingV3Http:
+    def test_health_includes_host_id(self, client: TestClient) -> None:
+        resp = client.get("/health")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["host_id"] == get_identity().host_id
+        assert len(body["host_id"]) == 64
+        assert body["host_id"] == body["host_id"].lower()
+
+    def test_pair_start_role_defaults_and_validation(
+        self, client: TestClient
+    ) -> None:
+        resp = client.post("/pair/start", json={})
+        assert resp.status_code == 200
+        assert resp.json()["role"] == "guest"
+        owner = client.post("/pair/start", json={"role": "owner"})
+        assert owner.status_code == 200
+        assert owner.json()["role"] == "owner"
+        bad = client.post("/pair/start", json={"role": "admin"})
+        assert bad.status_code == 400
+        assert bad.json()["detail"]["code"] == "pair_invalid_claim"
+
+    def test_pair_start_not_mounted_on_public_app(self) -> None:
+        with TestClient(api_server.public_app) as public_client:
+            resp = public_client.post("/pair/start", json={})
+            assert resp.status_code == 404
+
+    def test_pair_begin_errors_are_structured_not_422(
+        self, client: TestClient
+    ) -> None:
+        payload, _, _ = _make_phone_claim()
+        no_session = client.post("/pair/begin", json=payload)
+        assert no_session.status_code == 409
+        assert no_session.json()["detail"]["code"] == "pair_no_session"
+
+        for resp in (
+            client.post("/pair/begin", json=[1, 2, 3]),
+            client.post(
+                "/pair/begin",
+                content=b"not json",
+                headers={"Content-Type": "application/json"},
+            ),
+            client.post(
+                "/pair/complete",
+                content=b"not json",
+                headers={"Content-Type": "application/json"},
+            ),
+            client.post("/pair/begin", json={"device_name": "x"}),
+        ):
+            assert resp.status_code == 400, resp.text
+            body = resp.json()
+            assert body["detail"]["code"] == "pair_invalid_claim"
+            assert "message" in body["detail"]
+
+    def test_pair_begin_rate_limit_10_per_minute(
+        self, client: TestClient
+    ) -> None:
+        payload, _, _ = _make_phone_claim()
+        for _ in range(api_server.PAIR_BEGIN_RATE_LIMIT):
+            resp = client.post("/pair/begin", json=payload)
+            assert resp.status_code == 409
+        over = client.post("/pair/begin", json=payload)
+        assert over.status_code == 429
+        assert "Retry-After" in over.headers
+
+    def test_sas_http_happy_flow_and_pair_me_confirmation(
+        self, client: TestClient
+    ) -> None:
+        start = client.post("/pair/start", json={"role": "guest"}).json()
+        sid = start["session_id"]
+        payload, _, _ = _make_phone_claim(
+            device_name="Pixel", platform="android"
+        )
+        begun_resp = client.post("/pair/begin", json=payload)
+        assert begun_resp.status_code == 200, begun_resp.text
+        begun = begun_resp.json()
+        assert set(begun) == {
+            "session_id",
+            "claim_token",
+            "role",
+            "host_id",
+            "host_nonce",
+            "host_eph_pub",
+        }
+        assert begun["role"] == "guest"
+        assert begun["host_id"] == get_identity().host_id
+
+        status = client.get(f"/pair/session/{sid}").json()
+        expected_code = compute_sas_code(
+            sid,
+            "guest",
+            payload["phone_nonce"],
+            begun["host_nonce"],
+            payload["phone_eph_pub"],
+            begun["host_eph_pub"],
+            get_identity().spki_der,
+        )
+        assert status["state"] == "claimed"
+        assert status["code"] == expected_code
+        assert status["device_name"] == "Pixel"
+        assert status["platform"] == "android"
+        assert status["phone_confirmed"] is False
+
+        # Allow before phone confirmation is refused.
+        early = client.post(
+            f"/pair/session/{sid}/decision", json={"allow": True}
+        )
+        assert early.status_code == 409
+        assert early.json()["detail"]["code"] == "pair_not_confirmed"
+
+        poll = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": begun["claim_token"]},
+        )
+        assert poll.status_code == 200
+        assert poll.json()["status"] == "pending"
+        assert poll.json()["session_id"] == sid
+
+        decision = client.post(
+            f"/pair/session/{sid}/decision", json={"allow": True}
+        )
+        assert decision.status_code == 200
+        assert decision.json()["state"] == "approved"
+        assert decision.json()["status"] == "approved"
+
+        approved_resp = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": begun["claim_token"]},
+        )
+        assert approved_resp.status_code == 200
+        approved = approved_resp.json()
+        assert approved["status"] == "approved"
+        assert approved["role"] == "guest"
+        assert approved["name"] == "Pixel"
+        assert approved["host_id"] == get_identity().host_id
+        token = approved["token"]
+
+        repeat = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": begun["claim_token"]},
+        )
+        assert repeat.status_code == 200
+        assert repeat.json() == approved
+
+        devices_before = client.get("/pair/devices").json()
+        assert len(devices_before) == 1
+        assert devices_before[0]["confirmed_at"] is None
+        assert devices_before[0]["role"] == "guest"
+        assert devices_before[0]["platform"] == "android"
+
+        me = client.get(
+            "/pair/me", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert me.status_code == 200
+        me_body = me.json()
+        identity = get_identity()
+        assert me_body == {
+            "device_id": approved["device_id"],
+            "name": "Pixel",
+            "role": "guest",
+            "scopes": ["transcribe"],
+            "host_id": identity.host_id,
+            "spki_sha256": identity.spki_sha256,
+            "remote_output_allowed": False,
+        }
+        devices_after = client.get("/pair/devices").json()
+        assert devices_after[0]["confirmed_at"] is not None
+
+    def test_sas_http_deny_returns_pair_denied(
+        self, client: TestClient
+    ) -> None:
+        start = client.post("/pair/start", json={}).json()
+        sid = start["session_id"]
+        payload, _, _ = _make_phone_claim()
+        begun = client.post("/pair/begin", json=payload).json()
+        pending = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": begun["claim_token"]},
+        )
+        assert pending.status_code == 200
+        denied = client.post(
+            f"/pair/session/{sid}/decision", json={"allow": False}
+        )
+        assert denied.status_code == 200
+        assert denied.json()["state"] == "denied"
+        poll = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": begun["claim_token"]},
+        )
+        assert poll.status_code == 403
+        assert poll.json()["detail"]["code"] == "pair_denied"
+
+    def test_sas_http_wrong_claim_and_unknown_session_403(
+        self, client: TestClient
+    ) -> None:
+        start = client.post("/pair/start", json={}).json()
+        sid = start["session_id"]
+        payload, _, _ = _make_phone_claim()
+        client.post("/pair/begin", json=payload)
+        wrong = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": "wrong-token"},
+        )
+        assert wrong.status_code == 403
+        assert wrong.json()["detail"]["code"] == "pair_invalid_claim"
+        unknown = client.post(
+            "/pair/complete",
+            json={"session_id": "0" * 32, "claim_token": "whatever"},
+        )
+        assert unknown.status_code == 403
+        assert unknown.json()["detail"]["code"] == "pair_invalid_claim"
+        missing = client.post(
+            "/pair/complete", json={"session_id": sid}
+        )
+        assert missing.status_code == 403
+        assert missing.json()["detail"]["code"] == "pair_invalid_claim"
+
+    def test_sas_http_expiry_410(self, client: TestClient) -> None:
+        manager = api_server.get_pairing()
+        clock = _FakeClock()
+        manager._time_fn = clock
+        start = client.post("/pair/start", json={}).json()
+        sid = start["session_id"]
+        payload, _, _ = _make_phone_claim()
+        begun = client.post("/pair/begin", json=payload).json()
+        clock.advance(121)
+        poll = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": begun["claim_token"]},
+        )
+        assert poll.status_code == 410
+        assert poll.json()["detail"]["code"] == "pair_expired"
+        status = client.get(f"/pair/session/{sid}")
+        assert status.status_code == 410
+        assert status.json()["detail"]["code"] == "pair_expired"
+        begin = client.post("/pair/begin", json=payload)
+        assert begin.status_code == 410
+        assert begin.json()["detail"]["code"] == "pair_expired"
+
+    def test_legacy_pin_completion_returns_role_and_host_id(
+        self, client: TestClient
+    ) -> None:
+        start = client.post("/pair/start", json={"role": "owner"}).json()
+        resp = client.post(
+            "/pair/complete",
+            json={
+                "session_id": start["session_id"],
+                "pin": start["pin"],
+                "device_name": "Owner Laptop",
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["role"] == "owner"
+        assert body["host_id"] == get_identity().host_id
+        assert body["name"] == "Owner Laptop"
+        device_id = body["device_id"]
+        listed = client.get("/pair/devices").json()
+        assert listed[0]["role"] == "owner"
+        assert listed[0]["platform"] == ""
+        assert listed[0]["allow_remote_host_output"] is True
+        assert listed[0]["device_id"] == device_id
+
+    def test_pin_only_after_begin_http_rejected_409(
+        self, client: TestClient
+    ) -> None:
+        start = client.post("/pair/start", json={}).json()
+        payload, _, _ = _make_phone_claim()
+        assert client.post("/pair/begin", json=payload).status_code == 200
+        explicit = client.post(
+            "/pair/complete",
+            json={
+                "session_id": start["session_id"],
+                "pin": start["pin"],
+                "device_name": "PIN Laptop",
+            },
+        )
+        assert explicit.status_code == 409
+        assert explicit.json()["detail"]["code"] == "pair_invalid_claim"
+        pin_only = client.post(
+            "/pair/complete",
+            json={"pin": start["pin"], "device_name": "PIN Laptop"},
+        )
+        assert pin_only.status_code == 409
+        assert pin_only.json()["detail"]["code"] == "pair_invalid_claim"
+        assert client.get("/pair/devices").json() == []
+
+    def test_pair_me_owner_scopes_and_remote_output(
+        self, client: TestClient
+    ) -> None:
+        start = client.post("/pair/start", json={"role": "owner"}).json()
+        payload, _, _ = _make_phone_claim(
+            device_name="Owner Phone", platform="android"
+        )
+        begun = client.post("/pair/begin", json=payload).json()
+        sid = start["session_id"]
+        client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": begun["claim_token"]},
+        )
+        client.post(f"/pair/session/{sid}/decision", json={"allow": True})
+        approved = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": begun["claim_token"]},
+        ).json()
+        token = approved["token"]
+        me = client.get("/pair/me", headers={"Authorization": f"Bearer {token}"})
+        assert me.status_code == 200
+        body = me.json()
+        assert body["role"] == "owner"
+        assert body["scopes"] == ["transcribe", "remote_output"]
+        assert body["remote_output_allowed"] is True
+        health = client.get("/health", headers={"Authorization": f"Bearer {token}"})
+        assert health.status_code == 200
+        assert health.json()["remote_output_allowed"] is True
+
+    def test_pair_me_requires_device_bearer(
+        self, client: TestClient
+    ) -> None:
+        no_bearer = client.get("/pair/me")
+        assert no_bearer.status_code == 403
+        assert no_bearer.json()["detail"]["code"] == "device_token_required"
+
+        # With no API_KEY, a bogus bearer is an invalid device token -> 401.
+        bogus_no_key = client.get(
+            "/pair/me",
+            headers={"Authorization": "Bearer not-a-real-token"},
+        )
+        assert bogus_no_key.status_code == 401
+
+        api_server.set_api_key("strong-key")
+        try:
+            api_key = client.get(
+                "/pair/me", headers={"Authorization": "Bearer strong-key"}
+            )
+            assert api_key.status_code == 403
+            assert api_key.json()["detail"]["code"] == "device_token_required"
+            # Loopback without a bearer is still an admin caller, not a
+            # device -> device_token_required, never a generic 401.
+            loopback_no_bearer = client.get("/pair/me")
+            assert loopback_no_bearer.status_code == 403
+            assert (
+                loopback_no_bearer.json()["detail"]["code"]
+                == "device_token_required"
+            )
+            # With API_KEY configured, a wrong bearer fails normal auth (403).
+            bogus = client.get(
+                "/pair/me",
+                headers={"Authorization": "Bearer not-a-real-token"},
+            )
+            assert bogus.status_code == 403
+        finally:
+            api_server.set_api_key(None)
+
+        # Revoked device token -> 401.
+        start = client.post("/pair/start", json={}).json()
+        paired = client.post(
+            "/pair/complete",
+            json={"pin": start["pin"], "device_name": "Phone"},
+        ).json()
+        assert client.delete(f"/pair/devices/{paired['device_id']}").status_code == 200
+        revoked = client.get(
+            "/pair/me",
+            headers={"Authorization": f"Bearer {paired['token']}"},
+        )
+        assert revoked.status_code == 401
+
+    def test_unconfirmed_auto_revoke_health_401_and_remote_output_denied(
+        self, client: TestClient, monkeypatch
+    ) -> None:
+        start = client.post("/pair/start", json={"role": "owner"}).json()
+        paired = client.post(
+            "/pair/complete",
+            json={"pin": start["pin"], "device_name": "Forgot Confirm"},
+        ).json()
+        device_id = paired["device_id"]
+        token = paired["token"]
+        # Owner defaults to remote output allowed before auto-revoke.
+        assert api_server.get_pairing().device_allows_remote_host_output(
+            device_id
+        ) is True
+        manager = api_server.get_pairing()
+        manager._time_fn = lambda: time.time() + 901
+
+        health = client.get(
+            "/health", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert health.status_code == 401
+        assert manager.validate_bearer(token) is None
+        assert manager.device_allowed_by_token(token) is None
+        assert manager.device_allows_remote_host_output(device_id) is False
+        assert api_server._principal_allows_remote_output(
+            f"device:{device_id}"
+        ) is False
+        listed = client.get("/pair/devices").json()
+        assert listed[0]["revoked"] is True
+
+        monkeypatch.setattr(api_server, "is_loopback_host", lambda _h: False)
+        key = client.post(
+            "/client/key",
+            data={"key": "space"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert key.status_code == 401
+
+    def test_admin_session_endpoints_are_admin_gated_and_unknown_404(
+        self, client: TestClient, monkeypatch
+    ) -> None:
+        sid = client.post("/pair/start", json={}).json()["session_id"]
+        unknown = client.get(f"/pair/session/{'0' * 32}")
+        assert unknown.status_code == 404
+        assert unknown.json()["detail"]["code"] == "pair_not_found"
+        bad_decision = client.post(
+            f"/pair/session/{sid}/decision", json={"allow": "yes"}
+        )
+        assert bad_decision.status_code == 400
+        assert bad_decision.json()["detail"]["code"] == "pair_invalid_claim"
+
+        monkeypatch.setattr(api_server, "_is_admin_request", lambda *a, **k: False)
+        assert client.get(f"/pair/session/{sid}").status_code == 403
+        assert (
+            client.post(
+                f"/pair/session/{sid}/decision", json={"allow": True}
+            ).status_code
+            == 403
+        )
+
+    def test_session_ids_tokens_and_codes_are_not_logged(
+        self, client: TestClient, caplog
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        start = client.post("/pair/start", json={}).json()
+        sid = start["session_id"]
+        payload, _, _ = _make_phone_claim()
+        begun = client.post("/pair/begin", json=payload).json()
+        claim_token = begun["claim_token"]
+        client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": claim_token},
+        )
+        status = client.get(f"/pair/session/{sid}").json()
+        code = status["code"]
+        assert code and code != ""
+        client.post(f"/pair/session/{sid}/decision", json={"allow": True})
+        client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": claim_token},
+        )
+        # Only the host's own loggers count; httpx's test-client logger logs
+        # the raw request URL on the client side.
+        host_text = "\n".join(
+            record.getMessage()
+            for record in caplog.records
+            if record.name in ("api_server", "src.pairing")
+        )
+        assert sid not in host_text
+        assert claim_token not in host_text
+        assert code not in host_text
+        assert "/pair/session/<redacted>" in host_text
+
+    def test_legacy_store_refused_via_api_without_rewrite(
+        self, client: TestClient, pairing_store: Path
+    ) -> None:
+        old_token = "old-token"
+        raw = json.dumps(
+            {
+                "version": 2,
+                "devices": [
+                    {
+                        "device_id": "old-device",
+                        "name": "Old",
+                        "token_hash": hashlib.sha256(
+                            old_token.encode("utf-8")
+                        ).hexdigest(),
+                        "paired_at": 1.0,
+                        "allow_remote_host_output": True,
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        pairing_store.write_bytes(raw)
+        api_server.set_pairing_storage_path(pairing_store)
+        listed = client.get("/pair/devices")
+        assert listed.status_code == 200
+        assert listed.json() == []
+        assert pairing_store.read_bytes() == raw
+        health = client.get(
+            "/health", headers={"Authorization": f"Bearer {old_token}"}
+        )
+        assert health.status_code == 401

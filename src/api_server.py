@@ -17,46 +17,53 @@ Two run modes are supported:
    desktop app can keep its model warm while remote clients are active.
 
    In this mode the host starts **two** ASGI apps on two ports:
-     - **public** (LAN-reachable, user-configurable bind; default
-       ``0.0.0.0:9000``): only ``/health``, ``/asr``, ``/v1/audio/transcriptions``,
-       ``/pair/start``, ``/pair/complete`` are mounted.
-     - **admin** (loopback only, default ``127.0.0.1:9001``):
-       ``/pair/devices`` (GET, PATCH, DELETE) and ``/model/switch`` are mounted.
-       Only the desktop tray and tools on the host machine can reach it.
+     - **public** (LAN-reachable, HTTPS only, user-configurable bind; default
+       ``0.0.0.0:9000``): ``/health``, ``/asr``, ``/v1/audio/transcriptions``,
+       ``/pair/begin``, ``/pair/complete``, ``/pair/me`` are mounted.
+     - **admin** (loopback only, plain HTTP, default ``127.0.0.1:9001``):
+       pairing session control (``POST /pair/start``,
+       ``GET /pair/session/{id}``, ``POST /pair/session/{id}/decision``),
+       ``/pair/devices`` (GET, PATCH, DELETE) and ``/model/switch`` are
+       mounted. Only the desktop tray and tools on the host machine can
+       reach it.
 
    Splitting the admin surface onto loopback means a remote attacker who
-   reaches ``9000`` cannot enumerate or revoke paired devices, and cannot
-   silently switch the host's model. ``/health`` is the only route that
-   responds without a paired bearer token; everything else requires a
-   paired-device bearer (recommended LAN path - see ``src/pairing.py``) or
-   the legacy ``API_KEY`` bearer (advanced/headless fallback).
+   reaches the public port cannot enumerate or revoke paired devices, start
+   pairing sessions, or silently switch the host's model. ``/health``,
+   ``/pair/begin`` and ``/pair/complete`` respond without a paired bearer
+   token; everything else requires a paired-device bearer (recommended LAN
+   path - see ``src/pairing.py``) or the legacy ``API_KEY`` bearer
+   (advanced/headless fallback).
 
 The module is import-safe: importing it does not start a server or load any
 model. Models are only loaded on the first transcription request.
 
-Pairing flow (bootstrap):
-    1. Host user clicks "Pair New Device" in the tray.
-    2. The host tray (a loopback caller) calls ``POST /pair/start`` and
-       shows the returned 12-character PIN. ``/pair/start`` is admin-gated
-       (loopback or API_KEY bearer) so a remote LAN client cannot self-pair
-       by themselves - the host user's approval is required to mint a PIN.
-    3. The new client calls ``POST /pair/complete`` with the PIN and a
-       device name, receives a long-lived bearer token, and stores it
-       locally. ``/pair/complete`` stays remote-accessible because the
-       client must be able to submit the PIN it was given out-of-band; the
-       endpoint still requires a valid PIN before it mints anything.
-    4. All subsequent requests from that device send
-       ``Authorization: Bearer <token>``.
+Pairing flow (pairing v3, matching code + host Allow):
+    1. Host user picks Guest/Owner and clicks "Pair New Device"; the host
+       calls admin ``POST /pair/start`` (state ``created``).
+    2. Phone calls public ``POST /pair/begin`` over HTTPS with its ephemeral
+       P-256 key + nonce; gets ``session_id``, ``claim_token``, host nonce and
+       ephemeral key; both sides derive the same ``XXXX-XXXX-XXXX`` code from
+       the ECDH material plus the host certificate SPKI.
+    3. Phone user taps "Codes match" -> first ``POST /pair/complete`` poll
+       marks phone-confirmed; host operator clicks Allow ->
+       ``POST /pair/session/{id}/decision``; the next poll returns the token.
+    4. Phone calls authenticated ``GET /pair/me`` to confirm the device
+       (persists ``confirmed_at``); unconfirmed devices auto-revoke after
+       15 minutes.
 
-The PIN is a *bootstrap* secret: short-lived, single-use, rate-limited (the
-per-IP quota lives in :mod:`src.pairing`). The bearer token is the real
-credential: high-entropy, stored only as a SHA-256 hash on disk, returned
-to the device exactly once.
+The hidden legacy PIN fallback on ``POST /pair/complete`` is accepted only
+while the shared session is still ``created`` (never claimed) so a PIN can
+never bypass the host Allow gate. Session ids, PINs, claim tokens and codes
+are never logged.
+
+Standalone combined app: ``run.py --api`` serves both routers on one HTTPS
+port; admin routes remain protected by ``_is_admin_request`` (loopback or
+API_KEY). Direct ``uvicorn src.api_server:app`` without SSL flags is
+unsupported for LAN use and has no HTTP fallback.
 
 Usage:
-    python -m src.api_server
-    # or
-    uvicorn src.api_server:app --host 127.0.0.1 --port 9000
+    python run.py --api --host 127.0.0.1 --port 9000
 """
 
 import asyncio
@@ -102,10 +109,13 @@ from src.asr_budget import host_wait_seconds
 from src.asr_queue import AsrJobQueue, AsrQueueFull, AsrQueueStopped
 from src.model_languages import MODEL_LANGUAGE_INFO
 from src.pairing import (
+    VALID_ROLES,
     PairingError,
     PairingManager,
+    PairingProtocolError,
     is_loopback_host,
 )
+from src.host_identity import get_identity as get_host_identity
 
 # Upload handling for /asr and /v1/audio/transcriptions. A long
 # recording is never held in host RAM as one blob and never decoded as
@@ -182,6 +192,11 @@ _asr_jobs = AsrJobQueue()
 PAIR_START_RATE_LIMIT: int = 5
 PAIR_START_RATE_WINDOW_SECONDS: float = 60.0
 
+# Per-IP rate limit for the public ``POST /pair/begin`` endpoint: 10/min.
+PAIR_BEGIN_RATE_LIMIT: int = 10
+PAIR_BEGIN_RATE_WINDOW_SECONDS: float = 60.0
+PAIR_REQUEST_MAX_BODY_BYTES: int = 16 * 1024
+
 # Per-IP rate limit for ``POST /client/logs``.  The Android client ships debug
 # logs + per-transcription quality reports back to the host; a misbehaving or
 # malicious client must not be able to fill the host's disk.  Sliding window:
@@ -249,6 +264,9 @@ app = FastAPI(
 # Pairing-start rate limiter.  Per client-IP sliding window.
 _pair_start_lock = threading.Lock()
 _pair_start_hits: dict[str, list[float]] = defaultdict(list)
+# Pairing-begin rate limiter (public endpoint), per client-IP sliding window.
+_pair_begin_lock = threading.Lock()
+_pair_begin_hits: dict[str, list[float]] = defaultdict(list)
 
 config = load_config()
 service: Optional[TranscriptionService] = None
@@ -278,35 +296,17 @@ def get_pairing() -> PairingManager:
     """Return the module-level pairing manager, initializing it lazily.
 
     Split out from module import so tests can override the storage path
-    via :func:`set_pairing_storage_path` before the first call.
+    via :func:`set_pairing_storage_path` before the first call. Legacy
+    v1/v2 pairing stores are refused by the manager (no migration, no
+    rewrite on read). The host identity is resolved lazily from
+    :mod:`src.host_identity` so tests isolate it via
+    ``SRS_HOST_IDENTITY_PATH``.
     """
     global _pairing
     if _pairing is None:
         with _pairing_init_lock:
             if _pairing is None:
                 _pairing = PairingManager(storage_path=PAIRING_STORAGE_PATH)
-                try:
-                    from src.user_prefs import load_user_prefs
-
-                    prefs = load_user_prefs()
-                    legacy_allow = prefs.api_host.allow_remote_host_output
-                    if legacy_allow is None:
-                        legacy_allow = bool(
-                            getattr(
-                                config.api_host,
-                                "allow_remote_host_output",
-                                False,
-                            )
-                        )
-                except Exception:
-                    legacy_allow = bool(
-                        getattr(
-                            config.api_host,
-                            "allow_remote_host_output",
-                            False,
-                        )
-                    )
-                _pairing.migrate_remote_output_v2(bool(legacy_allow))
     return _pairing
 
 
@@ -1104,6 +1104,11 @@ def _make_request_log_middleware():
         client = request.client.host if request.client else "?"
         method = request.method
         path = request.url.path
+        log_path = (
+            "/pair/session/<redacted>"
+            if path.startswith("/pair/session/")
+            else path
+        )
         # Output-routing header: without this the host operator cannot
         # tell whether a client actually asked for host-side pasting --
         # the #1 question when "text should appear on the host" fails.
@@ -1118,12 +1123,14 @@ def _make_request_log_middleware():
         except Exception as exc:  # noqa: BLE001
             status = "500"
             detail = str(exc)[:300]
-            logger.exception("API request %s %s from %s failed", method, path, client)
+            logger.exception(
+                "API request %s %s from %s failed", method, log_path, client
+            )
             raise
         finally:
             dur_ms = int((_time.time() - start) * 1000)
             line = (
-                f"API {method} {path} from {client} -> {status} "
+                f"API {method} {log_path} from {client} -> {status} "
                 f"({dur_ms}ms)"
             )
             if output_destination:
@@ -1137,6 +1144,7 @@ def _make_request_log_middleware():
 
 public_app.middleware("http")(_make_request_log_middleware())
 admin_app.middleware("http")(_make_request_log_middleware())
+app.middleware("http")(_make_request_log_middleware())
 
 
 def _get_service() -> TranscriptionService:
@@ -1907,6 +1915,8 @@ class HealthResponse(BaseModel):
     model: str
     model_loaded: bool
     available_models: list[str]
+    # Stable host identity fingerprint (lowercase hex SHA-256 of cert SPKI).
+    host_id: str = ""
     # Non-loopback IPv4 addresses of this host (LAN, Tailscale,
     # WireGuard, ...). Lets a paired client learn every path to this
     # host from a single /health response so it can fail over when
@@ -1929,6 +1939,7 @@ class HealthResponse(BaseModel):
 
 class PairStartRequest(BaseModel):
     name_hint: Optional[str] = None
+    role: Optional[str] = None
 
 
 class PairStartResponse(BaseModel):
@@ -1937,6 +1948,7 @@ class PairStartResponse(BaseModel):
     expires_at: float
     expires_in: int
     max_attempts: int
+    role: str = "guest"
 
 
 class PairCompleteRequest(BaseModel):
@@ -1949,13 +1961,18 @@ class PairCompleteResponse(BaseModel):
     device_id: str
     token: str
     name: str
+    role: str = "guest"
+    host_id: str = ""
 
 
 class PairedDeviceInfo(BaseModel):
     device_id: str
     name: str
+    role: str = "guest"
+    platform: str = ""
     paired_at: float
     last_used: Optional[float] = None
+    confirmed_at: Optional[float] = None
     revoked: bool
     revoked_at: Optional[float] = None
     allow_remote_host_output: bool = False
@@ -2050,6 +2067,7 @@ async def health(http_request: Request):
         model=svc.model_name,
         model_loaded=svc.is_model_loaded,
         available_models=svc.available_models,
+        host_id=get_host_identity().host_id,
         addresses=_local_lan_ips(),
         model_ready=bool(inference.get("ready")) and queue_status["accepting"],
         preview_supported=True,
@@ -3026,25 +3044,34 @@ async def cancel_asr_job(
 # Device pairing endpoints
 # ---------------------------------------------------------------------------
 #
-# Security model:
-#   * ``/pair/start`` is **host/admin-only** (loopback or API_KEY bearer).
-#     Only the host's tray UI (or a server-side script with API_KEY) can
-#     mint a fresh PIN. A remote LAN client cannot self-pair by itself -
-#     the host user's approval is required to start a session. This
-#     prevents the "LAN attacker calls /pair/start, gets the PIN, calls
-#     /pair/complete, mints a token" attack vector.
-#   * ``/pair/complete`` is intentionally remote-accessible because the
-#     new client must be able to submit the PIN it was given out-of-band.
-#     The default request body is PIN-only (``{"pin", "device_name"}``);
-#     an optional ``session_id`` field is accepted for backwards
-#     compatibility with older direct API clients and is not used by the
-#     tray UX. The endpoint still requires a valid active PIN before it
-#     mints a token, so exposure of ``/pair/complete`` on its own is
-#     harmless: without a valid PIN to start with, the endpoint just
-#     rejects every request.
+# Security model (pairing v3):
+#   * ``/pair/start``, ``/pair/session/{id}`` and ``/pair/session/{id}/decision``
+#     are on ``admin_router`` only (loopback or API_KEY bearer). A remote LAN
+#     client cannot start sessions, read session state/codes, or Allow/Deny.
+#   * ``/pair/begin`` and ``/pair/complete`` are public over HTTPS. The SAS
+#     flow binds one claim, requires the phone to confirm first and the host
+#     operator to Allow before minting; no token before both. The legacy PIN
+#     fallback in ``/pair/complete`` is accepted only while the shared
+#     session is still in state ``created`` (never claimed), so a PIN can
+#     never bypass the host Allow gate.
+#   * ``GET /pair/me`` requires a paired-device bearer; it confirms the
+#     device and returns its role/scopes. API_KEY/loopback callers get 403
+#     ``device_token_required``.
 #   * ``/pair/devices`` and the per-device PATCH/DELETE require admin
 #     access (API_KEY bearer or loopback) so LAN peers cannot enumerate,
 #     approve, or revoke other devices.
+
+
+def _pair_error(status: int, code: str, message: str) -> HTTPException:
+    """Structured pairing v3 error: ``detail={"code":..., "message":...}``."""
+    return HTTPException(
+        status_code=int(status),
+        detail={"code": str(code), "message": str(message)},
+    )
+
+
+def _http_from_pairing_error(exc: PairingProtocolError) -> HTTPException:
+    return _pair_error(exc.status, exc.code, exc.message)
 
 
 def _check_pair_start_rate_limit(client_host: Optional[str]) -> None:
@@ -3075,6 +3102,59 @@ def _check_pair_start_rate_limit(client_host: Optional[str]) -> None:
                 headers={"Retry-After": str(int(retry_after) + 1)},
             )
         hits.append(now)
+
+
+def _check_pair_begin_rate_limit(client_host: Optional[str]) -> None:
+    """Per-IP sliding window for the public ``POST /pair/begin`` endpoint."""
+    key = client_host or "unknown"
+    now = time.time()
+    cutoff = now - PAIR_BEGIN_RATE_WINDOW_SECONDS
+    with _pair_begin_lock:
+        hits = _pair_begin_hits[key]
+        while hits and hits[0] < cutoff:
+            hits.pop(0)
+        if len(hits) >= PAIR_BEGIN_RATE_LIMIT:
+            retry_after = max(
+                1.0, hits[0] + PAIR_BEGIN_RATE_WINDOW_SECONDS - now
+            )
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Too many pairing requests. Retry in "
+                    f"{int(retry_after) + 1} seconds."
+                ),
+                headers={"Retry-After": str(int(retry_after) + 1)},
+            )
+        hits.append(now)
+
+
+async def _read_pair_json_object(http_request: Request) -> dict:
+    """Parse a pairing request body manually (never emit Pydantic 422)."""
+    try:
+        raw = await http_request.body()
+    except Exception as exc:
+        raise _pair_error(
+            400, "pair_invalid_claim", "Could not read request body"
+        ) from exc
+    if len(raw) > PAIR_REQUEST_MAX_BODY_BYTES:
+        raise _pair_error(
+            400, "pair_invalid_claim", "Request body is too large"
+        )
+    if not raw:
+        raise _pair_error(
+            400, "pair_invalid_claim", "Request body must be a JSON object"
+        )
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise _pair_error(
+            400, "pair_invalid_claim", "Request body must be valid JSON"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise _pair_error(
+            400, "pair_invalid_claim", "Request body must be a JSON object"
+        )
+    return parsed
 
 
 # Per-IP sliding-window quota for ``POST /client/logs``.  See
@@ -3137,26 +3217,19 @@ def _append_jsonl(line: dict, filename: Path) -> None:
         logger.exception("Failed to append client log line to %s", filename)
 
 
-@public_router.post("/pair/start", response_model=PairStartResponse)
+@admin_router.post("/pair/start", response_model=PairStartResponse)
 async def pair_start(
     http_request: Request,
     body: Optional[PairStartRequest] = None,
     authorization: Optional[str] = Header(None),
 ) -> PairStartResponse:
-    """Start a pairing session and return a one-shot 12-character PIN.
+    """Start a pairing session (admin-only) and return a one-shot PIN.
 
-    Host/admin-only. The body parameter is named ``body`` (not ``request``)
-    to avoid shadowing FastAPI's :class:`Request`, which is needed to read
-    ``http_request.client.host`` for the admin gate. The ``authorization``
-    header is read via FastAPI's :class:`Header` so a remote headless
-    operator can present the configured ``API_KEY`` as a Bearer token and
-    start pairing from off-host. The host's tray UI (a loopback caller) does
-    not need to send the header. The PIN is the bootstrap secret: it is
-    short-lived (default 2 min), single-use, and per-IP rate-limited at
-    :data:`PAIR_START_RATE_LIMIT` mints per minute. The host's tray UI should
-    display ``pin`` to the user; ``session_id`` is returned in the response
-    for API backwards compatibility but is not part of the tray UX. The
-    plaintext PIN is never re-disclosed by the server.
+    Moved to ``admin_router`` in pairing v3: never reachable on the public
+    LAN surface. The body accepts optional ``role`` (``guest`` default or
+    ``owner``) and ``name_hint``. The PIN remains only for the hidden legacy
+    fallback; the method 3 host dialog shows the SAS matching code instead
+    and never logs session ids, PINs, claim tokens or codes.
     """
     client_host = (
         http_request.client.host if http_request and http_request.client else None
@@ -3171,55 +3244,190 @@ async def pair_start(
         )
     _check_pair_start_rate_limit(client_host)
     name_hint = (body.name_hint if body else "") or ""
-    result = get_pairing().start_pairing(name_hint=name_hint)
+    role = body.role if body and body.role is not None else "guest"
+    if not isinstance(role, str) or role not in VALID_ROLES:
+        raise _pair_error(400, "pair_invalid_claim", "Invalid pairing role")
+    try:
+        result = get_pairing().start_pairing(name_hint=name_hint, role=role)
+    except PairingProtocolError as exc:
+        raise _http_from_pairing_error(exc) from exc
     return PairStartResponse(**result)
 
 
-@public_router.post("/pair/complete", response_model=PairCompleteResponse)
-async def pair_complete(request: PairCompleteRequest) -> PairCompleteResponse:
-    """Complete a pairing session and mint a long-lived bearer token.
+@public_router.post("/pair/begin")
+async def pair_begin(http_request: Request):
+    """Bind a phone's ECDH claim to the active pairing session (public).
 
-    Remote-accessible on purpose: the new client must be able to submit the
-    PIN it was given out-of-band. The endpoint refuses to mint anything
-    without a valid active PIN, so unauthenticated callers cannot abuse
-    it. The returned ``token`` is shown exactly once; the client must
-    persist it locally. Subsequent calls re-present the token via
-    ``Authorization: Bearer <token>``. The server stores only the token
-    hash on disk.
-
-    The recommended (and now default) client request shape is::
-
-        {"pin": "123456", "device_name": "Laptop"}
-
-    ``session_id`` is accepted for backwards compatibility with older
-    direct API clients and the existing test surface, but is not
-    required. When ``session_id`` is supplied the request is matched to
-    that exact session; when it is omitted, the manager locates the
-    unique active session by PIN hash. Wrong PINs on the PIN-only path
-    increment attempts on every active session (and evict any that hit
-    ``max_attempts``) so an attacker cannot iterate over the PIN
-    space across active sessions.
+    Request JSON: ``{device_name, platform, phone_nonce, phone_eph_pub}``
+    where nonces/keys are canonical unpadded base64url. Body is parsed
+    manually so malformed input yields structured 400 ``pair_invalid_claim``
+    instead of FastAPI's 422.
     """
+    client_host = (
+        http_request.client.host if http_request and http_request.client else None
+    )
+    _check_pair_begin_rate_limit(client_host)
+    body = await _read_pair_json_object(http_request)
     try:
-        if request.session_id:
-            device_id, token = get_pairing().complete_pairing(
-                session_id=request.session_id,
-                pin=request.pin,
-                device_name=request.device_name,
+        return get_pairing().begin_pairing(
+            device_name=body.get("device_name"),
+            platform=body.get("platform"),
+            phone_nonce_b64=body.get("phone_nonce"),
+            phone_eph_pub_b64=body.get("phone_eph_pub"),
+            source_ip=client_host or "",
+        )
+    except PairingProtocolError as exc:
+        raise _http_from_pairing_error(exc) from exc
+
+
+@public_router.post("/pair/complete")
+async def pair_complete(http_request: Request):
+    """Complete pairing: SAS poll (Mode A) or legacy PIN fallback (Mode B).
+
+    The JSON body is parsed manually (no Pydantic 422). Mode A is selected
+    when ``claim_token`` is present or when ``session_id`` is present without
+    ``pin``; its errors use structured ``detail={"code","message"}``. Mode B
+    keeps the legacy PIN flow and its existing string ``detail`` messages,
+    accepted only while the shared session is still in ``created`` state.
+    """
+    body = await _read_pair_json_object(http_request)
+    wants_sas = ("claim_token" in body) or (
+        body.get("session_id") not in (None, "") and "pin" not in body
+    )
+    if wants_sas:
+        session_id = body.get("session_id")
+        claim_token = body.get("claim_token")
+        if (
+            not isinstance(session_id, str)
+            or not session_id
+            or not isinstance(claim_token, str)
+            or not claim_token
+        ):
+            raise _pair_error(
+                403, "pair_invalid_claim", "Invalid pairing claim"
+            )
+        try:
+            return get_pairing().complete_pairing_sas(session_id, claim_token)
+        except PairingProtocolError as exc:
+            raise _http_from_pairing_error(exc) from exc
+
+    pin = body.get("pin")
+    device_name = body.get("device_name")
+    session_id = body.get("session_id")
+    if not isinstance(pin, str) or not pin:
+        raise HTTPException(status_code=400, detail="pin is required")
+    if not isinstance(device_name, str):
+        raise HTTPException(status_code=400, detail="device_name is required")
+    if session_id is not None and not isinstance(session_id, str):
+        raise HTTPException(
+            status_code=400, detail="session_id must be a string"
+        )
+    manager = get_pairing()
+    try:
+        if session_id:
+            device_id, token = manager.complete_pairing(
+                session_id=session_id,
+                pin=pin,
+                device_name=device_name,
             )
         else:
-            device_id, token = get_pairing().complete_pairing_by_pin(
-                pin=request.pin,
-                device_name=request.device_name,
+            device_id, token = manager.complete_pairing_by_pin(
+                pin=pin,
+                device_name=device_name,
             )
     except PairingError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PairingProtocolError as exc:
+        raise _http_from_pairing_error(exc) from exc
+    info = manager.get_device(device_id, include_revoked=True) or {}
+    role = info.get("role", "guest")
+    host_id = get_host_identity().host_id
     logger.info(
         "Pairing success: device '%s' (id=%s) joined the host",
-        request.device_name,
+        device_name,
         device_id,
     )
-    return PairCompleteResponse(device_id=device_id, token=token, name=request.device_name)
+    return PairCompleteResponse(
+        device_id=device_id,
+        token=token,
+        name=device_name,
+        role=role,
+        host_id=host_id,
+    ).model_dump()
+
+
+@public_router.get("/pair/me")
+async def pair_me(
+    http_request: Request,
+    authorization: Optional[str] = Header(None),
+):
+    """Return the paired device's identity/scopes and confirm the device.
+
+    Requires a paired-device bearer token (API_KEY/loopback callers get 403
+    ``device_token_required``; invalid/revoked tokens get 401). First
+    successful call persists ``confirmed_at``.
+    """
+    bearer = _extract_bearer(authorization)
+    client_host = (
+        http_request.client.host if http_request and http_request.client else None
+    )
+    # Loopback without a bearer and API_KEY admins are host operators, not
+    # paired devices: report device_token_required (403) even when API_KEY is
+    # configured (where _authorize_request would otherwise demand a bearer).
+    if bearer is None and is_loopback_host(client_host):
+        raise _pair_error(
+            403,
+            "device_token_required",
+            "A paired device bearer token is required",
+        )
+    if bearer is not None and _api_key is not None:
+        try:
+            if hmac.compare_digest(bearer, _api_key):
+                raise _pair_error(
+                    403,
+                    "device_token_required",
+                    "A paired device bearer token is required",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+    principal = _authorize_request(authorization, http_request)
+    if not principal.startswith("device:"):
+        if bearer is not None:
+            raise HTTPException(
+                status_code=401, detail="Invalid or revoked bearer token"
+            )
+        raise _pair_error(
+            403,
+            "device_token_required",
+            "A paired device bearer token is required",
+        )
+    device_id = principal.split(":", 1)[1]
+    manager = get_pairing()
+    if not manager.confirm_device(device_id):
+        raise HTTPException(
+            status_code=401, detail="Invalid or revoked bearer token"
+        )
+    info = manager.get_device(device_id)
+    if info is None:
+        raise HTTPException(
+            status_code=401, detail="Invalid or revoked bearer token"
+        )
+    identity = get_host_identity()
+    allow_remote = bool(info.get("allow_remote_host_output", False))
+    scopes = ["transcribe"]
+    if allow_remote:
+        scopes.append("remote_output")
+    return {
+        "device_id": device_id,
+        "name": info.get("name", ""),
+        "role": info.get("role", "guest"),
+        "scopes": scopes,
+        "host_id": identity.host_id,
+        "spki_sha256": identity.spki_sha256,
+        "remote_output_allowed": allow_remote,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -3494,6 +3702,53 @@ async def client_logs(
             logger.warning("Dropping non-JSON metrics payload from %s", safe_id)
 
     return {"status": "ok", "lines": lines_written}
+
+
+@admin_router.get("/pair/session/{session_id}")
+async def get_pair_session(
+    session_id: str,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+):
+    """Return pairing session status for the host dialog. Admin only."""
+    client_host = request.client.host if request.client else None
+    if not _is_admin_request(authorization, client_host):
+        raise HTTPException(
+            status_code=403,
+            detail="Admin access required. Present the API_KEY or call from the host.",
+        )
+    status = get_pairing().get_session_status(session_id)
+    if status is None:
+        raise _pair_error(404, "pair_not_found", "Pairing session not found")
+    if status.get("state") == "expired":
+        raise _pair_error(410, "pair_expired", "Pairing session expired")
+    return status
+
+
+@admin_router.post("/pair/session/{session_id}/decision")
+async def decide_pair_session(
+    session_id: str,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+):
+    """Host operator Allow/Deny for a claimed pairing session. Admin only."""
+    client_host = request.client.host if request.client else None
+    if not _is_admin_request(authorization, client_host):
+        raise HTTPException(
+            status_code=403,
+            detail="Admin access required. Present the API_KEY or call from the host.",
+        )
+    body = await _read_pair_json_object(request)
+    allow = body.get("allow")
+    if not isinstance(allow, bool):
+        raise _pair_error(
+            400, "pair_invalid_claim", "'allow' must be a boolean"
+        )
+    try:
+        status = get_pairing().decide_pairing(session_id, allow)
+    except PairingProtocolError as exc:
+        raise _http_from_pairing_error(exc) from exc
+    return {**status, "status": status.get("state", "")}
 
 
 @admin_router.get("/pair/devices", response_model=list[PairedDeviceInfo])

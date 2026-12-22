@@ -53,6 +53,7 @@ def host(tmp_path, monkeypatch):
     api_server._reset_asr_dedupe()
     api_server._reset_host_paste_state()
     api_server._pair_start_hits.clear()
+    api_server._pair_begin_hits.clear()
     service = MagicMock()
     service.is_stopping = False
     service.is_model_loaded = True
@@ -76,6 +77,7 @@ def host(tmp_path, monkeypatch):
         api_server._reset_asr_dedupe()
         api_server._reset_host_paste_state()
         api_server._pair_start_hits.clear()
+        api_server._pair_begin_hits.clear()
         reset_user_prefs()
 
 

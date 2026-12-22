@@ -4,13 +4,17 @@ Owns the lifecycle of two Uvicorn servers that host the SpeechRecognitionSystem
 HTTP API in the same process as the desktop app.  The two surfaces run on
 separate ports:
 
-* **public** (user-configurable bind; default ``0.0.0.0:9000``): only the
-  transcription endpoints (``/asr``, ``/v1/audio/transcriptions``),
-  ``/health``, and the pairing bootstrap endpoints (``/pair/start``,
-  ``/pair/complete``).  The public surface exposes nothing that lets a LAN
-  caller enumerate or revoke paired devices, or silently switch the host's
-  model.
-* **admin** (loopback only; default ``127.0.0.1:9001``): paired-device
+* **public** (user-configurable bind; default ``0.0.0.0:9000``, HTTPS only):
+  only the transcription endpoints (``/asr``, ``/v1/audio/transcriptions``),
+  ``/health``, and the pairing endpoints (``/pair/begin``,
+  ``/pair/complete``, ``/pair/me``).  The public listener uses the host's
+  self-signed certificate (TLS >= 1.2) and has no HTTP fallback; it starts
+  only if uvicorn supports SSL config and the host identity is readable.  The
+  public surface exposes nothing that lets a LAN caller enumerate or revoke
+  paired devices, silently switch the host's model, or start a session.
+* **admin** (loopback only; default ``127.0.0.1:9001``, plain HTTP): pairing
+  session control (``POST /pair/start``, ``GET /pair/session/{id}``,
+  ``POST /pair/session/{id}/decision``), paired-device
   listing/permission/revocation (``GET /pair/devices``,
   ``PATCH /pair/devices/{id}``, ``DELETE /pair/devices/{id}``) and
   ``POST /model/switch``.  Binding to ``127.0.0.1`` keeps the admin
@@ -31,8 +35,8 @@ single combined ``app``.
 
 Security defaults: loopback binds (``127.0.0.1``, ``localhost``, ``::1``) may
 run unauthenticated for local UX. Non-loopback binds no longer require an
-``API_KEY``: the host offers a PIN-based device pairing flow (``/pair/start``
-and ``/pair/complete``) so the host UI can mint per-device bearer tokens
+``API_KEY``: the host offers device pairing (matching-code SAS flow plus the
+hidden legacy PIN fallback) so the host UI can mint per-device bearer tokens
 without the user ever hand-authoring a credential. The transcription
 endpoints still require a paired-device bearer (or the legacy ``API_KEY``)
 for non-loopback callers; see :mod:`src.pairing` and the auth flow in
@@ -43,9 +47,11 @@ non-loopback bind, this controller is never reached.
 import inspect
 import logging
 import os
+import ssl
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -97,11 +103,19 @@ def _build_uvicorn_config(
     host: str,
     port: int,
     log_level: str,
+    ssl_certfile: Optional[str] = None,
+    ssl_keyfile: Optional[str] = None,
 ) -> Any:
     """Build a Uvicorn Config with conservative hardening flags.
 
     Each flag is gated on the installed Uvicorn version's ``Config`` signature
     so the same code works across the range of supported versions.
+
+    When ``ssl_certfile``/``ssl_keyfile`` are requested, the installed
+    Uvicorn ``Config`` MUST support both keys; otherwise
+    :class:`HostUnavailableError` is raised so the public listener never
+    silently falls back to plain HTTP.  TLS 1.2 is the minimum (via
+    ``ssl.PROTOCOL_TLS_SERVER``); TLS 1.3 is used when both peers support it.
 
     The default ``LOGGING_CONFIG`` shipped with Uvicorn sets
     ``use_colors: None`` on the ``default`` formatter, which makes
@@ -163,6 +177,23 @@ def _build_uvicorn_config(
         config_params = inspect.signature(uvicorn_module.Config).parameters
     except (TypeError, ValueError):
         config_params = {}
+    want_ssl = ssl_certfile is not None or ssl_keyfile is not None
+    if want_ssl:
+        if not ssl_certfile or not ssl_keyfile:
+            raise HostUnavailableError(
+                "TLS requested for the public API but ssl_certfile/"
+                "ssl_keyfile are incomplete; refusing to start plain HTTP."
+            )
+        if "ssl_certfile" not in config_params or "ssl_keyfile" not in config_params:
+            raise HostUnavailableError(
+                "Installed uvicorn Config does not support ssl_certfile/"
+                "ssl_keyfile; refusing to start the public API over plain HTTP."
+            )
+        candidate_kwargs["ssl_certfile"] = ssl_certfile
+        candidate_kwargs["ssl_keyfile"] = ssl_keyfile
+        if "ssl_version" in config_params:
+            # PROTOCOL_TLS_SERVER enforces min TLS 1.2 on Python/OpenSSL.
+            candidate_kwargs["ssl_version"] = ssl.PROTOCOL_TLS_SERVER
     for key, value in hardening.items():
         if key in config_params:
             candidate_kwargs[key] = value
@@ -232,6 +263,13 @@ class HostedApiServer:
         self._log_level = "info"
         self._state_by_name: dict[str, dict] = {}
         self._worker_restart_times: list[float] = []
+        # Public TLS material: a private temp dir produced by
+        # HostIdentity.materialize_ssl_files(), kept alive for the whole
+        # listener lifetime (including watchdog restarts) and removed on stop
+        # or failed start.
+        self._ssl_stack: Optional[ExitStack] = None
+        self._ssl_certfile: Optional[str] = None
+        self._ssl_keyfile: Optional[str] = None
 
     @property
     def is_running(self) -> bool:
@@ -286,6 +324,19 @@ class HostedApiServer:
     def last_request_time(self) -> float:
         return self._last_request_time
 
+    def _close_ssl_material(self) -> None:
+        """Close the materialized TLS temp dir (idempotent, best effort)."""
+        with self._lock:
+            stack = self._ssl_stack
+            self._ssl_stack = None
+            self._ssl_certfile = None
+            self._ssl_keyfile = None
+        if stack is not None:
+            try:
+                stack.close()
+            except Exception:
+                logger.exception("Failed to clean up materialized TLS files")
+
     def set_on_request_event(self, cb: Optional[Callable[[str], None]]) -> None:
         """Set an optional callback invoked with 'begin' or 'end' per API request.
 
@@ -320,29 +371,31 @@ class HostedApiServer:
         admin_host: Optional[str] = None,
         admin_port: Optional[int] = None,
     ) -> None:
-        """Start the public + admin API servers sharing ``service``.
+        """Start the public (HTTPS) + admin (loopback HTTP) API servers.
 
-        The public surface binds to ``host``:``port`` and serves transcription
-        plus the pairing bootstrap.  The admin surface always binds to
+        The public surface binds to ``host``:``port`` over TLS using the
+        host identity certificate (TLS >= 1.2, no HTTP fallback) and serves
+        transcription plus pairing.  The admin surface always binds to
         loopback (``admin_host`` defaults to ``127.0.0.1``, ``admin_port``
-        defaults to 9001) and serves paired-device management plus model
-        switching.  ``admin_host`` is forced to loopback even if a non-
-        loopback value is supplied, since admin access must never leave the
-        host machine.
+        defaults to 9001) over plain HTTP and serves pairing session control,
+        paired-device management and model switching.  ``admin_host`` is
+        forced to loopback even if a non-loopback value is supplied, since
+        admin access must never leave the host machine.
 
         Loopback hosts (``127.0.0.1``, ``localhost``, ``::1``) may run without a
         token for local UX. Non-loopback public binds are allowed without a
-        token because the public surface exposes a PIN-pairing flow
-        (``/pair/start`` + ``/pair/complete``) that mints per-device bearer
-        tokens; remote clients without a paired token (and without the
-        legacy ``API_KEY``) are rejected at request time by
+        token because the public surface exposes the pairing flow that mints
+        per-device bearer tokens; remote clients without a paired token (and
+        without the legacy ``API_KEY``) are rejected at request time by
         :mod:`src.api_server`. A warning is logged when the operator binds
         the public surface to a non-loopback host without any token
         configured.
 
         Raises:
-            HostUnavailableError: if fastapi/uvicorn are not installed or the
-                API server module cannot be imported.
+            HostUnavailableError: if fastapi/uvicorn are not installed, the
+                API server module cannot be imported, or uvicorn cannot be
+                configured for TLS.
+            HostIdentityError: if the host identity is corrupt/unreadable.
             OSError: if either port is already in use (raised from the
                 worker thread; surface via ``is_running`` checks).
         """
@@ -367,9 +420,9 @@ class HostedApiServer:
 
             if not _is_loopback(host) and not (effective_token or "").strip():
                 logger.warning(
-                    "Starting API on non-loopback host '%s' without an API "
-                    "token. Devices must complete PIN pairing to call "
-                    "/asr and /v1/audio/transcriptions; set the API_KEY "
+                    "Starting HTTPS API on non-loopback host '%s' without an API "
+                    "token. Devices must complete pairing (matching code or PIN) "
+                    "to call /asr and /v1/audio/transcriptions; set the API_KEY "
                     "environment variable for an additional admin credential.",
                     host,
                 )
@@ -417,31 +470,56 @@ class HostedApiServer:
                     "admin", effective_admin_host, effective_admin_port
                 )
 
+            # Load the host identity and materialize its cert/key into a
+            # private temp dir for the PUBLIC listener only. The admin
+            # surface stays loopback plain HTTP. A corrupt identity raises
+            # HostIdentityError here (fail closed, no plain HTTP fallback).
+            try:
+                from src import host_identity as host_identity_module
+            except ImportError as exc:
+                raise HostUnavailableError(
+                    f"Host identity module unavailable (install 'cryptography'): {exc}"
+                ) from exc
+            identity = host_identity_module.get_identity()
+            ssl_stack = ExitStack()
+            try:
+                certfile, keyfile = ssl_stack.enter_context(
+                    identity.materialize_ssl_files()
+                )
+            except Exception:
+                ssl_stack.close()
+                raise
+
+            server_cls = _uvicorn_server_cls(uvicorn)
+            try:
+                public_config = _build_uvicorn_config(
+                    uvicorn,
+                    app=api_module.public_app,
+                    host=host,
+                    port=port,
+                    log_level=log_level,
+                    ssl_certfile=certfile,
+                    ssl_keyfile=keyfile,
+                )
+                admin_config = _build_uvicorn_config(
+                    uvicorn,
+                    app=api_module.admin_app,
+                    host=effective_admin_host,
+                    port=effective_admin_port,
+                    log_level=log_level,
+                )
+                public_server = server_cls(public_config)
+                admin_server = server_cls(admin_config)
+            except Exception:
+                ssl_stack.close()
+                raise
+
             api_module.set_external_service(service)
             api_module.set_activity_listener(self._record_event)
             if effective_token is not None:
                 api_module.set_api_key(effective_token)
             elif _is_loopback(host):
                 api_module.set_api_key(None)
-
-            server_cls = _uvicorn_server_cls(uvicorn)
-
-            public_config = _build_uvicorn_config(
-                uvicorn,
-                app=api_module.public_app,
-                host=host,
-                port=port,
-                log_level=log_level,
-            )
-            admin_config = _build_uvicorn_config(
-                uvicorn,
-                app=api_module.admin_app,
-                host=effective_admin_host,
-                port=effective_admin_port,
-                log_level=log_level,
-            )
-            public_server = server_cls(public_config)
-            admin_server = server_cls(admin_config)
 
             # Track whether each server actually reached the
             # ``started`` state.  Uvicorn's ``Server.started`` flag flips
@@ -473,7 +551,10 @@ class HostedApiServer:
             self._port = port
             self._admin_host = effective_admin_host
             self._admin_port = effective_admin_port
-            self._endpoint = f"http://{host}:{port}"
+            self._endpoint = f"https://{host}:{port}"
+            self._ssl_stack = ssl_stack
+            self._ssl_certfile = certfile
+            self._ssl_keyfile = keyfile
             # Context the watchdog needs to rebuild a dead worker.
             self._uvicorn_module = uvicorn
             self._log_level = log_level
@@ -511,7 +592,7 @@ class HostedApiServer:
                 )
 
             logger.info(
-                "Hosted API started. Public: %s. Admin: %s.",
+                "Hosted API started. Public (HTTPS): %s. Admin: %s.",
                 self._endpoint,
                 self.admin_endpoint,
             )
@@ -633,6 +714,7 @@ class HostedApiServer:
                 self._admin_thread = None
             self._running = False
             self._endpoint = ""
+        self._close_ssl_material()
         for name, exc in failures:
             logger.error(
                 "Hosted API %s worker failed to start: %s",
@@ -715,16 +797,42 @@ class HostedApiServer:
         )
         host = self._host if name == "public" else self._admin_host
         port = self._port if name == "public" else self._admin_port
+        ssl_kwargs: dict = {}
+        if name == "public":
+            certfile = self._ssl_certfile
+            keyfile = self._ssl_keyfile
+            if not certfile or not keyfile:
+                logger.error(
+                    "Cannot restart public worker: TLS material is no longer "
+                    "available; refusing to restart over plain HTTP."
+                )
+                return False
+            if not os.path.isfile(certfile) or not os.path.isfile(keyfile):
+                logger.error(
+                    "Cannot restart public worker: materialized TLS files are "
+                    "missing; refusing to restart over plain HTTP."
+                )
+                return False
+            ssl_kwargs = {
+                "ssl_certfile": certfile,
+                "ssl_keyfile": keyfile,
+            }
         server_cls = _uvicorn_server_cls(um)
-        srv = server_cls(
-            _build_uvicorn_config(
+        try:
+            config = _build_uvicorn_config(
                 um,
                 app=app,
                 host=host,
                 port=port,
                 log_level=self._log_level,
+                **ssl_kwargs,
             )
-        )
+        except Exception:
+            logger.exception(
+                "Failed to rebuild uvicorn config for %s worker", name
+            )
+            return False
+        srv = server_cls(config)
         state: dict = {"started": False, "exited": False, "exc": None}
         thread = threading.Thread(
             target=self._run_worker,
@@ -774,16 +882,21 @@ class HostedApiServer:
         # Kill the watchdog FIRST so it never races teardown.
         self._watchdog_stop.set()
         deadline = time.monotonic() + max(0.0, timeout)
+        idle = False
         with self._lock:
             if not self._running and self._public_thread is None and self._admin_thread is None:
-                return
-            self._running = False  # prevent watchdog rebuilds BEFORE joining
-            self._endpoint = ""
-            public_server = self._public_server
-            admin_server = self._admin_server
-            public_thread = self._public_thread
-            admin_thread = self._admin_thread
-            logger.info("Stopping hosted API servers")
+                idle = True
+            else:
+                self._running = False  # prevent watchdog rebuilds BEFORE joining
+                self._endpoint = ""
+                public_server = self._public_server
+                admin_server = self._admin_server
+                public_thread = self._public_thread
+                admin_thread = self._admin_thread
+                logger.info("Stopping hosted API servers")
+        if idle:
+            self._close_ssl_material()
+            return
 
         try:
             from src import api_server as api_module
@@ -820,6 +933,7 @@ class HostedApiServer:
         except Exception:
             logger.exception("Failed to detach hosted API server hooks")
 
+        self._close_ssl_material()
         with self._lock:
             self._public_thread = public_thread if public_thread and public_thread.is_alive() else None
             self._admin_thread = admin_thread if admin_thread and admin_thread.is_alive() else None

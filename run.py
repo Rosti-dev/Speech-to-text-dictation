@@ -1393,13 +1393,65 @@ def _run_api(host: str, port: int) -> None:
         )
         raise SystemExit(1) from exc
 
-    uvicorn.run(
-        "src.api_server:app",
-        host=host,
-        port=port,
-        log_level="info",
-        access_log=False,
-    )
+    # Standalone --api serves the combined app (public + admin routers) on a
+    # single HTTPS port. NOTE: because both routers share this port, the
+    # admin routes (/pair/start, /pair/session/*, /pair/devices,
+    # /model/switch) rely on ApiServer's _is_admin_request gate (loopback or
+    # API_KEY) instead of a separate loopback-only admin port. This deviation
+    # is documented in the pairing v3 contract; the tray-hosted deployment
+    # keeps admin on loopback HTTP.
+    try:
+        import inspect
+        import ssl
+
+        from src.host_identity import HostIdentityError, get_identity
+    except ImportError as exc:
+        print(
+            "API mode requires the core 'cryptography' dependency. Install "
+            "with: pip install -r requirements.txt",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+
+    try:
+        config_params = inspect.signature(uvicorn.Config).parameters
+    except (TypeError, ValueError):
+        config_params = {}
+    if (
+        "ssl_certfile" not in config_params
+        or "ssl_keyfile" not in config_params
+    ):
+        print(
+            "The installed uvicorn does not support ssl_certfile/ssl_keyfile; "
+            "refusing to serve the API over plain HTTP.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    try:
+        identity = get_identity()
+    except HostIdentityError as exc:
+        print(
+            f"Host identity/TLS error: {exc}. Restore or reset the host "
+            f"identity file before starting the HTTPS API.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+
+    run_kwargs = {
+        "host": host,
+        "port": port,
+        "log_level": "info",
+        "access_log": False,
+        "ssl_certfile": None,
+        "ssl_keyfile": None,
+    }
+    if "ssl_version" in config_params:
+        run_kwargs["ssl_version"] = ssl.PROTOCOL_TLS_SERVER
+    with identity.materialize_ssl_files() as (certfile, keyfile):
+        run_kwargs["ssl_certfile"] = certfile
+        run_kwargs["ssl_keyfile"] = keyfile
+        uvicorn.run("src.api_server:app", **run_kwargs)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -1409,18 +1461,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--api",
         action="store_true",
-        help="run the standalone HTTP API instead of the desktop tray app",
+        help="run the standalone HTTPS API instead of the desktop tray app",
     )
     parser.add_argument(
         "--host",
         default="127.0.0.1",
-        help="API bind host for --api mode (default: 127.0.0.1)",
+        help="HTTPS API bind host for --api mode (default: 127.0.0.1)",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=9000,
-        help="API bind port for --api mode (default: 9000)",
+        help="HTTPS API bind port for --api mode (default: 9000)",
     )
     parser.add_argument(
         "--debug",

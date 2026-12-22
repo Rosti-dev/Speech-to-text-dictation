@@ -1,4 +1,7 @@
 # Core
+# Host identity (ECDSA P-256 key + self-signed X.509 cert) and TLS for the
+# public HTTPS API, plus P-256 ECDH for pairing v3 matching codes.
+cryptography>=42,<47
 sounddevice>=0.4.6,<1.0
 # Stateful resampler for system-audio loopback capture (already a transitive
 # dependency via NeMo/librosa).
