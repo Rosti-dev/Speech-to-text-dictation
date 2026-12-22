@@ -282,7 +282,7 @@ class TestHostLivenessMonitor:
         )
         app._update_tray_state = MagicMock()
         app._retry_api_endpoint_async = MagicMock()
-        app._api_endpoint_kwargs = lambda: {"url": "http://host:9000"}
+        app._api_endpoint_kwargs = lambda: {"url": "https://host:9000"}
         return app
 
     def test_alive_probe_keeps_monitoring(self):
@@ -416,7 +416,7 @@ class TestTranscribeWithRetry:
             "API endpoint request failed: <urlopen error timeout>"
         )) is True
         assert cls(RuntimeError(
-            "Host http://x is reachable but its model is still loading."
+            "Host https://x is reachable but its model is still loading."
         )) is True
         assert cls(RuntimeError("API endpoint returned HTTP 500: boom")) is True
         # Permanent errors must NOT loop.

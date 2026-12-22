@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
+import json
+import ssl
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import MagicMock, patch
+import urllib.error
 
 import numpy as np
 import pytest
 
+from src.host_identity import generate_host_identity
 from src.models import api_endpoint
+
+
+_TEST_IDENTITY = generate_host_identity()
+TEST_CERT_PEM = _TEST_IDENTITY.cert_pem
+TEST_HOST_ID = _TEST_IDENTITY.host_id
+
+
+def _new_adapter() -> api_endpoint.APIEndpointAdapter:
+    adapter = api_endpoint.APIEndpointAdapter()
+    adapter._pinned_cert_pem = TEST_CERT_PEM
+    adapter._base_url = "https://host:9000"
+    return adapter
 
 
 def _transcribe_with_mocked_urlopen(adapter: api_endpoint.APIEndpointAdapter):
@@ -28,9 +46,9 @@ def _request_headers(request) -> dict[str, str]:
 
 
 def test_update_output_destination_changes_future_request_headers():
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
-    adapter._base_url = "http://host:9000"
+    adapter._base_url = "https://host:9000"
     adapter._token = "token"
 
     adapter.update_output_destination("host")
@@ -45,9 +63,9 @@ def test_update_output_destination_changes_future_request_headers():
 
 
 def test_transcribe_sends_host_output_header_when_enabled():
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
-    adapter._base_url = "http://host:9000"
+    adapter._base_url = "https://host:9000"
     adapter._token = "token"
     adapter._output_destination = "host"
 
@@ -61,9 +79,9 @@ def test_transcribe_sends_host_output_header_when_enabled():
 
 
 def test_transcribe_keeps_client_output_by_default():
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
-    adapter._base_url = "http://host:9000"
+    adapter._base_url = "https://host:9000"
 
     request = _transcribe_with_mocked_urlopen(adapter)
 
@@ -79,9 +97,9 @@ def test_transcribe_keeps_client_output_by_default():
 
 
 def test_desktop_filter_header_is_forwarded_before_host_paste():
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
-    adapter._base_url = "http://host:9000"
+    adapter._base_url = "https://host:9000"
     adapter._output_destination = "host"
     request = MagicMock(return_value=b'{"text":"hello"}')
     with patch.object(adapter, "_request", request):
@@ -93,7 +111,7 @@ def test_desktop_filter_header_is_forwarded_before_host_paste():
 
 
 def test_disabled_filter_sends_no_filter_header():
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
     request = MagicMock(return_value=b'{"text":"uh hello"}')
     with patch.object(adapter, "_request", request):
@@ -139,19 +157,19 @@ def _health_response(
 def test_load_sets_loaded_when_host_model_loaded(monkeypatch):
     """load() returns successfully and marks adapter ready when the host
     says its model is loaded."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     monkeypatch.setattr(
         adapter,
         "_request_json",
         lambda *a, **kw: _health_response(model_loaded=True),
     )
-    adapter.load(url="http://host", port=9000)
+    adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert adapter.is_loaded is True
     assert adapter.is_host_model_loading is False
 
 
 def test_load_reads_remote_output_permission(monkeypatch):
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     monkeypatch.setattr(
         adapter,
         "_request_json",
@@ -159,24 +177,24 @@ def test_load_reads_remote_output_permission(monkeypatch):
             model_loaded=True, remote_output_allowed=True
         ),
     )
-    adapter.load(url="http://host", port=9000)
+    adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert adapter.remote_output_allowed is True
 
 
 def test_missing_remote_output_permission_fails_closed(monkeypatch):
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     monkeypatch.setattr(
         adapter,
         "_request_json",
         lambda *a, **kw: _health_response(model_loaded=True),
     )
-    adapter.load(url="http://host", port=9000)
+    adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert adapter.remote_output_allowed is False
 
 
 def test_health_probe_has_a_hard_wall_clock_timeout(monkeypatch):
     """DNS/connect hangs must not hold the model-load thread forever."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
 
     def _hang(*_a, **_kw):
         time.sleep(2.0)
@@ -194,7 +212,7 @@ def test_load_refuses_and_sets_host_loading_flag_when_host_model_not_ready(
     ``model_loaded=false``, and exposes ``is_host_model_loading=True``
     so the caller can show the waiting state instead of the generic
     connecting one."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     monkeypatch.setattr(
         adapter,
         "_request_json",
@@ -202,7 +220,7 @@ def test_load_refuses_and_sets_host_loading_flag_when_host_model_not_ready(
     )
     import pytest
     with pytest.raises(RuntimeError, match="still loading"):
-        adapter.load(url="http://host", port=9000)
+        adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert adapter.is_loaded is False
     assert adapter.is_host_model_loading is True
 
@@ -210,10 +228,10 @@ def test_load_refuses_and_sets_host_loading_flag_when_host_model_not_ready(
 def test_transcribe_refuses_when_host_model_loading():
     """When the host model is still loading, transcribe raises a clear
     RuntimeError instead of sending to /asr (which would 500)."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = False
     adapter._host_model_loading = True
-    adapter._base_url = "http://host:9000"
+    adapter._base_url = "https://host:9000"
 
     import numpy as np
     import pytest
@@ -224,10 +242,10 @@ def test_transcribe_refuses_when_host_model_loading():
 def test_transcribe_refuses_with_distinct_message_when_host_down():
     """When the host is genuinely unreachable, transcribe raises the
     original 'not reachable' message (no mention of 'still loading')."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = False
     adapter._host_model_loading = False
-    adapter._base_url = "http://host:9000"
+    adapter._base_url = "https://host:9000"
 
     import numpy as np
     import pytest
@@ -240,7 +258,7 @@ def test_transcribe_refuses_with_distinct_message_when_host_down():
 def test_load_resets_host_loading_flags(monkeypatch):
     """Calling load() a second time resets the host-state flags even
     if a previous load left them set (e.g. model switch)."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
     adapter._host_model_loading = True
     monkeypatch.setattr(
@@ -248,7 +266,7 @@ def test_load_resets_host_loading_flags(monkeypatch):
         "_request_json",
         lambda *a, **kw: _health_response(model_loaded=True),
     )
-    adapter.load(url="http://host", port=9000)
+    adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert adapter.is_loaded is True
     assert adapter.is_host_model_loading is False
 
@@ -256,7 +274,7 @@ def test_load_resets_host_loading_flags(monkeypatch):
 def test_load_handles_non_json_health_response(monkeypatch):
     """A proxy that returns HTML to /health must surface a clean
     RuntimeError rather than a JSONDecodeError traceback."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     monkeypatch.setattr(
         adapter, "_request", lambda *a, **kw: b"<html>not the api</html>"
     )
@@ -265,7 +283,7 @@ def test_load_handles_non_json_health_response(monkeypatch):
     # generic "not reachable" message; the important contract is
     # that we never raise json.JSONDecodeError to the caller.
     with pytest.raises(RuntimeError, match="not reachable"):
-        adapter.load(url="http://host", port=9000)
+        adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
 
 
 def test_load_health_probe_uses_short_timeout(monkeypatch):
@@ -274,7 +292,7 @@ def test_load_health_probe_uses_short_timeout(monkeypatch):
     dead host fails fast and the client can show the calm
     ``client_connecting`` state within seconds instead of minutes of
     amber "loading"."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     seen: dict = {}
 
     def fake_request_json(method: str, path: str, **kw):
@@ -282,7 +300,7 @@ def test_load_health_probe_uses_short_timeout(monkeypatch):
         return _health_response(model_loaded=True)
 
     monkeypatch.setattr(adapter, "_request_json", fake_request_json)
-    adapter.load(url="http://host", port=9000)
+    adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert seen.get("timeout") == api_endpoint.PROBE_TIMEOUT_SECONDS
     assert api_endpoint.PROBE_TIMEOUT_SECONDS < 120.0
 
@@ -290,7 +308,7 @@ def test_load_health_probe_uses_short_timeout(monkeypatch):
 def test_unload_clears_host_state_flags():
     """unload() must reset host-model flags so a subsequent model
     switch starts from a clean slate."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
     adapter._host_model_loaded = True
     adapter._host_model_loading = True
@@ -304,7 +322,7 @@ def test_load_eventually_succeeds_after_model_becomes_ready(monkeypatch):
     """Simulate the retry path: first call sees model_loaded=false,
     a later call sees model_loaded=true. The adapter should end up
     ready with the loading flag cleared."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     responses = iter(
         [_health_response(model_loaded=False), _health_response(model_loaded=True)]
     )
@@ -312,11 +330,11 @@ def test_load_eventually_succeeds_after_model_becomes_ready(monkeypatch):
 
     import pytest
     with pytest.raises(RuntimeError, match="still loading"):
-        adapter.load(url="http://host", port=9000)
+        adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert adapter.is_host_model_loading is True
     assert adapter.is_loaded is False
 
-    adapter.load(url="http://host", port=9000)
+    adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert adapter.is_loaded is True
     assert adapter.is_host_model_loading is False
 
@@ -330,9 +348,9 @@ def test_transcribe_timeout_bounded_by_audio_duration():
     """Streaming chunks must not sit out the full 120s batch timeout on a
     black-holed connection: the bound is max(45, 2*duration+10), capped
     at the configured timeout."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
-    adapter._base_url = "http://host:9000"
+    adapter._base_url = "https://host:9000"
     adapter._timeout = 120.0
 
     response = MagicMock()
@@ -367,7 +385,7 @@ def test_transcribe_timeout_bounded_by_audio_duration():
 
 
 def test_check_host_alive_ok_keeps_loaded():
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
     with patch.object(
         adapter, "_request_json", return_value={"model_loaded": True}
@@ -380,7 +398,7 @@ def test_check_host_alive_ok_keeps_loaded():
 
 
 def test_check_host_alive_unreachable_marks_disconnected():
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
     adapter._host_model_loaded = True
     with patch.object(
@@ -393,7 +411,7 @@ def test_check_host_alive_unreachable_marks_disconnected():
 
 
 def test_check_host_alive_host_model_loading_marks_waiting():
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     adapter._loaded = True
     with patch.object(
         adapter,
@@ -425,39 +443,39 @@ def test_load_fails_over_to_ready_fallback(monkeypatch):
     and rewrites ``_base_url`` to the winner."""
     import pytest  # noqa: F401  (keeps style consistent)
 
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     _no_sleep(monkeypatch)
 
     def route(*a, **kw):
-        if adapter._base_url.startswith("http://dead"):
+        if adapter._base_url.startswith("https://dead"):
             raise RuntimeError("API endpoint request failed: refused")
         return _health_response(model_loaded=True)
 
     monkeypatch.setattr(adapter, "_request_json", route)
     adapter.load(
-        url="http://dead", port=9000, fallback_urls=["http://alive:9000"]
+        url="https://dead", port=9000, pinned_cert_pem=TEST_CERT_PEM, fallback_urls=["https://alive:9000"]
     )
     assert adapter.is_loaded is True
-    assert adapter._base_url == "http://alive:9000"
+    assert adapter._base_url == "https://alive:9000"
 
 
 def test_load_prefers_ready_host_over_loading_primary(monkeypatch):
     """A merely-reachable (still loading) primary must not shadow a
     fully-ready fallback."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     _no_sleep(monkeypatch)
 
     def route(*a, **kw):
-        if adapter._base_url.startswith("http://slow"):
+        if adapter._base_url.startswith("https://slow"):
             return _health_response(model_loaded=False)
         return _health_response(model_loaded=True)
 
     monkeypatch.setattr(adapter, "_request_json", route)
     adapter.load(
-        url="http://slow", port=9000, fallback_urls=["http://ready:9000"]
+        url="https://slow", port=9000, pinned_cert_pem=TEST_CERT_PEM, fallback_urls=["https://ready:9000"]
     )
     assert adapter.is_loaded is True
-    assert adapter._base_url == "http://ready:9000"
+    assert adapter._base_url == "https://ready:9000"
     assert adapter.is_host_model_loading is False
 
 
@@ -466,7 +484,7 @@ def test_load_reports_loading_when_all_reachable_are_loading(monkeypatch):
     mentioning the reachable candidate."""
     import pytest
 
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     _no_sleep(monkeypatch)
     monkeypatch.setattr(
         adapter,
@@ -475,7 +493,7 @@ def test_load_reports_loading_when_all_reachable_are_loading(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="still loading"):
         adapter.load(
-            url="http://slow", port=9000, fallback_urls=["http://slow2:9000"]
+            url="https://slow", port=9000, pinned_cert_pem=TEST_CERT_PEM, fallback_urls=["https://slow2:9000"]
         )
     assert adapter.is_loaded is False
     assert adapter.is_host_model_loading is True
@@ -484,20 +502,20 @@ def test_load_reports_loading_when_all_reachable_are_loading(monkeypatch):
 def test_load_learns_advertised_addresses(monkeypatch):
     """A /health ``addresses`` field becomes future failover routes
     (port-matched, self excluded)."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     _no_sleep(monkeypatch)
 
     payload = _health_response(model_loaded=True)
     payload["addresses"] = ["192.0.2.9", "100.64.0.1", "192.0.2.9"]
     monkeypatch.setattr(adapter, "_request_json", lambda *a, **kw: payload)
-    adapter.load(url="http://192.0.2.9", port=9000)
+    adapter.load(url="https://192.0.2.9", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert adapter.is_loaded is True
-    assert adapter.advertised_base_urls == ["http://100.64.0.1:9000"]
+    assert adapter.advertised_base_urls == ["https://100.64.0.1:9000"]
 
 
 def test_fallback_urls_deduped_and_port_normalized(monkeypatch):
     """Duplicate and port-less fallbacks are cleaned; primary excluded."""
-    adapter = api_endpoint.APIEndpointAdapter()
+    adapter = _new_adapter()
     _no_sleep(monkeypatch)
     monkeypatch.setattr(
         adapter,
@@ -505,11 +523,12 @@ def test_fallback_urls_deduped_and_port_normalized(monkeypatch):
         lambda *a, **kw: _health_response(model_loaded=True),
     )
     adapter.load(
-        url="http://dead",
+        url="https://dead",
         port=9000,
-        fallback_urls=["http://dead:9000", "otherhost", "http://dead"],
+        pinned_cert_pem=TEST_CERT_PEM,
+        fallback_urls=["https://dead:9000", "otherhost", "https://dead"],
     )
-    assert adapter._fallback_urls == ["http://otherhost:9000"]
+    assert adapter._fallback_urls == ["https://otherhost:9000"]
 
 
 class TestEndpointFallbackPersistence:
@@ -527,7 +546,7 @@ class TestEndpointFallbackPersistence:
         app.config = SimpleNamespace(
             model=SimpleNamespace(
                 api_endpoint=SimpleNamespace(
-                    url="http://192.0.2.9", port=9000, token="",
+                    url="https://192.0.2.9", port=9000, token="",
                     timeout_seconds=120.0,
                 )
             )
@@ -541,11 +560,11 @@ class TestEndpointFallbackPersistence:
         import json
 
         app = self._app(
-            {"api_endpoint_urls": json.dumps(["http://100.64.0.1:9000"])}
+            {"api_endpoint_urls": json.dumps(["https://100.64.0.1:9000"])}
         )
         kwargs = app._api_endpoint_kwargs()
-        assert kwargs["fallback_urls"] == ["http://100.64.0.1:9000"]
-        assert kwargs["url"] == "http://192.0.2.9"
+        assert kwargs["fallback_urls"] == ["https://100.64.0.1:9000"]
+        assert kwargs["url"] == "https://192.0.2.9"
 
     def test_kwargs_empty_without_persisted_list(self):
         app = self._app({})
@@ -556,17 +575,238 @@ class TestEndpointFallbackPersistence:
 
         app = self._app(
             {
-                "api_endpoint_url": "http://192.0.2.9",
-                "api_endpoint_urls": json.dumps(["http://100.64.0.1:9000"]),
+                "api_endpoint_url": "https://192.0.2.9",
+                "api_endpoint_urls": json.dumps(["https://100.64.0.1:9000"]),
             }
         )
         app.transcription._adapter.advertised_base_urls = [
-            "http://100.64.0.1:9000",  # duplicate: kept once
-            "http://10.0.0.5:9000",  # new: appended
-            "http://192.0.2.9:9000",  # primary host: skipped
+            "https://100.64.0.1:9000",  # duplicate: kept once
+            "https://10.0.0.5:9000",  # new: appended
+            "https://192.0.2.9:9000",  # primary host: skipped
         ]
         app._persist_learned_endpoint_urls()
         assert json.loads(app._store["api_endpoint_urls"]) == [
-            "http://100.64.0.1:9000",
-            "http://10.0.0.5:9000",
+            "https://100.64.0.1:9000",
+            "https://10.0.0.5:9000",
         ]
+
+# ---------------------------------------------------------------------
+# Pinned HTTPS / TLS enforcement
+# ---------------------------------------------------------------------
+
+
+def test_request_passes_pinned_ssl_context_to_urlopen():
+    adapter = _new_adapter()
+    response = MagicMock()
+    response.read.return_value = b'{"ok": true}'
+    response.__enter__.return_value = response
+    with patch(
+        "src.models.api_endpoint.urllib.request.urlopen", return_value=response
+    ) as urlopen:
+        adapter._request("GET", "/health", timeout=5.0)
+    context = urlopen.call_args.kwargs.get("context")
+    assert isinstance(context, ssl.SSLContext)
+    assert context.check_hostname is False
+    assert context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_request_without_pin_fails_closed():
+    adapter = api_endpoint.APIEndpointAdapter()
+    adapter._base_url = "https://host:9000"
+    with patch("src.models.api_endpoint.urllib.request.urlopen") as urlopen:
+        with pytest.raises(api_endpoint.APIEndpointError, match="re-pair"):
+            adapter._request("GET", "/health")
+    urlopen.assert_not_called()
+
+
+def test_load_without_pin_fails_closed(monkeypatch):
+    adapter = api_endpoint.APIEndpointAdapter()
+    monkeypatch.setattr(
+        adapter,
+        "_request_json",
+        lambda *a, **kw: _health_response(model_loaded=True),
+    )
+    with pytest.raises(api_endpoint.APIEndpointError, match="re-pair"):
+        adapter.load(url="https://host", port=9000)
+    assert adapter.is_loaded is False
+
+
+def test_normalize_base_url_https_default_and_rejects_http():
+    assert api_endpoint._normalize_base_url("host", 9000) == "https://host:9000"
+    assert api_endpoint._normalize_base_url("", 9000) == "https://127.0.0.1:9000"
+    assert (
+        api_endpoint._normalize_base_url("https://host:7777", 9000)
+        == "https://host:7777"
+    )
+    with pytest.raises(ValueError) as exc_info:
+        api_endpoint._normalize_base_url("http://host", 9000)
+    assert "https" in str(exc_info.value).lower()
+    assert "re-pair" in str(exc_info.value).lower()
+
+
+def test_parse_endpoint_urls_https_and_rejects_http():
+    assert api_endpoint.parse_endpoint_urls(
+        "host, https://other:7777, https://host/",
+        9000,
+    ) == ["https://host:9000", "https://other:7777"]
+    with pytest.raises(ValueError):
+        api_endpoint.parse_endpoint_urls("host, http://other", 9000)
+
+
+def test_load_rejects_persisted_http_url_fail_closed(monkeypatch):
+    adapter = _new_adapter()
+    monkeypatch.setattr(adapter, "_request_json", MagicMock())
+    with pytest.raises(api_endpoint.APIEndpointError, match="https"):
+        adapter.load(
+            url="http://host", port=9000, pinned_cert_pem=TEST_CERT_PEM
+        )
+    adapter._request_json.assert_not_called()
+
+
+def test_load_rejects_http_fallback_url_fail_closed(monkeypatch):
+    adapter = _new_adapter()
+    monkeypatch.setattr(adapter, "_request_json", MagicMock())
+    with pytest.raises(api_endpoint.APIEndpointError, match="https"):
+        adapter.load(
+            url="https://host",
+            port=9000,
+            pinned_cert_pem=TEST_CERT_PEM,
+            fallback_urls=["http://other:9000"],
+        )
+    adapter._request_json.assert_not_called()
+
+
+def test_certificate_verification_failure_reports_identity_changed():
+    adapter = _new_adapter()
+    cert_error = urllib.error.URLError(
+        ssl.SSLCertVerificationError("certificate verify failed")
+    )
+    with patch(
+        "src.models.api_endpoint.urllib.request.urlopen",
+        side_effect=cert_error,
+    ):
+        with pytest.raises(api_endpoint.APIEndpointError) as exc_info:
+            adapter._request("GET", "/health")
+    message = str(exc_info.value).lower()
+    assert "identity" in message or "certificate" in message
+    assert "re-pair" in message
+
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        body = json.dumps(
+            {
+                "status": "ok",
+                "model": "parakeet",
+                "model_loaded": True,
+                "model_ready": True,
+                "preview_supported": True,
+                "available_models": ["parakeet"],
+            }
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):  # noqa: A002
+        return
+
+
+def test_load_over_real_tls_accepts_pinned_cert_and_rejects_other_cert():
+    identity = generate_host_identity()
+    other = generate_host_identity()
+    materialized = identity.materialize_ssl_files()
+    certfile, keyfile = materialized.__enter__()
+    server = HTTPServer(("127.0.0.1", 0), _HealthHandler)
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(certfile, keyfile)
+    server.socket = server_ctx.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        adapter = api_endpoint.APIEndpointAdapter()
+        adapter.load(
+            url="127.0.0.1",
+            port=port,
+            pinned_cert_pem=identity.cert_pem,
+            timeout_seconds=5.0,
+        )
+        assert adapter.is_loaded is True
+        assert adapter._base_url == f"https://127.0.0.1:{port}"
+
+        wrong = api_endpoint.APIEndpointAdapter()
+        with pytest.raises(api_endpoint.APIEndpointError) as exc_info:
+            wrong.load(
+                url="127.0.0.1",
+                port=port,
+                pinned_cert_pem=other.cert_pem,
+                timeout_seconds=5.0,
+            )
+        assert "re-pair" in str(exc_info.value).lower()
+        assert wrong.is_loaded is False
+    finally:
+        server.shutdown()
+        server.server_close()
+        try:
+            materialized.__exit__(None, None, None)
+        except Exception:
+            pass
+
+
+def _kwargs_app(store=None):
+    from types import SimpleNamespace
+
+    from src.main import Application
+
+    store = dict(store or {})
+    app = Application.__new__(Application)
+    app._load_persisted = lambda key, default="": store.get(key, default)
+    app._persist = lambda key, value: store.__setitem__(key, value)
+    app.config = SimpleNamespace(
+        model=SimpleNamespace(
+            api_endpoint=SimpleNamespace(
+                url="https://192.0.2.9",
+                port=9000,
+                token="",
+                timeout_seconds=120.0,
+                fallback_urls=[],
+            )
+        )
+    )
+    app.logger = MagicMock()
+    return app
+
+
+def test_api_endpoint_kwargs_passes_pinned_cert_and_host_id():
+    import src.main as main_module
+    from src.host_pin import save_host_pin
+
+    identity = generate_host_identity()
+    save_host_pin(
+        main_module.PROJECT_ROOT,
+        "pin-token",
+        identity.cert_pem,
+        identity.host_id,
+    )
+    kwargs = _kwargs_app()._api_endpoint_kwargs()
+    assert kwargs["pinned_cert_pem"].strip().startswith(
+        "-----BEGIN CERTIFICATE-----"
+    )
+    assert kwargs["host_id"] == identity.host_id
+    assert kwargs["token"] == "pin-token"
+    assert kwargs["url"] == "https://192.0.2.9"
+
+
+def test_api_endpoint_kwargs_fail_closed_without_pin():
+    import src.main as main_module
+    from src.host_pin import clear_host_pin
+
+    clear_host_pin(main_module.PROJECT_ROOT)
+    app = _kwargs_app({"api_endpoint_token": "stale-token"})
+    kwargs = app._api_endpoint_kwargs()
+    assert kwargs["pinned_cert_pem"] == ""
+    assert kwargs["host_id"] == ""
+    assert kwargs["token"] == ""

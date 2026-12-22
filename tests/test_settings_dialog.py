@@ -609,3 +609,48 @@ class TestAppWiredSectionBuilders:
             note="Custom audio note.",
         )
         assert "Custom audio note." in section.description
+
+# ---------------------------------------------------------------------------
+# Remote Host endpoint validation (HTTPS only)
+# ---------------------------------------------------------------------------
+
+
+class TestRemoteEndpointSection:
+    def test_section_description_mentions_https_only(self):
+        from src.settings_dialog import build_api_endpoint_section
+
+        section = build_api_endpoint_section(
+            lambda: ("https://192.0.2.9", 9000, []),
+            lambda url, port, fallbacks: (url, port, fallbacks),
+        )
+        assert "https" in section.description.lower()
+        assert "http://" in section.description
+        assert "re-pair" in section.description.lower()
+
+    def test_validate_endpoint_input_accepts_https_and_bare_host(self):
+        from src.settings_dialog import _validate_endpoint_input
+
+        assert _validate_endpoint_input("192.0.2.9", "9000") == (
+            "https://192.0.2.9",
+            9000,
+        )
+        assert _validate_endpoint_input(
+            "https://host.example:9443", "9000"
+        ) == ("https://host.example:9443", 9000)
+
+    def test_validate_endpoint_input_rejects_http(self):
+        from src.settings_dialog import _validate_endpoint_input
+
+        with pytest.raises(ValueError) as exc_info:
+            _validate_endpoint_input("http://192.0.2.9", "9000")
+        message = str(exc_info.value).lower()
+        assert "https" in message
+        assert "re-pair" in message
+
+    def test_validate_endpoint_input_rejects_bad_port(self):
+        from src.settings_dialog import _validate_endpoint_input
+
+        with pytest.raises(ValueError, match="Port must be"):
+            _validate_endpoint_input("https://host", "abc")
+        with pytest.raises(ValueError, match="between 1 and 65535"):
+            _validate_endpoint_input("https://host", "70000")

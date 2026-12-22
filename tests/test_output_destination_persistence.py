@@ -103,7 +103,7 @@ def _make_service_with_adapter():
     service = TranscriptionService(
         model_name="api_endpoint",
         device="auto",
-        url="http://127.0.0.1",
+        url="https://127.0.0.1",
         port=9000,
         token="test-token",
         output_destination="client",  # initial state
@@ -195,7 +195,7 @@ def test_update_api_endpoint_output_destination_strips_remote_alias():
     """
     service, seen = _make_service_with_adapter()
     service._load_kwargs = {
-        "url": "http://127.0.0.1",
+        "url": "https://127.0.0.1",
         "port": 9000,
         "remote_output_destination": "client",  # legacy alias
     }
@@ -237,7 +237,7 @@ def _make_bare_app_for_kwargs(monkeypatch, persisted: dict):
     app.config = SimpleNamespace(
         model=SimpleNamespace(
             api_endpoint=SimpleNamespace(
-                url="http://127.0.0.1",
+                url="https://127.0.0.1",
                 port=9000,
                 token="",
                 timeout_seconds=120,

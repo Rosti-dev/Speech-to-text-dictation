@@ -4,15 +4,59 @@ No model is loaded on either side. Receipts are bounded/in-memory on the host,
 so this does not promise exactly-once paste across host restarts/cache eviction.
 """
 
+import hmac
 import json
 import os
+import sys
 import tempfile
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
-from src.models.api_endpoint import APIEndpointAdapter, REQUEST_ID_HEADER, _normalize_base_url
+from src.host_pin import (
+    CHANGED_PIN_MESSAGE,
+    MISSING_PIN_MESSAGE,
+    HostPinError,
+    compute_host_id_from_cert_pem,
+    load_host_pin,
+)
+from src.models.api_endpoint import (
+    APIEndpointAdapter,
+    APIEndpointError,
+    REQUEST_ID_HEADER,
+    _normalize_base_url,
+)
+
+
+def _resolve_endpoint_pin(endpoint: dict) -> tuple[str, str]:
+    """Return validated ``(cert_pem, host_id)`` for pending-text delivery.
+
+    Fails closed when the pin is missing, inconsistent or when the shared
+    pin files cannot be read.  The token is never used before this returns.
+    """
+    cert_pem = str(endpoint.get("pinned_cert_pem") or "").strip()
+    host_id = str(endpoint.get("host_id") or "").strip().lower()
+    if not cert_pem or not host_id:
+        root = None
+        main_module = sys.modules.get("src.main")
+        if main_module is not None:
+            root = getattr(main_module, "PROJECT_ROOT", None)
+        try:
+            pin = load_host_pin(root)
+        except HostPinError as exc:
+            raise APIEndpointError(str(exc)) from exc
+        cert_pem = cert_pem or pin.cert_pem
+        host_id = host_id or pin.host_id
+    if not cert_pem or not host_id:
+        raise APIEndpointError(MISSING_PIN_MESSAGE)
+    try:
+        computed = compute_host_id_from_cert_pem(cert_pem)
+    except HostPinError as exc:
+        raise APIEndpointError(str(exc)) from exc
+    if not hmac.compare_digest(computed, host_id):
+        raise APIEndpointError(CHANGED_PIN_MESSAGE)
+    return cert_pem, host_id
 
 
 def list_pending_text(directory: Path) -> list[Path]:
@@ -45,11 +89,28 @@ def deliver_pending_text(path: Path, endpoint: dict) -> str:
     base_url = _normalize_base_url(endpoint["url"], endpoint["port"])
     if payload["base_url"] != base_url:
         raise ValueError("Pending text belongs to another host; restore that endpoint to deliver it")
-    # HTTP adapter is only used as an authenticated transport. Never call load,
-    # /health, warmup, transcribe or switch the application's active service.
+    cert_pem, host_id = _resolve_endpoint_pin(endpoint)
+    token = str(endpoint.get("token") or "")
+    if not token:
+        root = None
+        main_module = sys.modules.get("src.main")
+        if main_module is not None:
+            root = getattr(main_module, "PROJECT_ROOT", None)
+        try:
+            token = load_host_pin(root).token
+        except HostPinError:
+            token = ""
+    if not token:
+        raise APIEndpointError(
+            "Host bearer token missing; Forget host and re-pair."
+        )
+    # HTTPS adapter is only used as a pinned authenticated transport. Never
+    # call load, /health, warmup, transcribe or switch the application's
+    # active service.
     transport = APIEndpointAdapter()
     transport._base_url = base_url
-    transport._token = endpoint.get("token", "")
+    transport._token = token
+    transport._pinned_cert_pem = cert_pem
     raw = transport._request(
         "POST", "/client/text",
         data=urlencode({"text": payload["text"], "model": payload["model"]}).encode("utf-8"),

@@ -971,7 +971,7 @@ def _make_minimal_app_for_restore(*, user_model, legacy_persisted):
                 chunk_seconds=30, chunk_overlap_seconds=2,
             ),
             api_endpoint=SimpleNamespace(
-                url="http://127.0.0.1", port=9000, token="",
+                url="https://127.0.0.1", port=9000, token="",
                 timeout_seconds=30,
             ),
         ),

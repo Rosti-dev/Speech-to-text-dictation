@@ -87,20 +87,23 @@ model:
     model_id: "CohereLabs/cohere-transcribe-03-2026"
     language: "en"
   # Remote API endpoint client mode (for laptops without NVIDIA GPUs).
-  # The committed default points at 127.0.0.1 so a fresh checkout does not
-  # broadcast to a private LAN host. To target another machine, override
-  # locally via the tray's "Set API Endpoint..." action (persisted in
-  # .selected_api_endpoint_url / .selected_api_endpoint_port) or per-machine
-  # config. The default port is the same as api_host.port below.
+  # The public API is HTTPS-only and the host certificate is pinned: pair
+  # from the tray's "Connect to Host..." dialog, which stores the token,
+  # pinned certificate and host_id in .selected_api_endpoint_token,
+  # .selected_api_endpoint_cert and .selected_api_endpoint_host_id. The
+  # committed default points at 127.0.0.1 so a fresh checkout does not
+  # broadcast to a private LAN host. Missing scheme defaults to https://;
+  # an explicit http:// URL is rejected (re-pair over https://).
+  # The default port is the same as api_host.port below.
   api_endpoint:
-    url: "http://127.0.0.1"
+    url: "https://127.0.0.1"
     port: 9000
-    # Do NOT commit a real token. Prefer .selected_api_endpoint_token or env-specific config.
+    # Do NOT commit a real token. Prefer the pinned files written by pairing.
     token: ""
     timeout_seconds: 120
     # Optional alternate routes to the same host (Tailscale, WireGuard,
     # a second LAN address). Tried in order after ``url``. A bare IP gets
-    # ``port``; an explicit ``http://ip:port`` is kept as written.
+    # ``port``; explicit URLs must use https://.
     # The client also learns these from the host's /health response and
     # persists them in .selected_api_endpoint_urls.
     fallback_urls: []
@@ -119,13 +122,16 @@ history:
 
 # In-process API hosting (right-click tray > Host API Server)
 # Hosting is OFF by default. When enabled, the host starts two Uvicorn servers:
-#   * the public surface (transcription + pairing bootstrap) bound to
-#     ``host:port`` below; exposes /health, /asr,
-#     /v1/audio/transcriptions, /pair/start, /pair/complete.
-#   * the admin surface (paired-device management, model switching) bound
-#     to 127.0.0.1:admin_port; exposes /pair/devices (GET, PATCH, DELETE)
-#     and /model/switch.  Loopback-only by design so a LAN attacker cannot
-#     enumerate, approve, or revoke paired devices.
+#   * the public HTTPS surface (transcription + pairing bootstrap) bound to
+#     ``host:port`` below with the host's self-signed certificate; exposes
+#     /health, /asr, /v1/audio/transcriptions, /pair/begin, /pair/complete,
+#     /pair/me. TLS is >= 1.2 (no HTTP fallback).
+#   * the admin surface (pairing session control + device management + model
+#     switching) bound to 127.0.0.1:admin_port over loopback HTTP; exposes
+#     POST /pair/start, GET /pair/session/{id}, POST /pair/session/{id}/decision,
+#     /pair/devices (GET, PATCH, DELETE) and /model/switch. Loopback-only by
+#     design so a LAN attacker cannot start sessions, read codes, enumerate,
+#     approve, or revoke paired devices.
 # The host shares the same TranscriptionService as local dictation, so the model
 # stays warm while API clients are connected.
 api_host:
@@ -164,10 +170,16 @@ api_host:
   # A full queue returns 503/Retry-After; clients retain undelivered audio.
   max_pending_jobs: 64
   max_pending_jobs_per_client: 32
-  # Authentication: the normal LAN path is the tray's PIN-based device pairing
+  # Authentication: the normal LAN path is pairing v3 over HTTPS
   # (right-click tray > "Pair New Device..." on the host, "Connect to Host..."
-  # on the laptop). Paired tokens are minted by the host, stored on the client
-  # in .selected_api_endpoint_token, and never need to be put into this file.
+  # on the client; both screens show a matching code, the phone taps
+  # "Codes match" and the host operator clicks Allow). The hidden legacy PIN
+  # fallback remains only for headless setups. Paired tokens are minted by
+  # the host, stored on the client together with the pinned host certificate
+  # and host_id (.selected_api_endpoint_token/.selected_api_endpoint_cert/
+  # .selected_api_endpoint_host_id), and never need to be put into this file.
+  # Every client calls GET /pair/me immediately after pairing (unconfirmed
+  # devices are auto-revoked after 15 minutes).
   # For headless / admin use (no tray), set the API_KEY environment variable
   # before starting the app and present the same value as a Bearer token.
   # Never commit tokens or secrets to config.yaml or any tracked file.

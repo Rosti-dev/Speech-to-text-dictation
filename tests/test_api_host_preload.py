@@ -29,7 +29,7 @@ def _make_app(*, model_loaded: bool = False, model_loading: bool = False) -> App
     app.config.api_host.admin_port = 9001
     app.config.app.log_level = "INFO"
     app.host = MagicMock()
-    app.host.endpoint = "http://0.0.0.0:9000"
+    app.host.endpoint = "https://0.0.0.0:9000"
     app.transcription = MagicMock()
     app.logger = MagicMock()
     app._show_pairing_error_dialog = MagicMock()

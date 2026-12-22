@@ -141,10 +141,16 @@ def test_remote_adapter_is_not_primed_with_dummy_audio(model_env):
 
 
 def test_remote_load_failure_preserves_host_warmup_state_and_can_retry(model_env, monkeypatch):
+    from src.host_identity import generate_host_identity
     from src.models.api_endpoint import APIEndpointAdapter
 
     service, _ = model_env
     service._model_name = "api_endpoint"
+    service._load_kwargs = {
+        "url": "https://host",
+        "port": 9000,
+        "pinned_cert_pem": generate_host_identity().cert_pem,
+    }
     adapter = APIEndpointAdapter()
     responses = iter([
         {"model_loaded": False, "model_ready": False},

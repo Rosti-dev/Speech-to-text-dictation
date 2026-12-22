@@ -11,22 +11,22 @@ from src.pairing_ui import PairingClientError
 
 def test_parse_alternates_accepts_commas_spaces_and_semicolons():
     assert parse_endpoint_urls(
-        "100.64.0.5, http://192.168.1.5:9100; 10.0.0.2\notherhost",
+        "100.64.0.5, https://192.168.1.5:9100; 10.0.0.2\notherhost",
         9000,
     ) == [
-        "http://100.64.0.5:9000",
-        "http://192.168.1.5:9100",
-        "http://10.0.0.2:9000",
-        "http://otherhost:9000",
+        "https://100.64.0.5:9000",
+        "https://192.168.1.5:9100",
+        "https://10.0.0.2:9000",
+        "https://otherhost:9000",
     ]
 
 
 def test_parse_alternates_excludes_primary_and_deduplicates():
     assert parse_endpoint_urls(
-        "192.168.1.5, 192.168.1.5, http://192.168.1.5:9000, 100.64.0.5",
+        "192.168.1.5, 192.168.1.5, https://192.168.1.5:9000, 100.64.0.5",
         9000,
-        exclude="http://192.168.1.5",
-    ) == ["http://100.64.0.5:9000"]
+        exclude="https://192.168.1.5",
+    ) == ["https://100.64.0.5:9000"]
 
 
 def test_parse_alternates_empty_input():
@@ -52,16 +52,16 @@ def test_config_accepts_fallback_url_list(tmp_path):
         model:
           active: api_endpoint
           api_endpoint:
-            url: "http://192.0.2.9"
+            url: "https://192.0.2.9"
             fallback_urls:
               - "100.64.0.5"
-              - "http://192.0.2.9:9000"
+              - "https://192.0.2.9:9000"
         """,
     )
 
     assert cfg.model.api_endpoint.fallback_urls == [
         "100.64.0.5",
-        "http://192.0.2.9:9000",
+        "https://192.0.2.9:9000",
     ]
 
 
@@ -90,21 +90,21 @@ def test_all_fallbacks_use_persisted_when_present():
 
     app = Application.__new__(Application)
     app._load_persisted = lambda key, default="": (
-        json.dumps(["http://100.64.0.5:9000"])
+        json.dumps(["https://100.64.0.5:9000"])
         if key == "api_endpoint_urls"
         else default
     )
     app.config = SimpleNamespace(
         model=SimpleNamespace(
             api_endpoint=SimpleNamespace(
-                fallback_urls=["http://10.0.0.2:9000"]
+                fallback_urls=["https://10.0.0.2:9000"]
             )
         )
     )
 
     # A saved list is authoritative; config defaults are only the seed.
     assert app._all_api_endpoint_fallback_urls() == [
-        "http://100.64.0.5:9000"
+        "https://100.64.0.5:9000"
     ]
 
 
@@ -118,13 +118,13 @@ def test_all_fallbacks_seed_from_config_without_persisted_list():
     app.config = SimpleNamespace(
         model=SimpleNamespace(
             api_endpoint=SimpleNamespace(
-                fallback_urls=["http://10.0.0.2:9000"]
+                fallback_urls=["https://10.0.0.2:9000"]
             )
         )
     )
 
     assert app._all_api_endpoint_fallback_urls() == [
-        "http://10.0.0.2:9000"
+        "https://10.0.0.2:9000"
     ]
 
 
@@ -142,7 +142,7 @@ def _app_for_endpoint_settings(*, active="parakeet"):
         model=SimpleNamespace(
             active=active,
             api_endpoint=SimpleNamespace(
-                url="http://127.0.0.1",
+                url="https://127.0.0.1",
                 port=9000,
                 token="",
                 timeout_seconds=120.0,
@@ -166,19 +166,19 @@ def test_set_api_endpoint_settings_normalizes_and_persists():
     result = app._set_api_endpoint_settings(
         "192.0.2.9",
         "9000",
-        ["100.64.0.5", "http://192.0.2.9"],
+        ["100.64.0.5", "https://192.0.2.9"],
         source="test",
     )
 
     assert result == (
-        "http://192.0.2.9",
+        "https://192.0.2.9",
         9000,
-        ["http://100.64.0.5:9000"],
+        ["https://100.64.0.5:9000"],
     )
-    assert app._store["api_endpoint_url"] == "http://192.0.2.9"
+    assert app._store["api_endpoint_url"] == "https://192.0.2.9"
     assert app._store["api_endpoint_port"] == "9000"
     assert json.loads(app._store["api_endpoint_urls"]) == [
-        "http://100.64.0.5:9000"
+        "https://100.64.0.5:9000"
     ]
     app._select_model.assert_not_called()
 
@@ -204,7 +204,7 @@ def test_build_api_endpoint_section_shape():
     from src.settings_dialog import build_api_endpoint_section
 
     section = build_api_endpoint_section(
-        lambda: ("http://192.0.2.9", 9000, []),
+        lambda: ("https://192.0.2.9", 9000, []),
         lambda url, port, fallbacks: (url, port, fallbacks),
     )
 
@@ -282,3 +282,48 @@ def test_host_remote_output_true_is_on(tmp_path):
         """,
     )
     assert cfg.api_host.allow_remote_host_output is True
+
+
+def test_parse_alternates_rejects_explicit_http():
+    import pytest
+
+    with pytest.raises(ValueError) as exc_info:
+        parse_endpoint_urls("host, http://insecure:9000", 9000)
+    assert "https" in str(exc_info.value).lower()
+
+
+def test_set_api_endpoint_settings_rejects_http():
+    import pytest
+
+    app = _app_for_endpoint_settings()
+    with pytest.raises(ValueError) as exc_info:
+        app._set_api_endpoint_settings("http://192.0.2.9", 9000, [])
+    assert "https" in str(exc_info.value).lower()
+    assert "re-pair" in str(exc_info.value).lower()
+    assert "api_endpoint_url" not in app._store
+
+
+def test_set_api_endpoint_settings_rejects_http_fallback():
+    import pytest
+
+    app = _app_for_endpoint_settings()
+    with pytest.raises(ValueError):
+        app._set_api_endpoint_settings(
+            "192.0.2.9", 9000, ["https://ok:9000", "http://insecure:9000"]
+        )
+
+
+def test_api_endpoint_section_mentions_https():
+    from src.settings_dialog import build_api_endpoint_section
+
+    section = build_api_endpoint_section(
+        lambda: ("https://192.0.2.9", 9000, []),
+        lambda url, port, fallbacks: (url, port, fallbacks),
+    )
+    assert "https" in section.description.lower()
+
+
+def test_config_default_api_endpoint_url_is_https():
+    from src.config import APIEndpointConfig
+
+    assert APIEndpointConfig().url == "https://127.0.0.1"

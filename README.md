@@ -9,7 +9,7 @@ A privacy-focused local dictation tool powered by modern ASR models. The desktop
 - **Local-first transcription:** inference uses your selected local model or explicitly configured API backend. Local/Remote text delivery does not change models.
 - **NVIDIA Parakeet v3 default:** fast multilingual transcription (25 European languages, auto-detect) with bounded chunking for long audio.
 - **Batch and streaming modes:** use reliable batch transcription or opt into paste-as-you-go streaming from the tray.
-- **System tray controls:** switch models, choose dictation language and audio input source (microphone, system audio, or a mic+system mix), enable streaming, host an API server with PIN-based device pairing, or connect this app to another host as a client. A top-level **Settings...** tray entry opens the settings dialog directly.
+- **System tray controls:** switch models, choose dictation language and audio input source (microphone, system audio, or a mic+system mix), enable streaming, host an HTTPS API server with matching-code device pairing, or connect this app to another host as a client. A top-level **Settings...** tray entry opens the settings dialog directly.
 - **Clipboard integration:** text is pasted at the cursor and retained in local dictation history.
 - **Safer public defaults:** local-only API bind, localhost API endpoint target, `INFO` logging, and transcript text scrubbed from logs.
 
@@ -31,8 +31,8 @@ A native Android client for the same self-hosted host lives in `android_app/`. I
 
 Quick start:
 
-1. On the host PC, start the desktop app, enable **Host API Server** in the tray and run **Pair New Device...** to get the host address/port and a 12-character PIN. See [Host PC setup](#host-pc-setup).
-2. Open VoxNote, enter the host address, port and PIN, then allow microphone and notification permissions.
+1. On the host PC, start the desktop app, enable **Host API Server** in the tray and run **Pair New Device...**. Pick the device role (Guest or Owner), show the `https://...` host address to the phone, compare the matching code on both screens, and click **Allow** in the host dialog. See [Host PC setup](#host-pc-setup).
+2. Open VoxNote, enter the host `https://` address and port, tap **Codes match** when the codes match, then allow microphone and notification permissions.
 3. Optional features:
    - **Voice keyboard:** Settings > Voice keyboard > open the system keyboard settings, enable **VoxNote**, then choose it as the active keyboard.
    - **Floating microphone bubble:** Settings > Floating mic button; grant "Display over other apps" and enable the VoxNote accessibility service.
@@ -53,7 +53,7 @@ Notes and limitations:
 - Python 3.10–3.12 (Python 3.12 recommended; `install.ps1` installs 3.12 if needed, and `install.sh` validates 3.10–3.12).
 - NVIDIA GPU with CUDA recommended; CPU fallback is available for smaller models.
 - About **8 GB free disk** for the default install (app, dependencies and core models); downloading **all optional models adds ~12 GB**.
-- The default installer fetches the core models — Moonshine Streaming Medium (~500 MB) and Parakeet v3 (~1.2 GB). Cohere Transcribe is gated on Hugging Face and needs `--token` when downloading it (`python scripts/download_models.py --models cohere --token <hf_token>`). The local model/cache folders are intentionally ignored by git.
+- The default installer fetches the core models - Moonshine Streaming Medium (~500 MB) and Parakeet v3 (~1.2 GB). Cohere Transcribe is gated on Hugging Face and needs `--token` when downloading it (`python scripts/download_models.py --models cohere --token <hf_token>`). The local model/cache folders are intentionally ignored by git.
 
 ## Installation
 
@@ -140,10 +140,10 @@ venv\Scripts\python.exe scripts\build_release.py all
 
 Outputs:
 
-- `dist/VoxNote-Setup-1.0.0.exe` — Windows installer
-- `dist/VoxNote-1.0.0-portable.zip` — Windows portable zip
-- `dist/voxnote_1.0.0_all.deb` — Linux `.deb` (headless API/server)
-- `dist/SHA256SUMS.txt` — checksums
+- `dist/VoxNote-Setup-1.0.0.exe` - Windows installer
+- `dist/VoxNote-1.0.0-portable.zip` - Windows portable zip
+- `dist/voxnote_1.0.0_all.deb` - Linux `.deb` (headless API/server)
+- `dist/SHA256SUMS.txt` - checksums
 
 The script requires a clean committed git tree and builds the PyInstaller executable in `build/pyinstaller-venv`.
 
@@ -202,7 +202,7 @@ Right-click the tray icon to enable or disable streaming. Normal batch mode rema
 
 **Recording controls in the tray:** while recording, **Abort Recording
 (discard, no transcription)** stops the microphone and throws the buffered
-audio away — no paste, no history entry, no offline outbox. It is the
+audio away - no paste, no history entry, no offline outbox. It is the
 non-destructive-to-your-workflow sibling of Stop. **Unload Model Until Next
 Use** frees the model's RAM/VRAM; the next recording or API request loads the
 same model again. While a model is loading the same entry becomes **Cancel
@@ -219,7 +219,7 @@ remote-desktop/encoder workload immediately after boot.
 changes **where text is pasted**, never the model: Local pastes here, Remote
 delivers to the configured VoxNote host. Choose the model/backend separately. The
 delivery target may be switched **while you are recording** (as long as
-streaming mode is off) — the new target applies to the transcript that follows.
+streaming mode is off) - the new target applies to the transcript that follows.
 A streaming session or an in-flight transcription keeps its target until it
 finishes. Locally recognized remote text is queued durably until the host
 acknowledges it; the receiving host also needs the updated `/client/text`
@@ -288,7 +288,7 @@ costs ASR work (it is not free). API-backed preview requires the host's updated
 preview capability; older hosts retain normal batch delivery without extra
 preview requests.
 
-If your dictation cannot be transcribed at all — the host was unreachable when the app closed, or the model failed to load — it is kept in `transcripts/pending_*.wav` and delivered automatically on the next start (paste + history), with a **Resend pending dictation (N)** tray entry while anything is queued. A `.json` sidecar preserves the recording's request ID across retries and client restarts. The running host deduplicates that job; cached receipts are bounded and do not survive a host process restart, so arbitrary crash recovery is not an exactly-once paste guarantee.
+If your dictation cannot be transcribed at all - the host was unreachable when the app closed, or the model failed to load - it is kept in `transcripts/pending_*.wav` and delivered automatically on the next start (paste + history), with a **Resend pending dictation (N)** tray entry while anything is queued. A `.json` sidecar preserves the recording's request ID across retries and client restarts. The running host deduplicates that job; cached receipts are bounded and do not survive a host process restart, so arbitrary crash recovery is not an exactly-once paste guarantee.
 
 ## Configuration
 
@@ -350,13 +350,13 @@ recording is kept even if it alone exceeds the cap).
 Archive policy: the **host** archives every valid non-preview `/asr` and
 `/v1/audio/transcriptions` upload, including streaming chunks sent by API
 Endpoint clients. A client archives locally only when its active model is not
-**API Endpoint** — full local batch recordings and the full stopped streaming
-recording (not individual streaming chunks) — so API Endpoint clients do not
+**API Endpoint** - full local batch recordings and the full stopped streaming
+recording (not individual streaming chunks) - so API Endpoint clients do not
 double-archive. Aborted recordings and display-only previews are never archived;
 decode failures and over-limit uploads are rejected before archiving, while
 valid audio with an empty transcript is still archived.
 
-Settings live in `config.yaml` (local, gitignored — copy it from `config.example.yaml` on a fresh clone). Keeping the real file untracked means the auto-updater's `git pull --ff-only` can never conflict with local settings. Public-safe defaults are local-only:
+Settings live in `config.yaml` (local, gitignored - copy it from `config.example.yaml` on a fresh clone). Keeping the real file untracked means the auto-updater's `git pull --ff-only` can never conflict with local settings. Public-safe defaults are local-only:
 
 ```yaml
 app:
@@ -366,7 +366,7 @@ model:
   active: "parakeet"
   auto_unload_minutes: 360
   api_endpoint:
-    url: "http://127.0.0.1"
+    url: "https://127.0.0.1"
     port: 9000
 
 api_host:
@@ -377,7 +377,7 @@ api_host:
 
 The model unloads after 360 minutes of inactivity by default. Set `model.auto_unload_minutes: 0` to keep it loaded indefinitely. While **Host API Server** is enabled the model is kept loaded permanently, so a client that connects at any moment gets instant transcription instead of a multi-minute cold start; turning hosting off restores the regular idle-unload behavior.
 
-**Updates:** with **Auto-update** enabled (tray -> Settings), the app checks silently every 30 minutes and pulls new commits. It never restarts on its own — the tray then shows **Restart to apply update (<commit>)**, which you click whenever it suits you. The launcher's startup check needs no restart because all modules are imported after the pull. Automatic updates require a git checkout; installed builds (Windows installer/portable and Linux `.deb`) are updated by installing a new release from GitHub Releases.
+**Updates:** with **Auto-update** enabled (tray -> Settings), the app checks silently every 30 minutes and pulls new commits. It never restarts on its own - the tray then shows **Restart to apply update (<commit>)**, which you click whenever it suits you. The launcher's startup check needs no restart because all modules are imported after the pull. Automatic updates require a git checkout; installed builds (Windows installer/portable and Linux `.deb`) are updated by installing a new release from GitHub Releases.
 
 ## API hosting
 
@@ -390,40 +390,42 @@ queue/inference state; `/ready` distinguishes warm-up or stalled inference.
 Busy/pending work returns retryable 503 responses instead of growing an
 unbounded backlog. See [API reliability and limits](docs/api.md#post-asr).
 
-The recommended setup uses **PIN-based device pairing** from the tray. No manual API keys, no hand-edited config secrets.
+The recommended setup uses **pairing v3** (matching code + host Allow) from the tray. No manual API keys and no hand-edited config secrets. The public API is **HTTPS-only**: the host keeps a persistent self-signed identity certificate (ECDSA P-256; encrypted with DPAPI on Windows, mode 0600 on POSIX) and advertises its `host_id` (SHA-256 of the certificate public key). Clients pin the certificate and `host_id` instead of trusting a system CA.
 
 ### Host PC setup
 
-1. Install and start the app the same way as for local dictation — preferably the silent **VoxNote** desktop shortcut (`VoxNote.lnk`, or double-click `launch.pyw`): both run consoleless via `pythonw.exe`. `start.bat` works too but always flashes a `cmd.exe` window, so avoid it for everyday starts.
+1. Install and start the app the same way as for local dictation - preferably the silent **VoxNote** desktop shortcut (`VoxNote.lnk`, or double-click `launch.pyw`): both run consoleless via `pythonw.exe`. `start.bat` works too but always flashes a `cmd.exe` window, so avoid it for everyday starts.
 2. Decide how the host should be reachable on the LAN. Either:
    - Right-click the tray icon, open the API settings, and set `api_host.host` in `config.yaml` to a LAN IP (for example `192.168.1.50`) instead of `127.0.0.1`, then restart, or
    - Start the app with `python run.py --api --host YOUR_LAN_IP --port 9000` for a headless host.
 
    The committed defaults keep the host on `127.0.0.1` so a fresh checkout does not broadcast to your LAN. Only widen the bind on networks you trust.
-3. Right-click the tray icon and enable **Host API Server**. The tray shows the live endpoint (for example `http://192.168.1.50:9000`) once the server is up.
-4. Right-click the tray icon and choose **Pair New Device...**. The tray opens a dialog showing two values:
-   - **Host endpoint** (URL and port).
-   - A short **PIN** (6 digits, expires in about two minutes, locks after a handful of bad attempts).
-5. Read or copy those two values to the laptop. The PIN is shown exactly once. If it expires, just click **Pair New Device...** again for a fresh one.
+3. Right-click the tray icon and enable **Host API Server**. The tray shows the live endpoint (for example `https://192.168.1.50:9000`) once the HTTPS server is up.
+4. Right-click the tray icon and choose **Pair New Device...**. Pick the new device role:
+   - **Guest - transcription only** (default), or
+   - **Owner device - PC output** (allows host-side paste by default, subject to the host-wide master switch).
+   Click **Start**. The dialog shows the `https://` host endpoint(s); no PIN is displayed in the normal flow.
+5. On the phone/laptop, enter the host `https://` address and connect. The host dialog then shows the device name/platform/source IP and a large matching code (`XXXX-XXXX-XXXX`). Compare it with the code shown on the client screen. When the client user taps **Codes match**, **Allow** becomes enabled on the host; click **Allow** (or **Deny**). Sessions expire after about two minutes; Close/Cancel ends the session.
+
+The hidden legacy PIN fallback (`POST /pair/complete` with `pin`) is kept only for headless setups and is accepted only while a session is still in state `created` (never claimed by method 3). Every paired client must call `GET /pair/me` right after pairing (the desktop client does this before saving the token); unconfirmed devices are auto-revoked 15 minutes after pairing.
 
 ### Laptop / client setup
 
 1. Install and start the app on the laptop the same way.
 2. Right-click the tray icon and choose **Connect to Host...**.
 3. Fill in:
-   - **Host URL/IP** and **Port** (from the host dialog).
-   - **Alternate URL/IP** (optional; for example the host's Tailscale or WireGuard address). It is tried when the host URL is unreachable.
+   - **Host URL (https://)** and **Port** (from the host dialog). A missing scheme defaults to `https://`; an explicit `http://` URL is rejected with a re-pair/use-https error at every client entrypoint, including persisted URLs.
+   - **Alternate URL/IP** (optional; for example the host's Tailscale or WireGuard address). It is tried when the host URL is unreachable; explicit URLs must also be `https://`.
    - **Device name** (cosmetic label so the host can recognize this laptop later).
-   - **PIN** (from the host dialog).
-4. Click **OK**. The app tries the host URL, then the alternate address if needed. Whichever route answers is stored as the primary and the other is kept as a fallback, so the laptop keeps working on LAN and Tailscale without re-pairing. The app receives a long-lived bearer token and stores it locally in `.selected_api_endpoint_token`. The tray then switches the active model to **API Endpoint** automatically. Recording with the usual hotkey now sends audio to the host.
+4. Click **Connect**. The app performs a TLS bootstrap (no credentials sent yet), observes the host certificate, sends `POST /pair/begin` on that same connection, and shows the matching code computed locally from the observed certificate SPKI plus the handshake values. Compare it with the host screen; if both match, click **Codes match**. The app then polls `POST /pair/complete` until the host operator clicks **Allow**. On approval it calls `GET /pair/me` first (marks this device confirmed and reads its role/scopes); only if that succeeds does it save the bearer token (`.selected_api_endpoint_token`), pinned certificate (`.selected_api_endpoint_cert`) and `host_id` (`.selected_api_endpoint_host_id`), plus the URL/port/fallback routes, and switch the active model to **API Endpoint** automatically. The granted role (Guest or Owner) is shown in the dialog.
 
-You can edit the alternate routes later from the tray's **API Endpoint: ...** dialog or from **Settings → Remote Host (API Endpoint)**. The Settings window supports multiple fallbacks (Add/Remove) and a **Save & reconnect** button. The client also learns the host's other addresses from its `/health` response after a successful connection, but the manual alternate is what lets the first connection succeed when only Tailscale is reachable.
+You can edit the alternate routes later from the tray's **API Endpoint: ...** dialog or from **Settings → Remote Host (API Endpoint)**. The Settings window supports multiple fallbacks (Add/Remove) and a **Save & reconnect** button. The client also learns the host's other addresses from its `/health` response after a successful connection, but the manual alternate is what lets the first connection succeed when only Tailscale is reachable. Editing URL/port/fallbacks keeps the pinned certificate; changing to a different host identity requires Forget host and re-pair.
 
-You do **not** need to invent or paste an API key. The token is generated by the host and persisted on the laptop for you. The file `.selected_api_endpoint_token` is gitignored along with the rest of `.selected_*` state.
+You do **not** need to invent or paste an API key. The token, pinned certificate and `host_id` are generated/saved by the pairing flow for you and are gitignored along with the rest of `.selected_*` state. **Migration note:** pairing store v1/v2 files are refused (old tokens are invalid) and clients that used plaintext `http://` must update and re-pair. Losing or replacing the host identity changes `host_id`, so every client must **Disconnect from Host** (Forget host) and re-pair.
 
 ### Remote Mode and host-side paste
 
-By default the host only transcribes and returns text; the **client** pastes it locally. Remote Mode makes the **host** paste into whatever window is focused there — effectively remote typing. It is approved **per paired device** through the host's paired-device whitelist: new devices start denied/blocked, and the host operator enables each one under **Settings → Host API (This Machine) → Manage paired devices...**. The **Paired Devices** dialog lists non-revoked devices newest-first in a scrollable window with a live summary (`N device(s): X allowed · Y blocked`). Each card shows the device name (bold), short ID (first 8 characters), paired and last-used times, an explicit **Allowed** (green) or **Blocked** (red) status badge, the **Allow remote typing on this host** checkbox, and a **Remove device...** button. Removing asks for confirmation, revokes the pairing token immediately via `DELETE /pair/devices/{device_id}` (the device must pair again), refreshes the list, and leaves the revoked entry recorded with `revoked=True` so existing tokens fail closed. Existing devices from the old blanket setting inherit approval once when the store migrates to v2. A paired client cannot approve itself. The config `api_host.allow_remote_host_output` is only the master switch for API-key/headless clients.
+By default the host only transcribes and returns text; the **client** pastes it locally. Remote Mode makes the **host** paste into whatever window is focused there - effectively remote typing. Roles set the default: **Guest** devices are transcription-only, **Owner** devices are allowed remote output by default (subject to the host-wide master switch `api_host.allow_remote_host_output`). The host operator can still override any device under **Settings → Host API (This Machine) → Manage paired devices...**. The **Paired Devices** dialog lists non-revoked devices newest-first in a scrollable window with a live summary (`N device(s): X allowed · Y blocked`). Each card shows the device name (bold), short ID (first 8 characters), paired and last-used times, an explicit **Allowed** (green) or **Blocked** (red) status badge, the **Allow remote typing on this host** checkbox, and a **Remove device...** button. Removing asks for confirmation, revokes the pairing token immediately via `DELETE /pair/devices/{device_id}` (the device must pair again), refreshes the list, and leaves the revoked entry recorded with `revoked=True` so existing tokens fail closed. Legacy v1/v2 device stores are not migrated (re-pair to get a v3 device); a paired client cannot approve itself. The config `api_host.allow_remote_host_output` is the host-wide master switch: paired devices also need their per-device flag, while API-key/headless clients follow the master switch.
 
 ### How transcription is routed once paired
 
@@ -445,28 +447,33 @@ export API_KEY=your-strong-token
 python run.py --api --host YOUR_LAN_IP --port 9000
 ```
 
-With `API_KEY` set, the same value works as a bearer token for protected endpoints and as the admin credential for `/pair/start` (so an off-host operator can mint a PIN remotely). For normal LAN use from a laptop the tray's pairing flow is simpler and does not require typing secrets into `config.yaml`.
+With `API_KEY` set, the same value works as a bearer token for protected endpoints and as the admin credential for `/pair/start` (admin surface only). For normal LAN use from a laptop the tray's pairing flow is simpler and does not require typing secrets into `config.yaml`.
+
+The public API is **HTTPS-only** (TLS >= 1.2, self-signed host identity pinned by clients); there is no plaintext HTTP fallback. `cryptography` is a core dependency (installed from `requirements.txt`; the Windows installer and Linux `.deb` already include it).
 
 ### Endpoints
 
-The host tray runs two Uvicorn servers: a **public** surface on the LAN-reachable port (default `9000`) and an **admin** surface bound to loopback only (default `9001`).
+The host tray runs two Uvicorn servers: a **public HTTPS** surface on the LAN-reachable port (default `9000`) and an **admin** surface bound to loopback HTTP only (default `9001`).
 
-Public surface (LAN-reachable):
-- `GET /health`
+Public surface (HTTPS, LAN-reachable):
+- `GET /health` (includes `host_id`)
 - `POST /asr`
 - `POST /v1/audio/transcriptions`
-- `POST /pair/start` (host/admin only; per-IP rate-limited at 5/minute)
-- `POST /pair/complete`
+- `POST /pair/begin` (method 3 claim)
+- `POST /pair/complete` (SAS poll; hidden legacy PIN fallback while state is `created`)
+- `GET /pair/me` (paired device bearer; confirms the device)
+- `/asr/jobs/{request_id}` and `/asr/jobs/{request_id}/cancel`
+- `/client/text`, `/client/key`, `/client/logs`
 
-Admin surface (loopback only):
-- `GET /pair/devices`
-- `PATCH /pair/devices/{device_id}`
-- `DELETE /pair/devices/{device_id}`
+Admin surface (loopback HTTP only):
+- `POST /pair/start` (moved off the public surface; per-IP rate-limited at 5/minute)
+- `GET /pair/session/{session_id}` and `POST /pair/session/{session_id}/decision`
+- `GET /pair/devices`, `PATCH /pair/devices/{device_id}`, `DELETE /pair/devices/{device_id}`
 - `POST /model/switch`
 
-Splitting admin onto loopback means a LAN attacker who reaches `9000` cannot enumerate or revoke paired devices, or silently switch the host's model. The standalone CLI fallback (`python -m src.api_server`) exposes both routers on a single combined app for backwards compatibility. See `docs/api.md` for the full reference.
+Splitting admin onto loopback means a LAN attacker who reaches `9000` cannot start sessions, read pairing codes, enumerate or revoke paired devices, or silently switch the host's model. The standalone CLI fallback (`python run.py --api`) serves both routers on one combined **HTTPS** port; its admin routes remain protected by `_is_admin_request` (loopback or `API_KEY`) - a documented deviation from the split loopback admin port. Direct `uvicorn src.api_server:app` without SSL flags is unsupported for LAN because the public API is HTTPS-only. See `docs/api.md` for the full reference.
 
-Uploads are **unlimited by default** — a long single-session batch dictation from a PC client must never be rejected. `api_host.max_upload_mb` and `api_host.max_audio_minutes` in `config.yaml` add optional caps (`0` = unlimited); the decoded audio must still fit in the host's RAM. Local dictation and hosted requests share one model, so concurrent requests wait for each other.
+Uploads are **unlimited by default** - a long single-session batch dictation from a PC client must never be rejected. `api_host.max_upload_mb` and `api_host.max_audio_minutes` in `config.yaml` add optional caps (`0` = unlimited); the decoded audio must still fit in the host's RAM. Local dictation and hosted requests share one model, so concurrent requests wait for each other.
 
 ### Firewall
 
@@ -478,9 +485,9 @@ New-NetFirewallRule -DisplayName "VoxNote API" -Direction Inbound -LocalPort 900
 
 ## Remote API endpoint client mode
 
-The **API Endpoint** model is what the laptop uses to send audio to a host running this same API. The simplest way to configure it is the **Connect to Host...** pairing flow described above; that sets the URL, port, and token in one step and switches the active model for you.
+The **API Endpoint** model is what the laptop uses to send audio to a host running this same API. The simplest way to configure it is the **Connect to Host...** pairing flow described above; that sets the URL, port, token, pinned certificate and host_id in one step and switches the active model for you.
 
-If you only need to change the URL/port of an already-paired host (for example because the host's IP moved), use **Set API Endpoint...** in the tray. The committed default points at `http://127.0.0.1:9000`, so a fresh checkout does not broadcast to a private LAN. Do not commit real tokens to `config.yaml`; the token lives in the local `.selected_api_endpoint_token` file, which is gitignored.
+If you only need to change the URL/port of an already-paired host (for example because the host's IP moved), use **Set API Endpoint...** in the tray or **Settings → Remote Host (API Endpoint)**. Those fields accept only `https://` (bare hosts default to `https://`; explicit `http://` is rejected). The committed default points at `https://127.0.0.1:9000`, so a fresh checkout does not broadcast to a private LAN. Do not commit real tokens to `config.yaml`; the token and pinned host identity live in the local `.selected_api_endpoint_token`, `.selected_api_endpoint_cert` and `.selected_api_endpoint_host_id` files, which are gitignored. A persisted `http://` URL or a missing/mismatched pin is treated as unpaired (fail closed) until you Forget host and re-pair.
 
 ## Privacy notes
 
@@ -549,7 +556,7 @@ automatically; the default stays Parakeet v3. Without it, nothing changes.
 - **Hotkey conflict:** change `hotkey.combo` in `config.yaml` or use the tray configuration.
 - **Slow transcription:** try Parakeet, Moonshine, or GPU-enabled PyTorch.
 - **API unreachable:** confirm host/port and firewall rules. From the laptop, also confirm that the host's tray still shows the **Host API Server** as enabled and that the endpoint matches what **Connect to Host...** was given. If you set `API_KEY` for headless use, the same value must be presented as the bearer token.
-- **Pairing fails:** PINs are short-lived (about two minutes) and lock after a few bad attempts. Just click **Pair New Device...** again on the host to mint a fresh one.
+- **Pairing fails:** pairing sessions expire after about two minutes and a claimed session is bound to one device. Click **Pair New Device...** on the host to start a fresh session, compare the matching code on both screens, and make sure the phone taps **Codes match** before the host clicks **Allow**. If you changed the host identity or restored a different identity file, use **Disconnect from Host** on each client and re-pair. The hidden legacy PIN fallback is only for headless setups and is refused once the session has been claimed by the matching-code flow.
 
 ## License
 

@@ -20,7 +20,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from src.host_identity import generate_host_identity
+from src.host_pin import clear_host_pin, save_host_pin
 from src.main import Application
+
+_TEST_IDENTITY = generate_host_identity()
+
+
+def _write_pin(root, token="test-token-123"):
+    save_host_pin(root, token, _TEST_IDENTITY.cert_pem, _TEST_IDENTITY.host_id)
 
 
 def _minimal_app_for_disconnect(tmp_path, monkeypatch):
@@ -28,15 +36,15 @@ def _minimal_app_for_disconnect(tmp_path, monkeypatch):
     # Patch PROJECT_ROOT so the disconnect path writes into tmp_path,
     # not the real project root.
     monkeypatch.setattr("src.main.PROJECT_ROOT", tmp_path)
+    _write_pin(tmp_path)
     token_path = tmp_path / ".selected_api_endpoint_token"
-    token_path.write_text("test-token-123", encoding="utf-8")
 
     app = Application.__new__(Application)
     app.config = SimpleNamespace(
         model=SimpleNamespace(
             active="api_endpoint",
             parakeet=SimpleNamespace(),
-            api_endpoint=SimpleNamespace(token="test-token-123", url="http://1.2.3.4", port=9000),
+            api_endpoint=SimpleNamespace(token="test-token-123", url="https://1.2.3.4", port=9000),
             device="auto",
         ),
         app=SimpleNamespace(log_level="INFO"),
@@ -53,9 +61,9 @@ def _minimal_app_for_disconnect(tmp_path, monkeypatch):
     return app, token_path
 
 
-def test_is_paired_with_host_returns_true_when_token_file_exists(tmp_path, monkeypatch):
+def test_is_paired_with_host_returns_true_when_token_and_pin_exist(tmp_path, monkeypatch):
     monkeypatch.setattr("src.main.PROJECT_ROOT", tmp_path)
-    (tmp_path / ".selected_api_endpoint_token").write_text("abc", encoding="utf-8")
+    _write_pin(tmp_path, "abc")
 
     app = Application.__new__(Application)
     app.logger = MagicMock()
@@ -71,16 +79,67 @@ def test_is_paired_with_host_returns_false_when_no_token_file(tmp_path, monkeypa
 
 def test_is_paired_with_host_returns_false_when_token_file_is_blank(tmp_path, monkeypatch):
     monkeypatch.setattr("src.main.PROJECT_ROOT", tmp_path)
-    (tmp_path / ".selected_api_endpoint_token").write_text("   \n", encoding="utf-8")
+    _write_pin(tmp_path, "   \n")
     app = Application.__new__(Application)
     app.logger = MagicMock()
     assert app._is_paired_with_host() is False
 
 
-def test_disconnect_from_host_deletes_token_file(tmp_path, monkeypatch):
+def test_is_paired_with_host_requires_cert_and_host_id(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.main.PROJECT_ROOT", tmp_path)
+    _write_pin(tmp_path, "abc")
+    (tmp_path / ".selected_api_endpoint_cert").unlink()
+    app = Application.__new__(Application)
+    app.logger = MagicMock()
+    assert app._is_paired_with_host() is False
+
+    _write_pin(tmp_path, "abc")
+    (tmp_path / ".selected_api_endpoint_host_id").unlink()
+    assert app._is_paired_with_host() is False
+
+
+def test_is_paired_with_host_rejects_mismatched_pin(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.main.PROJECT_ROOT", tmp_path)
+    _write_pin(tmp_path, "abc")
+    other = generate_host_identity()
+    (tmp_path / ".selected_api_endpoint_host_id").write_text(
+        other.host_id, encoding="utf-8"
+    )
+    app = Application.__new__(Application)
+    app.logger = MagicMock()
+    assert app._is_paired_with_host() is False
+
+
+def test_is_paired_with_host_rejects_persisted_http_url(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.main.PROJECT_ROOT", tmp_path)
+    _write_pin(tmp_path, "abc")
+    (tmp_path / ".selected_api_endpoint_url").write_text(
+        "http://1.2.3.4", encoding="utf-8"
+    )
+    app = Application.__new__(Application)
+    app.logger = MagicMock()
+    assert app._is_paired_with_host() is False
+
+
+def test_is_paired_with_host_accepts_persisted_https_url(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.main.PROJECT_ROOT", tmp_path)
+    _write_pin(tmp_path, "abc")
+    (tmp_path / ".selected_api_endpoint_url").write_text(
+        "https://1.2.3.4", encoding="utf-8"
+    )
+    app = Application.__new__(Application)
+    app.logger = MagicMock()
+    assert app._is_paired_with_host() is True
+
+
+def test_disconnect_from_host_clears_token_cert_and_host_id(tmp_path, monkeypatch):
     app, token_path = _minimal_app_for_disconnect(tmp_path, monkeypatch)
+    assert (tmp_path / ".selected_api_endpoint_cert").exists()
+    assert (tmp_path / ".selected_api_endpoint_host_id").exists()
     app._disconnect_from_host()
     assert not token_path.exists()
+    assert not (tmp_path / ".selected_api_endpoint_cert").exists()
+    assert not (tmp_path / ".selected_api_endpoint_host_id").exists()
 
 
 def test_disconnect_from_host_clears_in_memory_token(tmp_path, monkeypatch):
@@ -114,7 +173,7 @@ def test_disconnect_from_host_handles_missing_token_file_gracefully(
 ):
     """Calling disconnect twice must not crash on the second call."""
     monkeypatch.setattr("src.main.PROJECT_ROOT", tmp_path)
-    (tmp_path / ".selected_api_endpoint_token").write_text("abc", encoding="utf-8")
+    _write_pin(tmp_path, "abc")
 
     app = Application.__new__(Application)
     app.config = SimpleNamespace(

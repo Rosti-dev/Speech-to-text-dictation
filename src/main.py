@@ -82,9 +82,28 @@ from src.model_languages import (
 from src.auth import AuthPrompt, has_token, prompt_and_save_token
 from src.host import HostedApiServer, HostUnavailableError
 from src.pairing_ui import (
+    COMPLETE_POLL_TIMEOUT_SECONDS,
     PairingClientError,
+    RemotePairingCandidate,
+    begin_remote_pairing,
+    build_host_endpoint_urls,
+    cancel_session_local,
     complete_pairing_remote,
+    complete_remote_pairing,
+    decide_session_local,
+    session_status_local,
+    session_view,
     start_pairing_local,
+)
+from src.host_pin import (
+    HostPin,
+    HostPinError,
+    clear_host_pin,
+    has_host_pin,
+    load_host_pin,
+    normalize_https_base_url,
+    require_https_url,
+    save_host_pin,
 )
 
 # --- torch.hub / pythonw stdio workaround --------------------------------
@@ -4797,7 +4816,7 @@ class Application:
         frame = ttk.Frame(root, padding=20)
         frame.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(frame, text="API Endpoint URL:").pack(anchor=tk.W)
+        ttk.Label(frame, text="API Endpoint URL (https://):").pack(anchor=tk.W)
         url_var = tk.StringVar(value=current_url)
         url_entry = ttk.Entry(frame, textvariable=url_var, width=50)
         url_entry.pack(fill=tk.X, pady=(4, 12))
@@ -4824,55 +4843,58 @@ class Application:
         )
         ttk.Label(
             frame,
-            text="Tried in order after the primary. Use this for Tailscale or\n"
-            "WireGuard when the LAN address is unreachable.",
+            text="HTTPS only. Tried in order after the primary; use this for\n"
+            "Tailscale or WireGuard when the LAN address is unreachable.",
             foreground="#555555",
             justify="left",
+        ).pack(anchor=tk.W, pady=(4, 0))
+
+        err_var = tk.StringVar(value="")
+        ttk.Label(
+            frame, textvariable=err_var, foreground="#B00020", wraplength=420
         ).pack(anchor=tk.W, pady=(4, 0))
 
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(fill=tk.X, pady=(18, 0))
 
         def on_ok():
+            err_var.set("")
             url_text = url_var.get().strip()
             port_text = port_var.get().strip()
             if not url_text:
-                self.logger.warning(
-                    "API endpoint URL is empty; ignoring save"
-                )
-                root.destroy()
+                err_var.set("API endpoint URL is required.")
                 return
-            if "://" not in url_text:
-                url_text = f"http://{url_text}"
+            try:
+                url_text = require_https_url(url_text)
+            except ValueError as exc:
+                err_var.set(str(exc))
+                return
             try:
                 port_value = int(port_text)
             except ValueError:
-                self.logger.warning(
-                    "Invalid API endpoint port '%s'; ignoring save",
-                    port_text,
-                )
-                root.destroy()
+                err_var.set("Port must be a number.")
                 return
             if not (1 <= port_value <= 65535):
-                self.logger.warning(
-                    "API endpoint port out of range: %d; ignoring save",
-                    port_value,
-                )
-                root.destroy()
+                err_var.set("Port must be between 1 and 65535.")
                 return
-            result["url"] = url_text
-            result["port"] = port_value
             try:
                 from src.models.api_endpoint import parse_endpoint_urls
 
-                result["alternates"] = parse_endpoint_urls(
+                alternates = parse_endpoint_urls(
                     alt_var.get(), port_value, exclude=url_text
                 )
+            except ValueError as exc:
+                err_var.set(str(exc))
+                return
             except Exception:
                 self.logger.exception(
                     "Could not parse alternate endpoint addresses"
                 )
-                result["alternates"] = []
+                err_var.set("Alternate URL/IP is not valid.")
+                return
+            result["url"] = url_text
+            result["port"] = port_value
+            result["alternates"] = alternates
             root.destroy()
 
         def on_cancel():
@@ -4919,16 +4941,15 @@ class Application:
             )
 
     def _show_pair_new_device_dialog(self, icon=None, item=None) -> None:
-        """Host-side pairing: mint a PIN and show it in a tkinter dialog.
+        """Host-side pairing dialog (method 3 matching code + Allow).
 
-        The host UI is in-process with the API server, so we call the
+        The host UI is in-process with the API server, so it calls the
         pairing manager directly rather than going over the network. The
-        dialog displays the host endpoint and the 6-digit PIN, along with
-        concise instructions for the laptop user. The session id is
-        intentionally not shown - the client only needs the PIN to
-        complete pairing. The PIN is displayed exactly once; only its
-        hash is persisted.  Delegates to the main thread so tkinter
-        Entry widgets accept input.
+        operator picks a role (Guest default / Owner), starts a session,
+        sees the HTTPS host endpoints, and compares the big matching code
+        once a device claims the session. Allow is enabled only after the
+        phone confirms the code. The legacy PIN is never displayed or
+        logged. Delegates to the main thread so tkinter widgets accept input.
         """
         self._run_dialog_on_main(self._show_pair_new_device_dialog_impl)
 
@@ -4942,27 +4963,8 @@ class Application:
                 "Pair New Device requested while host API is not running"
             )
 
-        try:
-            session = start_pairing_local(name_hint="")
-        except Exception:
-            self.logger.exception("Failed to start pairing session")
-            self._show_pairing_error_dialog(
-                title="Pair New Device",
-                heading="Could not start pairing",
-                body=(
-                    "The host could not start a new pairing session.\n"
-                    "Make sure the Host API Server is enabled and try again."
-                ),
-            )
-            return
-
-        pin = str(session.get("pin", ""))
-        expires_in = int(session.get("expires_in", 0))
-        max_attempts = int(session.get("max_attempts", 0))
-
-        # Enumerate all non-loopback IPv4 addresses so the laptop user
+        # Enumerate all non-loopback IPv4 addresses so the phone/laptop user
         # can see every LAN IP the host is reachable on, not just one.
-        # Filter out loopback (127.*), 0.0.0.0, and link-local addresses.
         lan_ips: list[str] = []
         try:
             _, _, ipaddrlist = socket.gethostbyname_ex(socket.gethostname())
@@ -4979,91 +4981,64 @@ class Application:
 
         bound_host = self.host.host  # may be "127.0.0.1", "0.0.0.0", or a LAN IP
         bound_is_loopback = bound_host in ("127.0.0.1", "localhost", "::1")
-        bound_is_any = bound_host in ("0.0.0.0", "::")
-
-        # Build the list of endpoints to show. If the host is bound to
-        # loopback, the user MUST change api_host.host (or restart with
-        # --host 0.0.0.0) before the laptop can connect. We still show
-        # the loopback URL for completeness but also warn loudly.
-        endpoints_to_show: list[tuple[str, bool]] = []
-        # tuples of (url, is_reachable_from_lan)
-        if bound_is_any:
-            # Bound to all interfaces — every LAN IP is reachable
-            for ip in lan_ips:
-                endpoints_to_show.append(
-                    (f"http://{ip}:{self.host.port}", True)
-                )
-        elif bound_is_loopback:
-            # Only loopback reachable — show loopback + warning
-            endpoints_to_show.append(
-                (
-                    f"http://{bound_host}:{self.host.port}",
-                    False,
-                )
-            )
-            # Also show LAN IPs with the caveat that they are not bound
-            for ip in lan_ips:
-                endpoints_to_show.append(
-                    (f"http://{ip}:{self.host.port}", False)
-                )
-        else:
-            # Bound to a specific LAN IP — only that one is reachable
-            endpoints_to_show.append(
-                (f"http://{bound_host}:{self.host.port}", True)
-            )
+        endpoints_to_show = build_host_endpoint_urls(
+            bound_host, self.host.port, lan_ips
+        )
+        default_endpoint = next(
+            (url for url, reachable in endpoints_to_show if reachable),
+            endpoints_to_show[0][0] if endpoints_to_show else "",
+        )
 
         result: dict[str, bool] = {"copied": False}
+        session_state: dict[str, object] = {
+            "session_id": None,
+            "after_id": None,
+            "closed": False,
+            "terminal": False,
+            "role": "guest",
+        }
 
         root = tk.Tk()
         root.title("Pair New Device")
         root.attributes("-topmost", True)
         root.resizable(True, False)
+        root.geometry("580x620")
 
         frame = ttk.Frame(root, padding=20)
         frame.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(
             frame,
-            text="On the laptop: open this app's tray and choose",
+            text="On the phone: Pair with host, enter this address;",
             font=("", 10),
         ).pack(anchor=tk.W)
         ttk.Label(
             frame,
-            text="'Connect to Host...'",
-            font=("", 10, "bold"),
+            text="compare the code shown on both screens; tap Codes match.",
+            font=("", 10),
         ).pack(anchor=tk.W, pady=(0, 10))
 
-        # Warn if the host API is not bound to a LAN-reachable address
         if bound_is_loopback or not endpoints_to_show or not any(
             reachable for _, reachable in endpoints_to_show
         ):
             warning_text = (
                 f"WARNING: the host API is bound to {bound_host}:{self.host.port}.\n"
-                "Laptop clients on the LAN CANNOT reach it.\n\n"
+                "Phone/laptop clients on the LAN CANNOT reach it.\n\n"
                 "Fix: change api_host.host in config.yaml to your LAN IP\n"
                 "(e.g., 192.168.1.50) or to 0.0.0.0, then restart the host.\n"
-                "After restarting, click 'Pair New Device...' again."
+                "After restarting, open 'Pair New Device...' again."
             )
             ttk.Label(
                 frame,
                 text=warning_text,
                 foreground="#B00020",
-                wraplength=440,
+                wraplength=500,
                 justify=tk.LEFT,
                 font=("", 9, "bold"),
             ).pack(anchor=tk.W, pady=(0, 10), fill=tk.X)
 
-        ttk.Label(
-            frame,
-            text="Host endpoint (one of these):",
-        ).pack(anchor=tk.W)
-
-        # Show each endpoint as its own row with a copy button.
-        # The first reachable row is pre-filled into the editable
-        # endpoint field; all rows are still copyable.
-        default_endpoint = next(
-            (url for url, reachable in endpoints_to_show if reachable),
-            endpoints_to_show[0][0] if endpoints_to_show else "",
+        ttk.Label(frame, text="Host endpoint (HTTPS, one of these):").pack(
+            anchor=tk.W
         )
 
         endpoint_var = tk.StringVar(value=default_endpoint)
@@ -5071,9 +5046,10 @@ class Application:
         endpoint_entry.pack(fill=tk.X, pady=(2, 4))
         endpoint_entry.focus_set()
 
-        def copy_endpoint():
+        def copy_endpoint() -> None:
             try:
                 self._copy_to_clipboard(endpoint_var.get())
+                result["copied"] = True
             except Exception:
                 self.logger.exception("Failed to copy endpoint")
 
@@ -5082,15 +5058,17 @@ class Application:
         ).pack(anchor=tk.E, pady=(0, 8))
 
         if len(endpoints_to_show) > 1:
-            ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(2, 6))
+            ttk.Separator(frame, orient=tk.HORIZONTAL).pack(
+                fill=tk.X, pady=(2, 6)
+            )
             for url, reachable in endpoints_to_show:
                 row = ttk.Frame(frame)
                 row.pack(fill=tk.X, pady=1)
                 label_color = "#006400" if reachable else "#888888"
-                mark = "✓" if reachable else "✗"
-                ttk.Label(row, text=f"{mark} {url}", foreground=label_color).pack(
-                    side=tk.LEFT
-                )
+                mark = "OK" if reachable else "X"
+                ttk.Label(
+                    row, text=f"{mark} {url}", foreground=label_color
+                ).pack(side=tk.LEFT)
                 ttk.Button(
                     row,
                     text="Copy",
@@ -5098,69 +5076,255 @@ class Application:
                     command=lambda u=url: self._copy_to_clipboard(u),
                 ).pack(side=tk.RIGHT)
 
-        ttk.Label(frame, text="PIN:").pack(anchor=tk.W, pady=(8, 0))
-        pin_var = tk.StringVar(value=pin)
-        pin_entry = ttk.Entry(
-            frame,
-            textvariable=pin_var,
-            font=("Consolas", 22, "bold"),
-            justify="center",
-            state="readonly",
+        ttk.Separator(frame, orient=tk.HORIZONTAL).pack(
+            fill=tk.X, pady=(10, 8)
         )
-        pin_entry.pack(fill=tk.X, pady=(2, 6))
 
-        def copy_pin():
-            try:
-                self._copy_to_clipboard(pin_var.get())
-            except Exception:
-                self.logger.exception("Failed to copy PIN")
-
-        ttk.Button(
-            frame, text="Copy PIN", command=copy_pin, width=12
-        ).pack(anchor=tk.E, pady=(0, 4))
-
-        ttk.Label(
-            frame,
-            text=(
-                f"Expires in about {expires_in} seconds. "
-                f"Up to {max_attempts} attempts."
-            ),
-            foreground="#666666",
+        role_frame = ttk.Frame(frame)
+        role_frame.pack(fill=tk.X)
+        ttk.Label(role_frame, text="New device role:").pack(anchor=tk.W)
+        role_var = tk.StringVar(value="guest")
+        ttk.Radiobutton(
+            role_frame,
+            text="Guest - transcription only",
+            variable=role_var,
+            value="guest",
+        ).pack(anchor=tk.W)
+        ttk.Radiobutton(
+            role_frame,
+            text="Owner device - PC output",
+            variable=role_var,
+            value="owner",
         ).pack(anchor=tk.W)
 
+        status_var = tk.StringVar(
+            value="Click Start to create a pairing session."
+        )
         ttk.Label(
             frame,
-            text=(
-                "The laptop only needs: host endpoint and this 12-character PIN."
-            ),
+            textvariable=status_var,
+            font=("", 10, "bold"),
+            wraplength=500,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(12, 2))
+
+        detail_var = tk.StringVar(value="")
+        ttk.Label(
+            frame,
+            textvariable=detail_var,
+            foreground="#555555",
+            wraplength=500,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 4))
+
+        code_var = tk.StringVar(value="")
+        ttk.Label(
+            frame,
+            textvariable=code_var,
+            font=("Consolas", 24, "bold"),
+            justify=tk.CENTER,
+        ).pack(fill=tk.X, pady=(6, 4))
+
+        expiry_var = tk.StringVar(value="")
+        ttk.Label(
+            frame,
+            textvariable=expiry_var,
             foreground="#666666",
-        ).pack(anchor=tk.W, pady=(2, 0))
+            wraplength=500,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W)
 
         btn_frame = ttk.Frame(frame)
-        btn_frame.pack(fill=tk.X, pady=(18, 0))
+        btn_frame.pack(fill=tk.X, pady=(16, 0))
 
-        def copy_all():
-            text = (
-                f"Host: {endpoint_var.get()}\n"
-                f"PIN: {pin_var.get()}"
+        def _apply_view(status) -> None:
+            view = session_view(status)
+            status_var.set(view.heading)
+            detail_var.set(view.detail)
+            code_var.set(view.code if view.code_visible else "")
+            allow_btn.configure(
+                state="normal" if view.allow_enabled else "disabled"
             )
+            deny_btn.configure(
+                state=(
+                    "normal"
+                    if (
+                        view.deny_enabled
+                        and session_state["session_id"]
+                        and not session_state["terminal"]
+                    )
+                    else "disabled"
+                )
+            )
+            if session_state["session_id"]:
+                role_label = (
+                    "Owner (PC output)"
+                    if view.role == "owner"
+                    else "Guest (transcription only)"
+                )
+                if view.terminal:
+                    expiry_var.set(f"Role: {role_label}.")
+                else:
+                    expiry_var.set(
+                        f"Role: {role_label}. Expires in about "
+                        f"{view.expires_in} seconds."
+                    )
+            else:
+                expiry_var.set("")
+            if view.terminal and session_state["session_id"]:
+                session_state["terminal"] = True
+                start_btn.configure(state="normal", text="Start New Session")
+                cancel_btn.configure(text="Close")
+                allow_btn.configure(state="disabled")
+                deny_btn.configure(state="disabled")
+
+        def _schedule_tick() -> None:
+            if session_state["closed"]:
+                return
             try:
-                self._copy_to_clipboard(text)
-                result["copied"] = True
+                session_state["after_id"] = root.after(300, _tick)
             except Exception:
-                self.logger.exception("Failed to copy pairing details")
+                pass
 
-        ttk.Button(btn_frame, text="Copy All", command=copy_all, width=12).pack(
-            side=tk.LEFT
-        )
-        ttk.Button(btn_frame, text="Close", command=root.destroy, width=10).pack(
-            side=tk.RIGHT
-        )
+        def _tick() -> None:
+            session_state["after_id"] = None
+            if session_state["closed"]:
+                return
+            sid = session_state["session_id"]
+            if not sid or session_state["terminal"]:
+                return
+            try:
+                status = session_status_local(str(sid))
+            except PairingClientError as exc:
+                status_var.set(f"Pairing status error: {exc}")
+                detail_var.set("Start a new pairing session.")
+                session_state["terminal"] = True
+                allow_btn.configure(state="disabled")
+                deny_btn.configure(state="disabled")
+                start_btn.configure(state="normal", text="Start New Session")
+                cancel_btn.configure(text="Close")
+                return
+            _apply_view(status)
+            if not session_state["terminal"]:
+                _schedule_tick()
 
-        root.bind("<Escape>", lambda e: root.destroy())
+        def start_session() -> None:
+            if session_state["closed"]:
+                return
+            if session_state["after_id"] is not None:
+                try:
+                    root.after_cancel(session_state["after_id"])
+                except Exception:
+                    pass
+                session_state["after_id"] = None
+            role = role_var.get().strip().lower()
+            if role not in ("guest", "owner"):
+                role = "guest"
+            try:
+                started = start_pairing_local(name_hint="", role=role)
+            except Exception:
+                self.logger.exception("Failed to start pairing session")
+                status_var.set("Could not start pairing.")
+                detail_var.set(
+                    "Make sure the Host API Server is enabled and try again."
+                )
+                return
+            session_state["session_id"] = started.get("session_id")
+            session_state["role"] = role
+            session_state["terminal"] = False
+            allow_btn.configure(state="disabled")
+            deny_btn.configure(state="disabled")
+            start_btn.configure(state="disabled", text="Start")
+            cancel_btn.configure(text="Cancel")
+            initial_status = {
+                "state": "created",
+                "role": started.get("role", role),
+                "device_name": "",
+                "platform": "",
+                "source_ip": "",
+                "code": None,
+                "phone_confirmed": False,
+                "expires_in": started.get("expires_in", 0),
+            }
+            _apply_view(initial_status)
+            _schedule_tick()
+
+        def allow_session() -> None:
+            sid = session_state["session_id"]
+            if not sid or session_state["terminal"]:
+                return
+            try:
+                updated = decide_session_local(str(sid), True)
+            except PairingClientError as exc:
+                detail_var.set(f"Could not approve: {exc}")
+                return
+            _apply_view(updated)
+            if not session_state["terminal"]:
+                _schedule_tick()
+
+        def deny_session() -> None:
+            sid = session_state["session_id"]
+            if not sid or session_state["terminal"]:
+                return
+            try:
+                updated = decide_session_local(str(sid), False)
+            except PairingClientError:
+                cancel_session_local(str(sid))
+                updated = None
+            _apply_view(updated)
+            if not session_state["terminal"]:
+                _apply_view(None)
+
+        def close_dialog() -> None:
+            if session_state["closed"]:
+                return
+            session_state["closed"] = True
+            after_id = session_state["after_id"]
+            if after_id is not None:
+                try:
+                    root.after_cancel(after_id)
+                except Exception:
+                    pass
+                session_state["after_id"] = None
+            sid = session_state["session_id"]
+            if sid and not session_state["terminal"]:
+                cancel_session_local(str(sid))
+            session_state["session_id"] = None
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
+        start_btn = ttk.Button(
+            btn_frame, text="Start", command=start_session, width=12
+        )
+        start_btn.pack(side=tk.LEFT)
+        allow_btn = ttk.Button(
+            btn_frame,
+            text="Allow",
+            command=allow_session,
+            width=10,
+            state="disabled",
+        )
+        allow_btn.pack(side=tk.LEFT, padx=(6, 0))
+        deny_btn = ttk.Button(
+            btn_frame,
+            text="Deny",
+            command=deny_session,
+            width=10,
+            state="disabled",
+        )
+        deny_btn.pack(side=tk.LEFT, padx=(6, 0))
+        cancel_btn = ttk.Button(
+            btn_frame, text="Close", command=close_dialog, width=10
+        )
+        cancel_btn.pack(side=tk.RIGHT)
+
+        root.protocol("WM_DELETE_WINDOW", close_dialog)
+        root.bind("<Escape>", lambda e: close_dialog())
         try:
-            pin_entry.focus_set()
-            pin_entry.select_range(0, tk.END)
+            endpoint_entry.focus_set()
+            endpoint_entry.select_range(0, tk.END)
         except Exception:
             pass
         root.mainloop()
@@ -5236,24 +5400,22 @@ class Application:
                 self.logger.exception("Clipboard copy failed")
 
     def _show_pair_with_host_dialog(self, icon=None, item=None) -> None:
-        """Client-side pairing: collect host info, complete pairing, persist token.
+        """Client-side pairing (method 3 matching code over pinned HTTPS).
 
-        Collects host URL/IP, an optional alternate route (Tailscale,
-        WireGuard, second LAN), port, device name, and the 12-character
-        PIN shown in the host's "Pair New Device" dialog. Pairing tries
-        the primary and alternate routes in order; the first reachable
-        route becomes the stored primary and the others stay as failover
-        routes. POSTs to ``/pair/complete`` and on success persists the
-        returned bearer token locally (``.selected_api_endpoint_token``)
-        and reloads the ``api_endpoint`` adapter so the new credentials
-        take effect immediately. The user never has to edit config or
-        copy API keys by hand. Delegates to the main thread so tkinter
-        Entry widgets accept input.
+        Collects the host URL (https default; http rejected), port, device
+        name and optional alternate routes. Connects over HTTPS, observes
+        the host certificate, claims the host session with ``/pair/begin``,
+        shows the locally computed matching code, and on "Codes match" polls
+        ``/pair/complete`` until the host allows; ``/pair/me`` must succeed
+        before the token + pinned cert + host_id are persisted via
+        ``src.host_pin``. Delegates to the main thread so tkinter widgets
+        accept input.
         """
         self._run_dialog_on_main(self._show_pair_with_host_dialog_impl)
 
     def _show_pair_with_host_dialog_impl(self) -> None:
         import socket
+        import threading
         import tkinter as tk
         from tkinter import ttk
 
@@ -5266,38 +5428,57 @@ class Application:
         )
 
         result: dict[str, object] = {
-            "host": None,
-            "port": None,
-            "device_name": None,
-            "pin": None,
-            "alternates": None,
+            "status": None,
+            "error": None,
+            "candidate": None,
+            "response": None,
+            "form": None,
+        }
+        ui: dict[str, object] = {
+            "closed": False,
+            "busy": False,
+            "stage": "form",
+            "cancel_event": threading.Event(),
+            "candidate": None,
+            "form": None,
         }
 
         root = tk.Tk()
         root.title("Connect to Host")
-        root.geometry("500x430")
+        root.geometry("540x520")
         root.attributes("-topmost", True)
         root.resizable(True, False)
 
         frame = ttk.Frame(root, padding=20)
         frame.pack(fill=tk.BOTH, expand=True)
 
+        form_frame = ttk.Frame(frame)
+        form_frame.pack(fill=tk.BOTH, expand=True)
+
         ttk.Label(
-            frame,
-            text="Enter the host endpoint and PIN shown",
+            form_frame,
+            text=(
+                "Enter the host endpoint shown by the host's "
+                "'Pair New Device' dialog."
+            ),
             font=("", 10),
         ).pack(anchor=tk.W)
         ttk.Label(
-            frame,
-            text="by the host's 'Pair New Device' dialog.",
+            form_frame,
+            text=(
+                "The host shows an https:// address; you will compare a "
+                "matching code on both screens."
+            ),
             font=("", 10),
         ).pack(anchor=tk.W, pady=(0, 12))
 
-        grid = ttk.Frame(frame)
+        grid = ttk.Frame(form_frame)
         grid.pack(fill=tk.X)
         grid.columnconfigure(1, weight=1)
 
-        ttk.Label(grid, text="Host URL/IP:").grid(row=0, column=0, sticky=tk.W, pady=2)
+        ttk.Label(grid, text="Host URL (https://):").grid(
+            row=0, column=0, sticky=tk.W, pady=2
+        )
         host_var = tk.StringVar(value=default_url)
         ttk.Entry(grid, textvariable=host_var).grid(
             row=0, column=1, sticky=tk.EW, padx=(8, 0), pady=2
@@ -5326,49 +5507,142 @@ class Application:
         )
 
         ttk.Label(
-            frame,
-            text="Alternates are tried when the host URL is unreachable.\n"
-            "Use this for Tailscale/WireGuard when the LAN address is down.",
+            form_frame,
+            text=(
+                "HTTPS only (an explicit http:// URL is rejected; re-pair "
+                "over https://).\nAlternates are tried when the host URL "
+                "is unreachable; use Tailscale/WireGuard when the LAN "
+                "address is down."
+            ),
             foreground="#555555",
             justify="left",
-        ).pack(anchor=tk.W, pady=(4, 0))
+        ).pack(anchor=tk.W, pady=(6, 0))
 
-        ttk.Separator(frame, orient=tk.HORIZONTAL).pack(
-            fill=tk.X, pady=(10, 10)
-        )
-
-        ttk.Label(frame, text="PIN (12 characters, from host):").pack(anchor=tk.W)
-        pin_var = tk.StringVar()
-        pin_entry = ttk.Entry(
-            frame,
-            textvariable=pin_var,
-            font=("Consolas", 12, "bold"),
-            justify="center",
-            width=16,
-        )
-        pin_entry.pack(fill=tk.X, pady=(2, 4))
+        code_frame = ttk.Frame(frame)
+        ttk.Label(
+            code_frame,
+            text="Compare this code with the code on the host screen:",
+            font=("", 11, "bold"),
+        ).pack(anchor=tk.W, pady=(4, 4))
+        code_var = tk.StringVar(value="")
+        ttk.Label(
+            code_frame,
+            textvariable=code_var,
+            font=("Consolas", 24, "bold"),
+            justify=tk.CENTER,
+        ).pack(fill=tk.X, pady=(2, 8))
+        role_var = tk.StringVar(value="")
+        ttk.Label(
+            code_frame,
+            textvariable=role_var,
+            foreground="#555555",
+            wraplength=480,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 6))
+        ttk.Label(
+            code_frame,
+            text=(
+                "If both screens show the same code, click 'Codes match'.\n"
+                "Then wait for the host operator to click Allow."
+            ),
+            foreground="#555555",
+            justify=tk.LEFT,
+            wraplength=480,
+        ).pack(anchor=tk.W)
 
         err_var = tk.StringVar(value="")
         err_label = ttk.Label(
-            frame, textvariable=err_var, foreground="#B00020", wraplength=420
+            frame,
+            textvariable=err_var,
+            foreground="#B00020",
+            wraplength=480,
+            justify=tk.LEFT,
         )
-        err_label.pack(anchor=tk.W, pady=(4, 0))
+        err_label.pack(anchor=tk.W, pady=(8, 0))
+
+        status_var = tk.StringVar(value="")
+        ttk.Label(
+            frame,
+            textvariable=status_var,
+            foreground="#555555",
+            wraplength=480,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(4, 0))
 
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(fill=tk.X, pady=(14, 0))
 
-        def on_ok():
+        def close_dialog() -> None:
+            if ui["closed"]:
+                return
+            ui["closed"] = True
+            try:
+                ui["cancel_event"].set()
+            except Exception:
+                pass
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
+        def finish_error(message: str) -> None:
+            result["error"] = message
+            close_dialog()
+
+        def run_async(worker_fn, on_done) -> None:
+            holder: dict[str, object] = {}
+
+            def _worker() -> None:
+                try:
+                    holder["value"] = worker_fn()
+                except Exception as exc:  # noqa: BLE001 - forwarded to UI
+                    holder["error"] = exc
+
+            def _poll() -> None:
+                if ui["closed"]:
+                    return
+                if "value" in holder or "error" in holder:
+                    on_done(holder.get("value"), holder.get("error"))
+                    return
+                try:
+                    root.after(100, _poll)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_worker, daemon=True).start()
+            try:
+                root.after(100, _poll)
+            except Exception:
+                pass
+
+        def show_code_stage(candidate: RemotePairingCandidate) -> None:
+            ui["stage"] = "code"
+            ui["candidate"] = candidate
+            form_frame.pack_forget()
+            code_frame.pack(
+                fill=tk.BOTH, expand=True, before=err_label
+            )
+            connect_btn.pack_forget()
+            match_btn.configure(state="normal")
+            match_btn.pack(side=tk.LEFT, padx=(6, 6))
+
+        def on_connect() -> None:
+            if ui["busy"] or ui["closed"]:
+                return
             err_var.set("")
+            status_var.set("")
             host_text = host_var.get().strip()
             alt_text = alt_var.get().strip()
             port_text = port_var.get().strip()
             device_text = device_var.get().strip()
-            pin_text = pin_var.get().strip()
             if not host_text:
                 err_var.set("Host URL/IP is required.")
                 return
-            if "://" not in host_text:
-                host_text = f"http://{host_text}"
+            try:
+                host_text = require_https_url(host_text)
+            except ValueError as exc:
+                err_var.set(str(exc))
+                return
             try:
                 port_value = int(port_text)
             except ValueError:
@@ -5377,164 +5651,259 @@ class Application:
             if not (1 <= port_value <= 65535):
                 err_var.set("Port must be between 1 and 65535.")
                 return
-            if not pin_text:
-                err_var.set("PIN is required.")
-                return
             try:
                 from src.models.api_endpoint import parse_endpoint_urls
 
                 alternates = parse_endpoint_urls(
                     alt_text, port_value, exclude=host_text
                 )
+            except ValueError as exc:
+                err_var.set(str(exc))
+                return
             except Exception:
                 err_var.set("Alternate URL/IP is not valid.")
                 return
-            result["host"] = host_text
-            result["port"] = port_value
-            result["device_name"] = device_text or default_device
-            result["pin"] = pin_text
-            result["alternates"] = alternates
-            root.destroy()
+            device_name = device_text or default_device
+            form = {
+                "host": host_text,
+                "port": port_value,
+                "device_name": device_name,
+                "alternates": alternates,
+            }
+            ui["form"] = form
+            ui["busy"] = True
+            connect_btn.configure(state="disabled")
+            status_var.set("Connecting to host...")
+            candidates: list[str] = []
+            for candidate in [host_text, *alternates]:
+                if candidate and candidate not in candidates:
+                    candidates.append(candidate)
 
-        def on_cancel():
-            root.destroy()
-
-        ttk.Button(btn_frame, text="OK", command=on_ok, width=10).pack(
-            side=tk.RIGHT, padx=(5, 0)
-        )
-        ttk.Button(btn_frame, text="Cancel", command=on_cancel, width=10).pack(
-            side=tk.RIGHT
-        )
-
-        root.bind("<Return>", lambda e: on_ok())
-        root.bind("<Escape>", lambda e: on_cancel())
-        try:
-            pin_entry.focus_set()
-        except Exception:
-            pass
-        root.mainloop()
-
-        if result["host"] is None:
-            return
-
-        # The result dict's value type is `object` because of the None
-        # sentinels above; narrow each field explicitly before use so the
-        # downstream calls see a concrete type. The dialog's on_ok
-        # validator already guarantees these shapes, but a future caller
-        # that bypasses the dialog must still fail safely here.
-        host_raw = result["host"]
-        port_raw = result["port"]
-        device_raw = result["device_name"]
-        pin_raw = result["pin"]
-        alternates_raw = result["alternates"]
-        if (
-            not isinstance(host_raw, str)
-            or not isinstance(device_raw, str)
-            or not isinstance(pin_raw, str)
-            or not isinstance(port_raw, int)
-            or not isinstance(alternates_raw, list)
-            or not (1 <= port_raw <= 65535)
-        ):
-            self.logger.warning(
-                "Pairing dialog returned invalid result shape; aborting"
-            )
-            self._show_pairing_error_dialog(
-                title="Connect to Host",
-                heading="Pairing failed",
-                body=(
-                    "The pairing dialog returned invalid values. "
-                    "Please try again."
-                ),
-            )
-            return
-
-        host_value: str = host_raw
-        port_value: int = port_raw
-        device_name: str = device_raw
-        pin_value: str = pin_raw
-        alternates_value = [
-            str(url)
-            for url in alternates_raw
-            if isinstance(url, str) and url.strip()
-        ]
-
-        candidates: list[str] = []
-        for candidate in [host_value, *alternates_value]:
-            if candidate and candidate not in candidates:
-                candidates.append(candidate)
-
-        self.logger.info(
-            "Pairing as '%s'; trying %d route(s): %s",
-            device_name,
-            len(candidates),
-            ", ".join(candidates),
-        )
-        response = None
-        used_host = host_value
-        errors: list[str] = []
-        for candidate in candidates:
-            try:
-                response = complete_pairing_remote(
-                    host=candidate,
-                    port=port_value,
-                    pin=pin_value,
-                    device_name=device_name,
-                )
-                used_host = candidate
-                break
-            except PairingClientError as exc:
-                errors.append(f"{candidate}: {exc}")
-                self.logger.info(
-                    "Pairing via %s failed: %s", candidate, exc
-                )
-                if exc.status is not None:
-                    # The host answered. A bad PIN or a rejected pairing
-                    # request will fail the same way on every route.
-                    break
-            except Exception as exc:
-                errors.append(f"{candidate}: {exc}")
-                self.logger.exception(
-                    "Unexpected error while pairing via %s", candidate
-                )
-        if response is None:
-            detail = "\n".join(errors) or "No host address responded."
-            self._show_pairing_error_dialog(
-                title="Connect to Host",
-                heading="Pairing failed",
-                body=(
-                    "Could not pair with the host.\n"
-                    "Tried:\n"
+            def worker():
+                errors: list[str] = []
+                for candidate in candidates:
+                    try:
+                        return begin_remote_pairing(
+                            host=candidate,
+                            port=port_value,
+                            device_name=device_name,
+                        )
+                    except PairingClientError as exc:
+                        errors.append(f"{candidate}: {exc}")
+                        self.logger.info(
+                            "Pairing begin via %s failed: %s",
+                            candidate,
+                            exc,
+                        )
+                        if exc.status is not None:
+                            break
+                    except Exception as exc:
+                        errors.append(f"{candidate}: {exc}")
+                detail = "\n".join(errors) or "No host address responded."
+                raise PairingClientError(
+                    "Could not pair with the host.\nTried:\n"
                     + "\n".join(candidates)
                     + "\n\n"
                     + detail
-                ),
+                )
+
+            def done(value, error) -> None:
+                ui["busy"] = False
+                if error is not None:
+                    finish_error(str(error))
+                    return
+                candidate = value
+                if not isinstance(candidate, RemotePairingCandidate):
+                    finish_error("Pairing failed: invalid host response.")
+                    return
+                status_var.set("")
+                code_var.set(candidate.code)
+                if candidate.role == "owner":
+                    role_text = "Owner (PC output - allowed by the host)"
+                else:
+                    role_text = "Guest (transcription only)"
+                role_var.set(f"Granted role: {role_text}")
+                show_code_stage(candidate)
+                status_var.set(
+                    "Codes match on the phone? Click 'Codes match' to continue."
+                )
+
+            run_async(worker, done)
+
+        def on_codes_match() -> None:
+            if ui["busy"] or ui["closed"]:
+                return
+            candidate = ui["candidate"]
+            if not isinstance(candidate, RemotePairingCandidate):
+                return
+            ui["busy"] = True
+            match_btn.configure(state="disabled")
+            err_var.set("")
+            status_var.set("Waiting for the host to allow this device...")
+            cancel_event = ui["cancel_event"]
+            if hasattr(cancel_event, "clear"):
+                cancel_event.clear()
+
+            def worker():
+                return complete_remote_pairing(
+                    candidate,
+                    timeout=COMPLETE_POLL_TIMEOUT_SECONDS,
+                    cancel_event=cancel_event,
+                )
+
+            def done(value, error) -> None:
+                ui["busy"] = False
+                if ui["closed"]:
+                    return
+                if error is not None:
+                    if getattr(cancel_event, "is_set", lambda: False)():
+                        return
+                    finish_error(str(error))
+                    return
+                if not isinstance(value, dict) or not str(
+                    value.get("token") or ""
+                ).strip():
+                    finish_error("The host did not return a usable token.")
+                    return
+                result["status"] = "paired"
+                result["candidate"] = candidate
+                result["response"] = value
+                result["form"] = ui["form"]
+                close_dialog()
+
+            run_async(worker, done)
+
+        def on_cancel() -> None:
+            close_dialog()
+
+        connect_btn = ttk.Button(
+            btn_frame, text="Connect", command=on_connect, width=12
+        )
+        connect_btn.pack(side=tk.LEFT)
+        match_btn = ttk.Button(
+            btn_frame,
+            text="Codes match",
+            command=on_codes_match,
+            width=14,
+            state="disabled",
+        )
+        cancel_btn = ttk.Button(
+            btn_frame, text="Cancel", command=on_cancel, width=10
+        )
+        cancel_btn.pack(side=tk.RIGHT)
+
+        root.protocol("WM_DELETE_WINDOW", on_cancel)
+        root.bind("<Escape>", lambda e: on_cancel())
+
+        def on_return(_event=None):
+            if ui["stage"] == "code":
+                on_codes_match()
+            else:
+                on_connect()
+
+        root.bind("<Return>", on_return)
+        root.mainloop()
+
+        if result.get("error"):
+            self._show_pairing_error_dialog(
+                title="Connect to Host",
+                heading="Pairing failed",
+                body=str(result["error"]),
+            )
+            return
+        if result.get("status") != "paired":
+            return
+
+        candidate = result.get("candidate")
+        response = result.get("response")
+        form = result.get("form")
+        if (
+            not isinstance(candidate, RemotePairingCandidate)
+            or not isinstance(response, dict)
+            or not isinstance(form, dict)
+        ):
+            self._show_pairing_error_dialog(
+                title="Connect to Host",
+                heading="Pairing failed",
+                body="The pairing dialog returned invalid values. Please try again.",
             )
             return
 
         token = str(response.get("token") or "").strip()
-        if not token:
-            self.logger.error("Pairing response missing token")
+        cert_pem = str(response.get("cert_pem") or candidate.cert_pem).strip()
+        host_id = str(response.get("host_id") or candidate.host_id).strip().lower()
+        device_name = str(
+            response.get("name") or candidate.device_name or default_device
+        )
+        role = str(response.get("role") or candidate.role or "guest")
+        try:
+            port_value = int(form.get("port") or candidate.port)
+        except (TypeError, ValueError):
+            port_value = int(candidate.port)
+        try:
+            used_host = normalize_https_base_url(
+                str(candidate.base_url or ""), port_value
+            )
+        except HostPinError as exc:
             self._show_pairing_error_dialog(
                 title="Connect to Host",
                 heading="Pairing failed",
-                body="The host did not return a usable token.",
+                body=str(exc),
             )
             return
 
-        alternates_value = [url for url in candidates if url != used_host]
+        raw_alternates = form.get("alternates") or []
+        alternates_value: list[str] = []
+        if isinstance(raw_alternates, list):
+            for alternate in raw_alternates:
+                if not isinstance(alternate, str) or not alternate.strip():
+                    continue
+                try:
+                    normalized_alt = normalize_https_base_url(
+                        alternate.strip(), port_value
+                    )
+                except HostPinError:
+                    continue
+                if (
+                    normalized_alt != used_host
+                    and normalized_alt not in alternates_value
+                ):
+                    alternates_value.append(normalized_alt)
+
+        if not token or not cert_pem or not host_id:
+            self._show_pairing_error_dialog(
+                title="Connect to Host",
+                heading="Pairing failed",
+                body="The host did not return a usable token or certificate pin.",
+            )
+            return
+
+        try:
+            save_host_pin(PROJECT_ROOT, token, cert_pem, host_id)
+        except HostPinError as exc:
+            self._show_pairing_error_dialog(
+                title="Connect to Host",
+                heading="Pairing failed",
+                body=(
+                    "The host pairing could not be saved securely.\n"
+                    + str(exc)
+                ),
+            )
+            return
+
         import json
 
         self._persist("api_endpoint_url", used_host)
         self._persist("api_endpoint_port", str(port_value))
-        self._persist("api_endpoint_token", token)
         self._persist("api_endpoint_urls", json.dumps(alternates_value))
         self.config.model.api_endpoint.url = used_host
         self.config.model.api_endpoint.port = port_value
         self.config.model.api_endpoint.token = token
         self.logger.info(
-            "Paired with host %s as '%s'; %d alternate route(s) stored.",
+            "Paired with host %s as '%s' (role=%s); %d alternate route(s) stored.",
             used_host,
             device_name,
+            role,
             len(alternates_value),
         )
 
@@ -5544,6 +5913,11 @@ class Application:
         elif self.state.state != AppState.RECORDING:
             self._select_model("api_endpoint")
 
+        role_text = (
+            "Owner (PC output)"
+            if role == "owner"
+            else "Guest (transcription only)"
+        )
         alt_line = (
             f"Alternate route(s): {len(alternates_value)}\n"
             if alternates_value
@@ -5553,7 +5927,7 @@ class Application:
             title="Connect to Host",
             heading="Connected",
             body=(
-                f"Paired as '{device_name}'.\n"
+                f"Paired as '{device_name}' ({role_text}).\n"
                 f"Switched to the API Endpoint model.\n"
                 f"Endpoint: {used_host}\n"
                 f"{alt_line}"
@@ -5562,30 +5936,41 @@ class Application:
         self.tray.update_menu()
 
     def _is_paired_with_host(self) -> bool:
-        """Return True iff a paired-host token is on disk.
+        """Return True iff a complete pinned host pairing is on disk.
 
-        Cheap, side-effect-free check used by the tray to decide whether
-        to show "Connect to Host..." (no token) or "Disconnect from
-        Host" (token present).  We also accept the empty-token / API_KEY
-        fallback path: any non-empty token file or non-empty API_KEY env
-        counts as paired.
+        Pairing v3 requires the bearer token AND the pinned host certificate
+        + matching ``host_id``; a missing/corrupt pin or a persisted
+        ``http://`` URL is treated as unpaired / needs re-pair (fail closed).
         """
         try:
-            token_path = PROJECT_ROOT / ".selected_api_endpoint_token"
-            if token_path.exists() and token_path.read_text(encoding="utf-8").strip():
-                return True
+            if not has_host_pin(PROJECT_ROOT):
+                return False
         except Exception:
-            pass
-        return False
+            return False
+        try:
+            url = ""
+            try:
+                url = self._load_persisted("api_endpoint_url", "").strip()
+            except Exception:
+                url = ""
+            if not url:
+                try:
+                    url = str(self.config.model.api_endpoint.url or "").strip()
+                except Exception:
+                    url = ""
+            if url:
+                require_https_url(url)
+        except Exception:
+            return False
+        return True
 
     def _disconnect_from_host(self) -> None:
-        """Forget the paired host: drop the token and switch back to a local model.
+        """Forget the paired host: drop token + pin and switch to a local model.
 
         Implementation notes:
-        - Deletes the on-disk token so the next ``_load_persisted`` for
-          the URL/port/token trio returns an empty string.  The URL and
-          port files are left in place so re-pairing with the same host
-          is one dialog-click away.
+        - Deletes the on-disk token, pinned certificate and host_id files
+          together (``clear_host_pin``).  The URL and port files are left in
+          place so re-pairing with the same host is one dialog-click away.
         - Clears ``config.model.api_endpoint.token`` and forces the
           in-process ``api_endpoint`` adapter to reload with no token,
           so any in-flight /asr request from this host fails fast
@@ -5600,12 +5985,7 @@ class Application:
         - Refreshes the tray menu so the next right-click shows
           "Connect to Host..." instead of "Disconnect from Host".
         """
-        token_path = PROJECT_ROOT / ".selected_api_endpoint_token"
-        try:
-            if token_path.exists():
-                token_path.unlink()
-        except Exception:
-            self.logger.debug("Could not delete paired-host token", exc_info=True)
+        clear_host_pin(PROJECT_ROOT)
 
         # Null out the in-memory token so the api_endpoint adapter no
         # longer sends an Authorization header on the next request.
@@ -5740,8 +6120,10 @@ class Application:
         url_text = str(url or "").strip()
         if not url_text:
             raise ValueError("Host URL/IP is required.")
-        if "://" not in url_text:
-            url_text = f"http://{url_text}"
+        try:
+            url_text = require_https_url(url_text)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
         try:
             port_value = int(port)
         except (TypeError, ValueError):
@@ -5820,6 +6202,10 @@ class Application:
                 candidate = url.strip().rstrip("/")
                 if not candidate:
                     continue
+                try:
+                    candidate = require_https_url(candidate)
+                except ValueError:
+                    continue
                 host = _host_of(candidate)
                 if host == primary_host or host in merged_hosts:
                     continue
@@ -5860,10 +6246,27 @@ class Application:
         # Config fallbacks (permanent/headless) plus addresses persisted by
         # the pairing/Set API Endpoint dialogs or learned from /health.
         fallback_urls = self._all_api_endpoint_fallback_urls()
+        try:
+            pin = load_host_pin(PROJECT_ROOT)
+        except HostPinError:
+            pin = HostPin()
+        if pin.complete:
+            token = pin.token
+            pinned_cert_pem = pin.cert_pem
+            host_id = pin.host_id
+        else:
+            # Fail closed: without a complete pinned identity (token +
+            # certificate + matching host_id) treat the client as unpaired:
+            # pass no pin/token so the adapter refuses to send requests.
+            token = ""
+            pinned_cert_pem = ""
+            host_id = ""
         return {
             "url": self._load_persisted("api_endpoint_url", endpoint.url),
             "port": port,
-            "token": self._load_persisted("api_endpoint_token", endpoint.token),
+            "token": token,
+            "pinned_cert_pem": pinned_cert_pem,
+            "host_id": host_id,
             "timeout_seconds": endpoint.timeout_seconds,
             "fallback_urls": fallback_urls,
             "output_destination": destination,

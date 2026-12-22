@@ -109,7 +109,7 @@ def test_api_endpoint_batch_offline_queues_instead_of_holding():
     app.config.model.active = "api_endpoint"
     app._transcribe_with_retry = MagicMock(
         side_effect=RuntimeError(
-            "API endpoint is not reachable: http://192.0.2.9:9000"
+            "API endpoint is not reachable: https://192.0.2.9:9000"
         )
     )
     audio = np.zeros(3200, dtype=np.float32)
@@ -126,7 +126,7 @@ def test_api_endpoint_batch_offline_queues_instead_of_holding():
     app.logger.warning.assert_any_call(
         "Host unreachable; queuing recording in the outbox "
         "for delivery when it returns (%s)",
-        "API endpoint is not reachable: http://192.0.2.9:9000",
+        "API endpoint is not reachable: https://192.0.2.9:9000",
     )
 
 
@@ -169,7 +169,7 @@ def test_transcribe_with_retry_bounded_attempts_stop_after_limit():
     app._TRANSCRIBE_RETRY_MAX_SECONDS = 0.02
     app.transcription.transcribe = MagicMock(
         side_effect=RuntimeError(
-            "API endpoint is not reachable: http://192.0.2.9:9000"
+            "API endpoint is not reachable: https://192.0.2.9:9000"
         )
     )
 

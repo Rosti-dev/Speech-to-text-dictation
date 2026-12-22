@@ -155,7 +155,7 @@ class TestOutboxDeliver:
         returns; the file must survive a retryable error + shutdown."""
         app = _make_outbox_app(tmp_path)
         app.transcription.transcribe.side_effect = RuntimeError(
-            "API endpoint is not reachable: http://host"
+            "API endpoint is not reachable: https://host"
         )
         path = _write_pending(tmp_path)
 

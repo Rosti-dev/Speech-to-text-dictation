@@ -11,6 +11,8 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 
 @dataclass
 class AudioConfig:
@@ -75,7 +77,7 @@ class ArkAsrConfig:
 
 @dataclass
 class APIEndpointConfig:
-    url: str = "http://127.0.0.1"
+    url: str = "https://127.0.0.1"
     port: int = 9000
     token: str = ""
     timeout_seconds: float = 120.0
@@ -309,7 +311,12 @@ def load_config(config_path: Optional[str] = None) -> Config:
                 if k in APIEndpointConfig.__dataclass_fields__
             }
             if "url" in endpoint_raw:
-                endpoint_raw["url"] = str(endpoint_raw["url"]).strip() or "http://127.0.0.1"
+                endpoint_raw["url"] = str(endpoint_raw["url"]).strip() or "https://127.0.0.1"
+                if endpoint_raw["url"].lower().startswith("http://"):
+                    logger.warning(
+                        "model.api_endpoint.url uses insecure http://; the client "
+                        "will reject it. Re-pair over https://."
+                    )
             if "port" in endpoint_raw:
                 try:
                     endpoint_raw["port"] = max(1, min(65535, int(endpoint_raw["port"])))

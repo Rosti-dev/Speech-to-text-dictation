@@ -8,6 +8,7 @@ import pytest
 
 from src.audio.capture import AudioCapture
 from src.models.service import TranscriptionService
+from src.host_identity import generate_host_identity
 from src.models.api_endpoint import APIEndpointAdapter
 from src.recording_preview import RecordingPreview
 
@@ -166,7 +167,7 @@ def test_remote_preview_capability_is_negotiated_during_normal_health_load(suppo
     adapter._request_json = MagicMock(return_value={
         "model_loaded": True, "model_ready": True, "preview_supported": supported,
     })
-    adapter.load(url="http://host", port=9000, token="token")
+    adapter.load(url="https://host", port=9000, token="token", pinned_cert_pem=generate_host_identity().cert_pem)
     assert adapter.supports_preview is supported
     assert adapter.is_loaded
     assert adapter._request_json.call_args.args == ("GET", "/health")

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from tkinter import ttk
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from src.host_pin import require_https_url
 from src.user_prefs import (
     UserPrefs,
     load_user_prefs,
@@ -560,7 +561,7 @@ class SettingsDialog:
         grid.pack(fill="x")
         grid.columnconfigure(1, weight=1)
 
-        ttk.Label(grid, text="Host URL/IP:").grid(
+        ttk.Label(grid, text="Host URL (https://):").grid(
             row=0, column=0, sticky="w", pady=2
         )
         url_var = tk.StringVar(master=parent, value=str(url0 or ""))
@@ -626,9 +627,11 @@ class SettingsDialog:
         ttk.Label(
             box,
             text=(
-                "Tried in order after the primary. Use this for Tailscale, "
-                "WireGuard or a second LAN address; the add box accepts "
-                "comma-separated values."
+                "HTTPS only (an explicit http:// address is rejected; "
+                "re-pair after changing the URL scheme). Alternate routes "
+                "are tried in order after the primary; use this for "
+                "Tailscale, WireGuard or a second LAN address. The add box "
+                "accepts comma-separated values."
             ),
             foreground="#555555",
             wraplength=500,
@@ -658,14 +661,11 @@ class SettingsDialog:
                 _set_status("Host URL/IP is required.", error=True)
                 return
             try:
-                port_value = int(port_text)
-            except ValueError:
-                _set_status("Port must be a number.", error=True)
-                return
-            if not (1 <= port_value <= 65535):
-                _set_status(
-                    "Port must be between 1 and 65535.", error=True
+                url_text, port_value = _validate_endpoint_input(
+                    url_text, port_text
                 )
+            except ValueError as exc:
+                _set_status(str(exc), error=True)
                 return
             fallbacks = list(listbox.get(0, "end"))
             try:
@@ -811,6 +811,23 @@ def _select_label_for_value(
         if option_value == value:
             return display
     return ""
+
+
+def _validate_endpoint_input(url_text: str, port_text: str) -> Tuple[str, int]:
+    """Validate the Remote Host endpoint fields (HTTPS only).
+
+    Missing scheme defaults to ``https://``; an explicit non-HTTPS scheme is
+    rejected with a clear use-https / re-pair error. Returns the normalized
+    URL and integer port.
+    """
+    normalized = require_https_url(str(url_text or "").strip())
+    try:
+        port_value = int(str(port_text or "").strip())
+    except (TypeError, ValueError):
+        raise ValueError("Port must be a number.") from None
+    if not (1 <= port_value <= 65535):
+        raise ValueError("Port must be between 1 and 65535.")
+    return normalized, port_value
 
 
 def _safe_load_prefs() -> Optional[UserPrefs]:
@@ -1077,9 +1094,11 @@ def build_api_endpoint_section(
     return SettingsSection(
         title="Remote Host (API Endpoint)",
         description=(
-            "Host used when the active model is API Endpoint. Alternate "
-            "routes are tried in order after the primary. Pairing and the "
-            "bearer token stay in the tray's Connect to Host dialog."
+            "Host used when the active model is API Endpoint. The public "
+            "API is HTTPS-only and the host certificate is pinned; an "
+            "explicit http:// URL is rejected (re-pair over https://). "
+            "Alternate routes are tried in order after the primary. Pairing "
+            "and the bearer token stay in the tray's Connect to Host dialog."
         ),
         controls=[
             {
@@ -1224,4 +1243,5 @@ __all__ = [
     "build_dictation_language_section",
     "build_host_output_section",
     "build_recording_archive_section",
+    "_validate_endpoint_input",
 ]

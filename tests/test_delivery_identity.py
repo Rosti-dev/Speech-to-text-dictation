@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from src.host_identity import generate_host_identity
 from src.main import Application
 from src.models.api_endpoint import APIEndpointAdapter, RemoteAsrError, REQUEST_ID_HEADER
 from src.outbox import pending_request_id, save_pending
@@ -106,8 +107,11 @@ def test_remote_error_keeps_busy_status_and_retry_after(monkeypatch):
         "http://fake/asr", 503, "busy", {"Retry-After": "2"}, io.BytesIO(b"busy"),
     )
     monkeypatch.setattr(endpoint_module.urllib.request, "urlopen", MagicMock(side_effect=error))
+    adapter = APIEndpointAdapter()
+    adapter._base_url = "https://fake"
+    adapter._pinned_cert_pem = generate_host_identity().cert_pem
     with pytest.raises(RemoteAsrError) as exc:
-        APIEndpointAdapter()._request("POST", "/asr")
+        adapter._request("POST", "/asr")
     assert exc.value.status_code == 503 and exc.value.retry_after == 2
 
 
@@ -117,7 +121,10 @@ def test_host_loaded_but_not_ready_is_not_advertised_as_connected(monkeypatch):
         "model_loaded": True, "model_ready": False,
     })
     with pytest.raises(RuntimeError, match="still loading"):
-        adapter.load()
+        adapter.load(
+            url="https://host",
+            pinned_cert_pem=generate_host_identity().cert_pem,
+        )
     adapter._loaded = True
     assert adapter.check_host_alive() is False
     assert adapter.is_loaded is False

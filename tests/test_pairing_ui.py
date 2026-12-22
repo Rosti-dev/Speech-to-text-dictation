@@ -2,28 +2,32 @@
 
 Covers:
 
-* :func:`start_pairing_local` round-trips through the in-process pairing
-  manager and returns a session dict with the expected shape.
-* :func:`complete_pairing_remote` happy path mints a token against a
-  real loopback HTTP server running the FastAPI app.
-* :func:`complete_pairing_remote` raises :class:`PairingClientError`
-  with a user-readable message on wrong PIN, unreachable host, and
-  malformed responses.
-* The plaintext token never appears in any log output emitted by the
-  helper.
+* In-process host helpers (start/status/decide/cancel, session_view).
+* URL normalization (HTTPS default, explicit http rejected).
+* Method 3 client flow against a real TLS server running the FastAPI app:
+  begin -> locally computed matching code == host session code -> phone
+  confirm -> host Allow -> /pair/me confirmation -> token returned only
+  after /pair/me succeeds.
+* Wrong certificate / host_id mismatches fail closed.
+* Denied / expired / cancel errors.
+* Legacy hidden PIN fallback over HTTPS, including payload shape and
+  /pair/me confirmation.
+* Tokens/codes/claim tokens never appear in log output.
 
-A real :class:`HTTPServer` is preferred over :class:`TestClient` for
-this module because :class:`TestClient`'s transport only intercepts the
-``testserver`` hostname without a port; the helper appends the user-
-supplied port to bare hostnames, which the TestClient transport rejects.
+A real TLS :class:`HTTPServer` is used for this module because the helper
+pins the host certificate from the TLS handshake and appends the user-supplied
+port to bare hostnames.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import ssl
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -35,10 +39,19 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from src import api_server
+from src.host_identity import generate_host_identity, get_identity
 from src.pairing_ui import (
     PairingClientError,
+    RemotePairingCandidate,
     _build_pair_complete_url,
+    begin_remote_pairing,
+    build_host_endpoint_urls,
+    cancel_session_local,
     complete_pairing_remote,
+    complete_remote_pairing,
+    decide_session_local,
+    session_status_local,
+    session_view,
     start_pairing_local,
 )
 
@@ -58,11 +71,15 @@ def pairing_store(tmp_path: Path) -> Path:
     api_server.set_pairing_storage_path(path)
     api_server.set_api_key(None)
     api_server._pair_start_hits.clear()
+    api_server._pair_begin_hits.clear()
     api_server.set_external_service(_mock_service())
+    api_server._pairing = None
     yield path
     api_server.set_external_service(None)
     api_server.set_pairing_storage_path(None)
     api_server._pair_start_hits.clear()
+    api_server._pair_begin_hits.clear()
+    api_server._pairing = None
 
 
 class _ApiProxyHandler(BaseHTTPRequestHandler):
@@ -93,7 +110,6 @@ class _ApiProxyHandler(BaseHTTPRequestHandler):
         }
 
         sent_status = {"status": 500, "body": b""}
-        response_started = threading.Event()
         response_body = bytearray()
         response_status_holder = {"status": 500}
         response_headers_holder: dict[str, str] = {}
@@ -106,14 +122,11 @@ class _ApiProxyHandler(BaseHTTPRequestHandler):
                 response_status_holder["status"] = int(message["status"])
                 for k, v in message.get("headers", []):
                     response_headers_holder[k.decode("latin-1").lower()] = v.decode("latin-1")
-                response_started.set()
             elif message["type"] == "http.response.body":
                 response_body.extend(message.get("body", b""))
                 if not message.get("more_body", False):
                     sent_status["status"] = response_status_holder["status"]
                     sent_status["body"] = bytes(response_body)
-
-        import asyncio
 
         async def call_app():
             await app(scope, receive, send)
@@ -139,20 +152,52 @@ class _ApiProxyHandler(BaseHTTPRequestHandler):
         return
 
 
+def _serve_tls(identity, handler_cls):
+    materialized = identity.materialize_ssl_files()
+    certfile, keyfile = materialized.__enter__()
+    server = HTTPServer(("127.0.0.1", 0), handler_cls)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile, keyfile)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def stop() -> None:
+        server.shutdown()
+        server.server_close()
+        try:
+            materialized.__exit__(None, None, None)
+        except Exception:
+            pass
+
+    return server, stop
+
+
 @pytest.fixture
 def api_server_running(pairing_store: Path):
+    """Real TLS server proxying /pair/* to the in-process FastAPI app."""
+    identity = get_identity()
     server = HTTPServer(("127.0.0.1", 0), _ApiProxyHandler)
+    materialized = identity.materialize_ssl_files()
+    certfile, keyfile = materialized.__enter__()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile, keyfile)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield server.server_address[1]
+        yield server.server_address[1], identity
     finally:
         server.shutdown()
         server.server_close()
+        try:
+            materialized.__exit__(None, None, None)
+        except Exception:
+            pass
 
 
-class TestStartPairingLocal:
-    def test_returns_session_dict(self) -> None:
+class TestLocalSessionHelpers:
+    def test_start_returns_session_dict_and_role(self) -> None:
         result = start_pairing_local(name_hint="unit-test")
         assert set(result.keys()) >= {
             "session_id",
@@ -160,197 +205,717 @@ class TestStartPairingLocal:
             "expires_at",
             "expires_in",
             "max_attempts",
+            "role",
         }
+        assert result["role"] == "guest"
         assert isinstance(result["pin"], str)
         assert len(result["pin"]) == 12
-        assert result["pin"].isalnum()
-        assert result["pin"] == result["pin"].upper()
         assert isinstance(result["session_id"], str)
         assert result["expires_in"] > 0
+
+        owner = start_pairing_local(role="owner")
+        assert owner["role"] == "owner"
+        # Starting a new session cancels the previous one.
+        old = session_status_local(result["session_id"])
+        assert old is not None and old["state"] == "cancelled"
+
+    def test_session_status_decide_and_cancel(self) -> None:
+        started = start_pairing_local(role="guest")
+        sid = started["session_id"]
+        status = session_status_local(sid)
+        assert status is not None
+        assert status["state"] == "created"
+        assert status["code"] is None
+
+        decided = decide_session_local(sid, False)
+        assert decided["state"] == "denied"
+        assert session_status_local(sid)["state"] == "denied"
+        # cancel is idempotent on terminal sessions
+        assert cancel_session_local(sid) is None
+
+
+class TestSessionView:
+    def test_created_hides_code_and_disables_allow(self) -> None:
+        view = session_view(
+            {
+                "state": "created",
+                "role": "guest",
+                "code": None,
+                "phone_confirmed": False,
+                "expires_in": 120,
+            }
+        )
+        assert view.state == "created"
+        assert view.code_visible is False
+        assert view.code == ""
+        assert view.allow_enabled is False
+        assert view.deny_enabled is True
+        assert view.terminal is False
+        assert "Pair with host" in view.detail
+
+    def test_claimed_shows_code_but_allow_disabled(self) -> None:
+        view = session_view(
+            {
+                "state": "claimed",
+                "role": "owner",
+                "device_name": "Pixel",
+                "platform": "android",
+                "source_ip": "192.0.2.7",
+                "code": "ABCD-EFGH-JK23",
+                "phone_confirmed": False,
+                "expires_in": 90,
+            }
+        )
+        assert view.code == "ABCD-EFGH-JK23"
+        assert view.code_visible is True
+        assert "Pixel" in view.detail
+        assert "android" in view.detail
+        assert "192.0.2.7" in view.detail
+        assert view.allow_enabled is False
+        assert view.deny_enabled is True
+        assert view.role == "owner"
+
+    def test_phone_confirmed_enables_allow(self) -> None:
+        view = session_view(
+            {
+                "state": "phone_confirmed",
+                "role": "guest",
+                "device_name": "Pixel",
+                "platform": "android",
+                "source_ip": "192.0.2.7",
+                "code": "ABCD-EFGH-JK23",
+                "phone_confirmed": True,
+                "expires_in": 60,
+            }
+        )
+        assert view.allow_enabled is True
+        assert view.deny_enabled is True
+        assert view.terminal is False
+
+    def test_allow_requires_phone_confirmed_flag(self) -> None:
+        view = session_view(
+            {
+                "state": "phone_confirmed",
+                "role": "guest",
+                "code": "ABCD-EFGH-JK23",
+                "phone_confirmed": False,
+                "expires_in": 60,
+            }
+        )
+        assert view.allow_enabled is False
+
+    @pytest.mark.parametrize(
+        "state", ["consumed", "denied", "expired", "cancelled", "approved"]
+    )
+    def test_terminal_or_decided_states_disable_allow(self, state: str) -> None:
+        view = session_view(
+            {
+                "state": state,
+                "role": "guest",
+                "code": "ABCD-EFGH-JK23",
+                "phone_confirmed": True,
+                "expires_in": 0,
+            }
+        )
+        assert view.allow_enabled is False
+        if state == "approved":
+            assert view.terminal is False
+        else:
+            assert view.terminal is True
+
+    def test_missing_status(self) -> None:
+        view = session_view(None)
+        assert view.state == "missing"
+        assert view.allow_enabled is False
+        assert view.terminal is True
+        assert view.code_visible is False
+
+
+class TestHostEndpointUrls:
+    def test_any_bind_uses_https_lan_rows(self) -> None:
+        rows = build_host_endpoint_urls(
+            "0.0.0.0", 9000, ["192.168.1.20", "100.64.0.5"]
+        )
+        assert rows == [
+            ("https://192.168.1.20:9000", True),
+            ("https://100.64.0.5:9000", True),
+        ]
+
+    def test_loopback_bind_warns_unreachable_and_uses_https(self) -> None:
+        rows = build_host_endpoint_urls("127.0.0.1", 9000, ["192.168.1.20"])
+        assert rows == [
+            ("https://127.0.0.1:9000", False),
+            ("https://192.168.1.20:9000", False),
+        ]
+
+    def test_specific_lan_bind(self) -> None:
+        rows = build_host_endpoint_urls("192.168.1.50", 9000, [])
+        assert rows == [("https://192.168.1.50:9000", True)]
 
 
 class TestBuildPairCompleteUrl:
     @pytest.mark.parametrize(
         "host, port, expected",
         [
-            ("http://127.0.0.1", 9000, "http://127.0.0.1:9000/pair/complete"),
-            ("192.0.2.10", 9000, "http://192.0.2.10:9000/pair/complete"),
-            ("example.com", 1234, "http://example.com:1234/pair/complete"),
-            ("https://host.example", 443, "https://host.example:443/pair/complete"),
-            ("", 9000, "http://127.0.0.1:9000/pair/complete"),
+            ("127.0.0.1", 9000, "https://127.0.0.1:9000/pair/complete"),
+            ("192.0.2.10", 9000, "https://192.0.2.10:9000/pair/complete"),
+            ("example.com", 1234, "https://example.com:1234/pair/complete"),
+            (
+                "https://host.example",
+                443,
+                "https://host.example:443/pair/complete",
+            ),
+            ("", 9000, "https://127.0.0.1:9000/pair/complete"),
         ],
     )
     def test_url_construction(self, host: str, port: int, expected: str) -> None:
         assert _build_pair_complete_url(host, port) == expected
 
     def test_preserves_explicit_port(self) -> None:
-        # Caller already passed host:port, must not be doubled.
         assert (
-            _build_pair_complete_url("http://10.0.0.5:7777", 9000)
-            == "http://10.0.0.5:7777/pair/complete"
+            _build_pair_complete_url("https://10.0.0.5:7777", 9000)
+            == "https://10.0.0.5:7777/pair/complete"
         )
 
+    @pytest.mark.parametrize(
+        "host",
+        ["http://10.0.0.5", "http://127.0.0.1:9000", "ftp://host"],
+    )
+    def test_rejects_non_https(self, host: str) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            _build_pair_complete_url(host, 9000)
+        assert "https" in str(exc_info.value).lower()
 
-class TestCompletePairingRemoteHappyPath:
-    def test_mints_token_via_real_server(self, api_server_running: int) -> None:
+
+class TestBeginRemotePairing:
+    def test_begin_returns_candidate_matching_host_session(
+        self, api_server_running
+    ) -> None:
+        port, identity = api_server_running
+        started = start_pairing_local(role="owner")
+        candidate = begin_remote_pairing(
+            host="127.0.0.1", port=port, device_name="Laptop"
+        )
+        assert isinstance(candidate, RemotePairingCandidate)
+        assert candidate.host_id == identity.host_id
+        assert candidate.base_url == f"https://127.0.0.1:{port}"
+        assert candidate.role == "owner"
+        assert candidate.device_name == "Laptop"
+        assert candidate.platform == "windows"
+        assert candidate.cert_pem.strip() == identity.cert_pem.strip()
+        assert len(candidate.code) == 14
+        parts = candidate.code.split("-")
+        assert [len(p) for p in parts] == [4, 4, 4]
+        assert candidate.code.replace("-", "").isalnum()
+
+        status = session_status_local(candidate.session_id)
+        assert status is not None
+        assert status["state"] == "claimed"
+        assert status["device_name"] == "Laptop"
+        assert status["code"] == candidate.code
+        assert candidate.session_id == started["session_id"]
+
+    def test_begin_rejects_http_url(self) -> None:
+        with pytest.raises(PairingClientError) as exc_info:
+            begin_remote_pairing("http://127.0.0.1", 9000, "Laptop")
+        assert "https" in str(exc_info.value).lower()
+        assert exc_info.value.code == "https_required"
+
+    def test_begin_without_active_session_reports_no_session(
+        self, api_server_running
+    ) -> None:
+        port, _identity = api_server_running
+        with pytest.raises(PairingClientError) as exc_info:
+            begin_remote_pairing("127.0.0.1", port, "Laptop")
+        assert exc_info.value.status == 409
+        assert exc_info.value.code == "pair_no_session"
+
+    def test_begin_rejects_host_id_mismatch(self) -> None:
+        server_identity = generate_host_identity()
+        other_identity = generate_host_identity()
+
+        class _MismatchHandler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                self.rfile.read(length)
+                body = json.dumps(
+                    {
+                        "session_id": "a" * 32,
+                        "claim_token": "b" * 43,
+                        "role": "guest",
+                        "host_id": other_identity.host_id,
+                        "host_nonce": "nonce",
+                        "host_eph_pub": "pub",
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+        server, stop = _serve_tls(server_identity, _MismatchHandler)
+        try:
+            with pytest.raises(PairingClientError) as exc_info:
+                begin_remote_pairing(
+                    "127.0.0.1", server.server_address[1], "Laptop", timeout=5
+                )
+            assert exc_info.value.code == "pair_host_id_mismatch"
+            assert "identity" in str(exc_info.value).lower()
+        finally:
+            stop()
+
+
+class TestCompleteRemotePairing:
+    def test_sas_flow_approves_after_phone_confirm_and_allow(
+        self, api_server_running
+    ) -> None:
+        port, identity = api_server_running
+        start_pairing_local(role="owner")
+        candidate = begin_remote_pairing(
+            host="127.0.0.1", port=port, device_name="Laptop"
+        )
+
+        outcome: dict[str, object] = {}
+
+        def _complete() -> None:
+            try:
+                outcome["response"] = complete_remote_pairing(
+                    candidate, timeout=10.0, poll_interval=0.05
+                )
+            except Exception as exc:  # noqa: BLE001
+                outcome["error"] = exc
+
+        thread = threading.Thread(target=_complete, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            status = session_status_local(candidate.session_id)
+            if status and status.get("phone_confirmed"):
+                break
+            time.sleep(0.03)
+        status = session_status_local(candidate.session_id)
+        assert status is not None and status["phone_confirmed"] is True
+        assert status["state"] == "phone_confirmed"
+        decide_session_local(candidate.session_id, True)
+        thread.join(10.0)
+        assert "error" not in outcome, outcome.get("error")
+        response = outcome["response"]
+        assert isinstance(response, dict)
+        assert response["token"]
+        assert response["device_id"]
+        assert response["name"] == "Laptop"
+        assert response["role"] == "owner"
+        assert response["host_id"] == identity.host_id
+        assert response["cert_pem"].strip() == identity.cert_pem.strip()
+        assert response["scopes"] == ["transcribe", "remote_output"]
+        assert response["remote_output_allowed"] is True
+
+        # /pair/me must have run and confirmed the device.
+        devices = api_server.get_pairing().list_devices()
+        assert len(devices) == 1
+        assert devices[0]["device_id"] == response["device_id"]
+        assert devices[0]["confirmed_at"] is not None
+
+    def test_denied_raises_clear_error(self, api_server_running) -> None:
+        port, _identity = api_server_running
+        start_pairing_local()
+        candidate = begin_remote_pairing("127.0.0.1", port, "Laptop")
+        decide_session_local(candidate.session_id, False)
+        with pytest.raises(PairingClientError) as exc_info:
+            complete_remote_pairing(
+                candidate, timeout=2.0, poll_interval=0.05
+            )
+        assert exc_info.value.status == 403
+        assert exc_info.value.code == "pair_denied"
+        assert "denied" in str(exc_info.value).lower()
+
+    def test_pair_expired_error_maps_status_and_code(self) -> None:
+        identity = generate_host_identity()
+
+        class _ExpiredHandler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                self.rfile.read(length)
+                body = json.dumps(
+                    {
+                        "detail": {
+                            "code": "pair_expired",
+                            "message": "Pairing session expired",
+                        }
+                    }
+                ).encode("utf-8")
+                self.send_response(410)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+        server, stop = _serve_tls(identity, _ExpiredHandler)
+        try:
+            candidate = RemotePairingCandidate(
+                host="127.0.0.1",
+                port=server.server_address[1],
+                base_url=f"https://127.0.0.1:{server.server_address[1]}",
+                cert_pem=identity.cert_pem,
+                host_id=identity.host_id,
+                session_id="a" * 32,
+                claim_token="b" * 43,
+                role="guest",
+                code="ABCD-EFGH-JK23",
+                device_name="Laptop",
+                platform="windows",
+            )
+            with pytest.raises(PairingClientError) as exc_info:
+                complete_remote_pairing(
+                    candidate, timeout=2.0, poll_interval=0.05
+                )
+            assert exc_info.value.status == 410
+            assert exc_info.value.code == "pair_expired"
+        finally:
+            stop()
+
+    def test_wrong_pinned_cert_rejected_fail_closed(self) -> None:
+        server_identity = generate_host_identity()
+        candidate_identity = generate_host_identity()
+
+        class _OkHandler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+        server, stop = _serve_tls(server_identity, _OkHandler)
+        try:
+            port = server.server_address[1]
+            candidate = RemotePairingCandidate(
+                host="127.0.0.1",
+                port=port,
+                base_url=f"https://127.0.0.1:{port}",
+                cert_pem=candidate_identity.cert_pem,
+                host_id=candidate_identity.host_id,
+                session_id="a" * 32,
+                claim_token="b" * 43,
+                role="guest",
+                code="ABCD-EFGH-JK23",
+                device_name="Laptop",
+                platform="windows",
+            )
+            with pytest.raises(PairingClientError) as exc_info:
+                complete_remote_pairing(
+                    candidate, timeout=2.0, poll_interval=0.05
+                )
+            assert exc_info.value.code == "pair_cert_mismatch"
+            assert "re-pair" in str(exc_info.value).lower()
+        finally:
+            stop()
+
+    def test_pair_me_failure_prevents_token_return(self) -> None:
+        identity = generate_host_identity()
+        paths: list[str] = []
+
+        class _PairMeFails(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                paths.append(f"POST {self.path}")
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                self.rfile.read(length)
+                body = json.dumps(
+                    {
+                        "status": "approved",
+                        "device_id": "d" * 32,
+                        "token": "secret-token",
+                        "name": "Laptop",
+                        "role": "guest",
+                        "host_id": identity.host_id,
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):  # noqa: N802
+                paths.append(f"GET {self.path}")
+                body = json.dumps(
+                    {
+                        "detail": {
+                            "code": "device_token_required",
+                            "message": "nope",
+                        }
+                    }
+                ).encode("utf-8")
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+        server, stop = _serve_tls(identity, _PairMeFails)
+        try:
+            port = server.server_address[1]
+            candidate = RemotePairingCandidate(
+                host="127.0.0.1",
+                port=port,
+                base_url=f"https://127.0.0.1:{port}",
+                cert_pem=identity.cert_pem,
+                host_id=identity.host_id,
+                session_id="a" * 32,
+                claim_token="b" * 43,
+                role="guest",
+                code="ABCD-EFGH-JK23",
+                device_name="Laptop",
+                platform="windows",
+            )
+            with pytest.raises(PairingClientError) as exc_info:
+                complete_remote_pairing(
+                    candidate, timeout=2.0, poll_interval=0.05
+                )
+            assert exc_info.value.status == 500
+            assert "secret-token" not in str(exc_info.value)
+            assert paths == ["POST /pair/complete", "GET /pair/me"]
+        finally:
+            stop()
+
+    def test_cancel_event_stops_polling(self, api_server_running) -> None:
+        port, _identity = api_server_running
+        start_pairing_local()
+        candidate = begin_remote_pairing("127.0.0.1", port, "Laptop")
+        cancel_event = threading.Event()
+        cancel_event.set()
+        with pytest.raises(PairingClientError) as exc_info:
+            complete_remote_pairing(
+                candidate,
+                timeout=2.0,
+                cancel_event=cancel_event,
+                poll_interval=0.05,
+            )
+        assert exc_info.value.code == "pair_cancelled"
+
+
+class TestLegacyCompletePairingRemote:
+    def test_happy_path_confirm_via_pair_me(self, api_server_running) -> None:
+        port, identity = api_server_running
         started = start_pairing_local()
         result = complete_pairing_remote(
             host="127.0.0.1",
-            port=api_server_running,
+            port=port,
             pin=started["pin"],
             device_name="Laptop",
         )
-        assert "token" in result
-        assert isinstance(result["token"], str)
         assert result["token"]
+        assert result["device_id"]
+        assert result["name"] == "Laptop"
+        assert result["role"] == "guest"
+        assert result["role"] == "guest"
+        assert result["host_id"] == identity.host_id
+        assert result["cert_pem"].strip() == identity.cert_pem.strip()
+        devices = api_server.get_pairing().list_devices()
+        assert len(devices) == 1
+        assert devices[0]["confirmed_at"] is not None
 
     def test_uses_default_device_name_when_blank(
-        self, api_server_running: int
+        self, api_server_running
     ) -> None:
+        port, _identity = api_server_running
         started = start_pairing_local()
         result = complete_pairing_remote(
             host="127.0.0.1",
-            port=api_server_running,
+            port=port,
             pin=started["pin"],
             device_name="   ",
         )
         assert result["token"]
+        assert result["name"] == "LAN device"
 
-
-class TestCompletePairingRemoteErrors:
-    def test_wrong_pin_raises(self, api_server_running: int) -> None:
+    def test_rejects_http_url(self, api_server_running) -> None:
+        port, _identity = api_server_running
         started = start_pairing_local()
         with pytest.raises(PairingClientError) as exc_info:
             complete_pairing_remote(
-                host="127.0.0.1",
-                port=api_server_running,
-                pin="000000",
+                host="http://127.0.0.1",
+                port=port,
+                pin=started["pin"],
                 device_name="X",
             )
-        # HTTP 400 mapped to PairingClientError with a user-readable msg.
-        assert "400" in str(exc_info.value)
-        assert "PIN" in str(exc_info.value)
+        assert exc_info.value.code == "https_required"
+        assert "https" in str(exc_info.value).lower()
 
-    def test_unknown_pin_raises(self, api_server_running: int) -> None:
-        # With no active session matching, a PIN-only call is rejected.
+    def test_wrong_pin_raises(self, api_server_running) -> None:
+        port, _identity = api_server_running
+        start_pairing_local()
         with pytest.raises(PairingClientError) as exc_info:
             complete_pairing_remote(
                 host="127.0.0.1",
-                port=api_server_running,
-                pin="123456",
+                port=port,
+                pin="000000000000",
                 device_name="X",
             )
+        assert exc_info.value.status == 400
         assert "400" in str(exc_info.value)
+        assert "PIN" in str(exc_info.value)
+
+    def test_unknown_pin_raises(self, api_server_running) -> None:
+        port, _identity = api_server_running
+        with pytest.raises(PairingClientError) as exc_info:
+            complete_pairing_remote(
+                host="127.0.0.1",
+                port=port,
+                pin="123456789012",
+                device_name="X",
+            )
+        assert exc_info.value.status == 400
 
     def test_unreachable_host_raises(self) -> None:
-        # Port 1 is reserved/unbound on every reasonable host; the helper
-        # should refuse with a clean error rather than crashing.
         with pytest.raises(PairingClientError) as exc_info:
             complete_pairing_remote(
                 host="127.0.0.1",
                 port=1,
-                pin="123456",
+                pin="123456789012",
                 device_name="X",
                 timeout=2.0,
             )
-        # urllib error is wrapped; the message must mention reachability.
-        assert "reach" in str(exc_info.value).lower() or "fail" in str(exc_info.value).lower()
+        assert (
+            "reach" in str(exc_info.value).lower()
+            or "fail" in str(exc_info.value).lower()
+        )
+
+    def test_with_explicit_pinned_cert(self, api_server_running) -> None:
+        port, identity = api_server_running
+        started = start_pairing_local(role="owner")
+        result = complete_pairing_remote(
+            host="127.0.0.1",
+            port=port,
+            pin=started["pin"],
+            device_name="Laptop",
+            cert_pem=identity.cert_pem,
+        )
+        assert result["token"]
+        assert result["role"] == "owner"
+        assert result["host_id"] == identity.host_id
 
 
 class _MalformedHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
+        body = b"not-json"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(b"not-json")
+        self.wfile.write(body)
 
-    def log_message(self, format, *args):  # silence
+    def log_message(self, format, *args):  # noqa: A002
         return
 
 
-class TestCompletePairingRemoteMalformedResponse:
+class TestMalformedResponse:
     def test_invalid_json_raises(self) -> None:
-        server = HTTPServer(("127.0.0.1", 0), _MalformedHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+        identity = generate_host_identity()
+        server, stop = _serve_tls(identity, _MalformedHandler)
         try:
             with pytest.raises(PairingClientError) as exc_info:
                 complete_pairing_remote(
                     host="127.0.0.1",
                     port=server.server_address[1],
-                    pin="123456",
+                    pin="123456789012",
                     device_name="X",
                     timeout=5.0,
                 )
-            assert "JSON" in str(exc_info.value) or "token" in str(exc_info.value).lower()
+            assert (
+                "JSON" in str(exc_info.value)
+                or "token" in str(exc_info.value).lower()
+            )
         finally:
-            server.shutdown()
-            server.server_close()
-
-
-class TestTokenNeverLogged:
-    def test_plaintext_token_not_emitted_to_logs(
-        self,
-        api_server_running: int,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        started = start_pairing_local()
-        with caplog.at_level(logging.DEBUG):
-            result = complete_pairing_remote(
-                host="127.0.0.1",
-                port=api_server_running,
-                pin=started["pin"],
-                device_name="LogProbe",
-            )
-        token = result["token"]
-        # The token must appear in the return value (the only way to
-        # persist it) but never in any log record produced by the
-        # helper module.
-        for record in caplog.records:
-            assert token not in record.getMessage(), (
-                f"Token leaked into log record: {record.getMessage()!r}"
-            )
+            stop()
 
 
 class _PayloadCapturingHandler(BaseHTTPRequestHandler):
-    """Records the JSON body of any POST so the payload shape can be asserted."""
+    """Records POST payload + /pair/me call; serves the legacy flow."""
 
+    identity = None
     captured: dict = {}
+    paths: list = []
+    pair_me_status = 200
 
-    def do_POST(self) -> None:  # noqa: N802
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        raw = self.rfile.read(length) if length else b""
-        try:
-            self.captured["json"] = json.loads(raw.decode("utf-8"))
-        except Exception:
-            self.captured["raw"] = raw
-        body = json.dumps({"device_id": "dev", "token": "tok", "name": "x"}).encode("utf-8")
-        self.send_response(200)
+    def _send_json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, format, *args):  # silence
+    def do_POST(self) -> None:  # noqa: N802
+        type(self).paths.append(f"POST {self.path}")
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            type(self).captured["json"] = json.loads(raw.decode("utf-8"))
+        except Exception:
+            type(self).captured["raw"] = raw
+        identity = type(self).identity
+        self._send_json(
+            200,
+            {
+                "device_id": "dev-1",
+                "token": "tok-legacy",
+                "name": "Laptop",
+                "role": "guest",
+                "host_id": identity.host_id,
+            },
+        )
+
+    def do_GET(self) -> None:  # noqa: N802
+        type(self).paths.append(f"GET {self.path}")
+        type(self).captured["auth"] = self.headers.get("Authorization", "")
+        identity = type(self).identity
+        if self.path == "/pair/me" and type(self).pair_me_status == 200:
+            self._send_json(
+                200,
+                {
+                    "device_id": "dev-1",
+                    "name": "Laptop",
+                    "role": "guest",
+                    "scopes": ["transcribe"],
+                    "host_id": identity.host_id,
+                    "spki_sha256": identity.host_id,
+                    "remote_output_allowed": False,
+                },
+            )
+            return
+        self._send_json(
+            500, {"detail": {"code": "device_token_required", "message": "nope"}}
+        )
+
+    def log_message(self, format, *args):  # noqa: A002
         return
 
 
-class TestCompletePairingRemotePinOnlyPayload:
-    """The default payload must NOT include ``session_id``.
-
-    This is the regression guard for the user-facing UX: the laptop only
-    knows the PIN, so the request body cannot require a long session id.
-    The host's ``/pair/complete`` endpoint accepts the PIN-only body
-    and looks up the unique active session by PIN hash.
-    """
-
+class TestLegacyPayloadAndPairMe:
     def setup_method(self) -> None:
+        _PayloadCapturingHandler.identity = generate_host_identity()
         _PayloadCapturingHandler.captured = {}
+        _PayloadCapturingHandler.paths = []
+        _PayloadCapturingHandler.pair_me_status = 200
 
-    def test_payload_omits_session_id_by_default(self) -> None:
-        server = HTTPServer(("127.0.0.1", 0), _PayloadCapturingHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+    def test_payload_omits_session_id_and_calls_pair_me(self) -> None:
+        server, stop = _serve_tls(
+            _PayloadCapturingHandler.identity, _PayloadCapturingHandler
+        )
         try:
             result = complete_pairing_remote(
                 host="127.0.0.1",
@@ -359,26 +924,27 @@ class TestCompletePairingRemotePinOnlyPayload:
                 device_name="Laptop",
                 timeout=5.0,
             )
-            assert result["token"] == "tok"
+            assert result["token"] == "tok-legacy"
+            assert result["host_id"] == _PayloadCapturingHandler.identity.host_id
             payload = _PayloadCapturingHandler.captured.get("json", {})
-            assert "session_id" not in payload, (
-                f"Default PIN-only payload must not include session_id; got {payload!r}"
-            )
+            assert "session_id" not in payload
             assert payload.get("pin") == "654321"
             assert payload.get("device_name") == "Laptop"
+            assert _PayloadCapturingHandler.paths == [
+                "POST /pair/complete",
+                "GET /pair/me",
+            ]
+            assert (
+                _PayloadCapturingHandler.captured.get("auth")
+                == "Bearer tok-legacy"
+            )
         finally:
-            server.shutdown()
-            server.server_close()
+            stop()
 
-    def test_payload_includes_session_id_when_explicitly_provided(
-        self,
-    ) -> None:
-        """Backwards compatibility: callers that still pass ``session_id``
-        should have it forwarded. The default is PIN-only, but the helper
-        remains a valid shim for the old explicit-session path."""
-        server = HTTPServer(("127.0.0.1", 0), _PayloadCapturingHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+    def test_payload_includes_session_id_when_explicitly_provided(self) -> None:
+        server, stop = _serve_tls(
+            _PayloadCapturingHandler.identity, _PayloadCapturingHandler
+        )
         try:
             complete_pairing_remote(
                 host="127.0.0.1",
@@ -392,8 +958,96 @@ class TestCompletePairingRemotePinOnlyPayload:
             assert payload.get("session_id") == "abc123"
             assert payload.get("pin") == "654321"
         finally:
-            server.shutdown()
-            server.server_close()
+            stop()
+
+    def test_pair_me_failure_does_not_return_token(self) -> None:
+        _PayloadCapturingHandler.pair_me_status = 500
+        server, stop = _serve_tls(
+            _PayloadCapturingHandler.identity, _PayloadCapturingHandler
+        )
+        try:
+            with pytest.raises(PairingClientError) as exc_info:
+                complete_pairing_remote(
+                    host="127.0.0.1",
+                    port=server.server_address[1],
+                    pin="654321",
+                    device_name="Laptop",
+                    timeout=5.0,
+                )
+            assert "tok-legacy" not in str(exc_info.value)
+            assert _PayloadCapturingHandler.paths == [
+                "POST /pair/complete",
+                "GET /pair/me",
+            ]
+        finally:
+            stop()
+
+
+class TestSecretsNeverLogged:
+    def test_legacy_token_not_emitted_to_logs(
+        self,
+        api_server_running,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        port, _identity = api_server_running
+        started = start_pairing_local()
+        with caplog.at_level(logging.DEBUG):
+            result = complete_pairing_remote(
+                host="127.0.0.1",
+                port=port,
+                pin=started["pin"],
+                device_name="LogProbe",
+            )
+        token = result["token"]
+        for record in caplog.records:
+            message = record.getMessage()
+            assert token not in message
+            assert started["pin"] not in message
+
+    def test_sas_code_claim_token_and_token_not_logged(
+        self,
+        api_server_running,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        port, _identity = api_server_running
+        with caplog.at_level(logging.DEBUG):
+            start_pairing_local()
+            candidate = begin_remote_pairing("127.0.0.1", port, "LogProbe")
+            outcome: dict[str, object] = {}
+
+            def _complete() -> None:
+                try:
+                    outcome["response"] = complete_remote_pairing(
+                        candidate, timeout=10.0, poll_interval=0.05
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    outcome["error"] = exc
+
+            thread = threading.Thread(target=_complete, daemon=True)
+            thread.start()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                status = session_status_local(candidate.session_id)
+                if status and status.get("phone_confirmed"):
+                    break
+                time.sleep(0.03)
+            decide_session_local(candidate.session_id, True)
+            thread.join(10.0)
+        assert "error" not in outcome, outcome.get("error")
+        response = outcome["response"]
+        assert isinstance(response, dict)
+        secrets = [
+            candidate.code,
+            candidate.claim_token,
+            candidate.session_id,
+            str(response["token"]),
+        ]
+        for record in caplog.records:
+            message = record.getMessage()
+            for secret in secrets:
+                assert secret not in message, (
+                    f"Secret leaked into logs: {message!r}"
+                )
 
 
 if __name__ == "__main__":

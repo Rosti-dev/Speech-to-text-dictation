@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import queue
+import ssl
 import threading
 import time
 import urllib.error
@@ -17,6 +18,13 @@ from typing import Any, Optional
 
 import numpy as np
 
+from src.host_pin import (
+    CHANGED_PIN_MESSAGE,
+    MISSING_PIN_MESSAGE,
+    HostPinError,
+    build_pinned_ssl_context,
+    normalize_https_base_url,
+)
 from src.models.base import BaseModelAdapter, register_model
 
 logger = logging.getLogger(__name__)
@@ -44,20 +52,13 @@ class RemoteAsrError(RuntimeError):
         self.retry_after = retry_after
 
 
-def _normalize_base_url(url: str, port: int) -> str:
-    value = (url or "http://127.0.0.1").strip().rstrip("/")
-    if not value:
-        value = "http://127.0.0.1"
-    if "://" not in value:
-        value = f"http://{value}"
+class APIEndpointError(RuntimeError):
+    """Pinned HTTPS endpoint configuration/transport error (fail closed)."""
 
-    # If the user supplied only scheme+host, append the configured port.
-    # Keep explicit ports and paths untouched.
-    after_scheme = value.split("://", 1)[1]
-    host_part = after_scheme.split("/", 1)[0]
-    if ":" not in host_part:
-        value = value.replace(host_part, f"{host_part}:{port}", 1)
-    return value
+
+def _normalize_base_url(url: str, port: int) -> str:
+    """Normalize an endpoint base URL: HTTPS default, reject non-HTTPS."""
+    return normalize_https_base_url(url, port)
 
 
 def parse_endpoint_urls(
@@ -66,26 +67,22 @@ def parse_endpoint_urls(
     """Parse a user-entered list of alternate host routes.
 
     Accepts commas, semicolons, whitespace and newlines. Each token may
-    be a bare hostname/IP or a full URL; a token without an explicit port
-    gets ``port``. The primary address (``exclude``) is removed so the
-    adapter never retries it as a fallback.
+    be a bare hostname/IP or a full ``https://`` URL; a token without an
+    explicit port gets ``port``. Explicit non-HTTPS schemes are rejected
+    (``ValueError``) so cleartext routes can never be persisted. The
+    primary address (``exclude``) is removed so the adapter never retries
+    it as a fallback.
     """
-    try:
-        normalized_exclude = (
-            _normalize_base_url(exclude, port)
-            if str(exclude or "").strip()
-            else ""
-        )
-    except Exception:
-        normalized_exclude = ""
+    normalized_exclude = (
+        _normalize_base_url(exclude, port)
+        if str(exclude or "").strip()
+        else ""
+    )
 
     urls: list[str] = []
     cleaned = str(text or "").replace(",", " ").replace(";", " ")
     for token in cleaned.split():
-        try:
-            candidate = _normalize_base_url(token, port)
-        except Exception:
-            continue
+        candidate = _normalize_base_url(token, port)
         if not candidate or candidate == normalized_exclude:
             continue
         if candidate not in urls:
@@ -97,10 +94,13 @@ def parse_endpoint_urls(
 class APIEndpointAdapter(BaseModelAdapter):
     """Adapter that sends audio to a remote SpeechRecognitionSystem API."""
 
-    def __init__(self) -> None:
-        self._base_url = "http://127.0.0.1:9000"
+    def __init__(self, pinned_cert_pem: Optional[str] = None) -> None:
+        self._base_url = "https://127.0.0.1:9000"
         self._preview_supported = False
         self._token = ""
+        self._pinned_cert_pem: Optional[str] = (
+            str(pinned_cert_pem).strip() if pinned_cert_pem else None
+        )
         self._timeout = 120.0
         self._sample_rate = 16000
         self._output_destination = "client"
@@ -126,10 +126,45 @@ class APIEndpointAdapter(BaseModelAdapter):
         # Base URLs learned from a host's /health ``addresses`` field.
         self._advertised_urls: list[str] = []
 
-    def load(self, device: str = "auto", **kwargs: Any) -> None:
-        url = str(kwargs.get("url") or "http://127.0.0.1")
+    def _pinned_ssl_context(self) -> ssl.SSLContext:
+        cert_pem = self._pinned_cert_pem
+        if not isinstance(cert_pem, str) or not cert_pem.strip():
+            raise APIEndpointError(MISSING_PIN_MESSAGE)
+        try:
+            return build_pinned_ssl_context(cert_pem)
+        except HostPinError as exc:
+            raise APIEndpointError(str(exc)) from exc
+
+    def load(
+        self,
+        device: str = "auto",
+        pinned_cert_pem: Optional[str] = None,
+        **kwargs: Any,
+    ) -> None:
+        raw_cert = (
+            pinned_cert_pem
+            if pinned_cert_pem is not None
+            else kwargs.get("pinned_cert_pem")
+        )
+        if raw_cert is None:
+            raw_cert = kwargs.get("cert_pem")
+        self._pinned_cert_pem = (
+            str(raw_cert).strip() if raw_cert is not None else ""
+        )
+        if not self._pinned_cert_pem:
+            raise APIEndpointError(MISSING_PIN_MESSAGE)
+        # Fail closed on an invalid pin before probing anything.
+        try:
+            build_pinned_ssl_context(self._pinned_cert_pem)
+        except HostPinError as exc:
+            raise APIEndpointError(str(exc)) from exc
+
+        url = str(kwargs.get("url") or "https://127.0.0.1")
         port = int(kwargs.get("port") or 9000)
-        self._base_url = _normalize_base_url(url, port)
+        try:
+            self._base_url = _normalize_base_url(url, port)
+        except HostPinError as exc:
+            raise APIEndpointError(str(exc)) from exc
         self._token = str(kwargs.get("token") or "").strip()
         self._timeout = float(kwargs.get("timeout_seconds") or 120.0)
         self._output_destination = str(
@@ -143,7 +178,10 @@ class APIEndpointAdapter(BaseModelAdapter):
             raw_fallbacks = [u for u in raw_fallbacks.split(",")]
         self._fallback_urls = []
         for fallback in raw_fallbacks:
-            normalized = _normalize_base_url(str(fallback or ""), port)
+            try:
+                normalized = _normalize_base_url(str(fallback or ""), port)
+            except HostPinError as exc:
+                raise APIEndpointError(str(exc)) from exc
             if normalized and normalized != self._base_url \
                     and normalized not in self._fallback_urls:
                 self._fallback_urls.append(normalized)
@@ -221,6 +259,10 @@ class APIEndpointAdapter(BaseModelAdapter):
                         self._base_url,
                     )
                     break
+                except APIEndpointError:
+                    # Missing/invalid pin or changed host identity: fail
+                    # closed immediately, never retry or fall back.
+                    raise
                 except Exception as exc:
                     last_exc = exc
                     if attempt < 2:
@@ -281,7 +323,11 @@ class APIEndpointAdapter(BaseModelAdapter):
             for ip in payload.get("addresses") or []:
                 if not isinstance(ip, str) or not ip.strip():
                     continue
-                url = _normalize_base_url(ip.strip(), port)
+                try:
+                    url = _normalize_base_url(ip.strip(), port)
+                except HostPinError:
+                    # Never learn a non-HTTPS route from /health.
+                    continue
                 if url != self._base_url and url not in learned:
                     learned.append(url)
             self._advertised_urls = learned
@@ -465,6 +511,7 @@ class APIEndpointAdapter(BaseModelAdapter):
         headers: Optional[dict[str, str]] = None,
         timeout: Optional[float] = None,
     ) -> bytes:
+        context = self._pinned_ssl_context()
         req_headers = dict(headers or {})
         if self._token:
             req_headers["Authorization"] = f"Bearer {self._token}"
@@ -476,7 +523,9 @@ class APIEndpointAdapter(BaseModelAdapter):
         )
         try:
             with urllib.request.urlopen(
-                request, timeout=timeout if timeout is not None else self._timeout
+                request,
+                timeout=timeout if timeout is not None else self._timeout,
+                context=context,
             ) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
@@ -490,7 +539,12 @@ class APIEndpointAdapter(BaseModelAdapter):
                 status_code=exc.code, retry_after=retry_after,
             ) from exc
         except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, ssl.SSLError) or "certificate" in str(reason).lower():
+                raise APIEndpointError(CHANGED_PIN_MESSAGE) from exc
             raise RuntimeError(f"API endpoint request failed: {exc}") from exc
+        except ssl.SSLError as exc:
+            raise APIEndpointError(CHANGED_PIN_MESSAGE) from exc
 
     def _probe_health(self, timeout: float = PROBE_TIMEOUT_SECONDS) -> Any:
         """GET /health with a hard wall-clock deadline.

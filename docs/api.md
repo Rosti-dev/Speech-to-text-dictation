@@ -1,6 +1,6 @@
 # VoxNote API
 
-Remote HTTP API for VoxNote. The safe default is local-only (`127.0.0.1`). For LAN access the recommended path is **PIN-based device pairing** from the desktop tray; `API_KEY` is retained as an advanced/headless fallback.
+Remote HTTPS API for VoxNote. The public surface is **HTTPS-only** (TLS >= 1.2, self-signed host identity pinned by clients; no plaintext HTTP fallback). The safe default is local-only (`127.0.0.1`). For LAN access the recommended path is **pairing v3** (matching code + host Allow) from the desktop tray; the hidden legacy PIN fallback and `API_KEY` remain as advanced/headless fallbacks.
 
 ## Two surfaces, one server
 
@@ -8,10 +8,10 @@ When hosted by the desktop tray the app starts **two** Uvicorn servers, each on 
 
 | Surface | Bind | Default port | Purpose |
 |---|---|---|---|
-| Public | `api_host.host` (user-configurable; defaults to `127.0.0.1`) | `9000` | Transcription (`/asr`, `/v1/audio/transcriptions`), job status/cancel (`/asr/jobs/{request_id}`, `/asr/jobs/{request_id}/cancel`), pairing bootstrap (`/pair/start`, `/pair/complete`), health (`/health`). LAN-reachable when configured. |
-| Admin | Always `127.0.0.1` (forced) | `9001` (`api_host.admin_port`) | Paired-device listing, per-device remote-typing approval, revocation (`/pair/devices`), model switching (`/model/switch`). Loopback-only by design. |
+| Public (HTTPS) | `api_host.host` (user-configurable; defaults to `127.0.0.1`) | `9000` | Transcription (`/asr`, `/v1/audio/transcriptions`), job status/cancel (`/asr/jobs/{request_id}`, `/asr/jobs/{request_id}/cancel`), client helpers (`/client/text`, `/client/key`, `/client/logs`), pairing (`/pair/begin`, `/pair/complete`, `/pair/me`), health (`/health`, includes `host_id`). LAN-reachable when configured. |
+| Admin (loopback HTTP) | Always `127.0.0.1` (forced) | `9001` (`api_host.admin_port`) | Pairing session control (`POST /pair/start`, `GET /pair/session/{id}`, `POST /pair/session/{id}/decision`), paired-device listing/approval/revocation (`/pair/devices`), model switching (`/model/switch`). Loopback-only by design. |
 
-Splitting admin onto a loopback-only port means a LAN attacker who reaches `9000` cannot enumerate or revoke paired devices, or silently switch the host's model. The standalone CLI fallback (`python -m src.api_server` or `uvicorn src.api_server:app`) exposes both routers on a single combined app for backwards compatibility.
+Splitting admin onto a loopback-only port means a LAN attacker who reaches `9000` cannot start pairing sessions, read pairing codes, enumerate/revoke paired devices, or silently switch the host's model. The standalone CLI fallback (`python run.py --api`) serves both routers on one combined **HTTPS** port; its admin routes remain protected by `_is_admin_request` (loopback or `API_KEY`). Direct `uvicorn src.api_server:app` without SSL flags is unsupported for LAN because the public API is HTTPS-only. TestClient / in-process tests still exercise the combined app directly.
 
 ## Quick Start
 
@@ -19,11 +19,11 @@ Splitting admin onto a loopback-only port means a LAN attacker who reaches `9000
 python run.py --api
 ```
 
-Server runs at `http://127.0.0.1:9000` (public surface). Loopback callers do not need credentials, which keeps local development simple.
+The public surface runs at `https://127.0.0.1:9000` with the host's persistent self-signed identity certificate; loopback callers do not need credentials, which keeps local development simple. The host identity lives at `%LOCALAPPDATA%\speechrecognition\host_identity.bin` (DPAPI-encrypted) on Windows or `$XDG_DATA_HOME/speechrecognition/host_identity.json` (mode 0600) on POSIX; `SRS_HOST_IDENTITY_PATH` overrides it for tests/tools. Never commit or copy the identity key. The admin surface stays loopback HTTP on `127.0.0.1:9001`.
 
 For LAN access, you have two options:
 
-1. **Recommended:** run the tray app on the host PC, enable **Host API Server**, then click **Pair New Device...** to mint a one-shot PIN. On each laptop, click **Connect to Host...** and enter the host endpoint and PIN. The laptop receives a long-lived bearer token automatically and stores it in `.selected_api_endpoint_token`. No `API_KEY` and no edits to `config.yaml` are required. See [Device pairing](#device-pairing) below.
+1. **Recommended:** run the tray app on the host PC, enable **Host API Server**, then click **Pair New Device...**, pick the role (Guest default / Owner) and click **Start**. On each phone/laptop, click **Connect to Host...** (or Android **Pair with host**), enter the `https://` host address, compare the matching code on both screens, tap **Codes match** on the client, then click **Allow** on the host. The client calls `GET /pair/me` before saving the token, pinned certificate and `host_id` (`.selected_api_endpoint_token`, `.selected_api_endpoint_cert`, `.selected_api_endpoint_host_id`). No `API_KEY` and no edits to `config.yaml` are required. See [Device pairing](#device-pairing) below.
 2. **Advanced / headless:** set `API_KEY` and bind a LAN address. Useful when there is no tray (server, CI, container).
 
 ```bash
@@ -36,6 +36,8 @@ export API_KEY=your-strong-token
 python run.py --api --host YOUR_LAN_IP --port 9000
 ```
 
+> **TLS note:** the public API is HTTPS-only. The `curl` examples for the public surface pass `-k` because the host uses a self-signed identity certificate; only use `-k` for local testing. Real clients must pin/verify the host certificate (the desktop client pins the cert PEM and `host_id`), never fall back to plaintext HTTP. Admin examples use loopback HTTP at `http://127.0.0.1:9001`.
+
 ## Public surface endpoints
 
 ### GET /health
@@ -45,7 +47,7 @@ inference probe. Local model weights are published as loaded only after a
 synthetic warm-up inference (and CUDA synchronization) succeeds.
 
 ```bash
-curl http://localhost:9000/health
+curl -k https://localhost:9000/health
 ```
 
 Response:
@@ -55,6 +57,7 @@ Response:
   "model": "parakeet",
   "model_loaded": true,
   "model_ready": true,
+  "host_id": "3f2a...64-hex",
   "inference": {"ready": true, "phase": "ready", "busy_seconds": 0.0, "degraded": false},
   "queue": {"accepting": true, "active": 0, "running": 0, "queued": 0, "oldest_age_seconds": 0.0},
   "available_models": ["parakeet", "canary", "cohere", "qwen", "granite", "moonshine"],
@@ -86,7 +89,7 @@ a later idle/resume or driver failure cannot stall inference.
 Transcribe audio. Compatible with Whisper ASR Webservice format.
 
 ```bash
-curl -X POST http://localhost:9000/asr \
+curl -k -X POST https://localhost:9000/asr \
   -F "file=@recording.wav" \
   -F "language=de" \
   -F "model=cohere"
@@ -233,7 +236,7 @@ OpenAI API-compatible endpoint.
 Uses the same admission, retry-ID header and transient 503 semantics as `/asr`.
 
 ```bash
-curl -X POST http://localhost:9000/v1/audio/transcriptions \
+curl -k -X POST https://localhost:9000/v1/audio/transcriptions \
   -F "file=@recording.wav" \
   -F "language=de" \
   -F "response_format=json"
@@ -271,8 +274,8 @@ hash dedupe) have no lookup ID and return **404**. `/client/text` jobs are not
 covered by this endpoint.
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:9000/asr/jobs/chunk-0001
+curl -k -H "Authorization: Bearer $TOKEN" \
+  https://localhost:9000/asr/jobs/chunk-0001
 ```
 
 Response:
@@ -309,8 +312,8 @@ same (1-128 characters, explicit header ID only; content-hash/no-header jobs
 and `/client/text` are not cancellable through this endpoint).
 
 ```bash
-curl -X POST -H "Authorization: Bearer $TOKEN" \
-  http://localhost:9000/asr/jobs/chunk-0001/cancel
+curl -k -X POST -H "Authorization: Bearer $TOKEN" \
+  https://localhost:9000/asr/jobs/chunk-0001/cancel
 ```
 
 Response:
@@ -348,7 +351,7 @@ and their per-device `allow_remote_host_output` approval; denied callers get
 before any key is pressed. API-key/loopback callers follow the master switch.
 
 ```bash
-curl -X POST http://localhost:9000/client/key \
+curl -k -X POST https://localhost:9000/client/key \
   -H "Authorization: Bearer <token>" \
   -F "key=backspace"
 ```
@@ -371,7 +374,7 @@ bearer, or loopback). The request body is capped at 64 KiB and each client IP
 is rate-limited to 10 calls per minute.
 
 ```bash
-curl -X POST http://YOUR_HOST_IP:9000/client/logs \
+curl -k -X POST https://YOUR_HOST_IP:9000/client/logs \
   -H "Authorization: Bearer $TOKEN" \
   -F "device_id=phone-1" \
   -F "device_name=Pixel" \
@@ -406,67 +409,191 @@ Logs are appended as JSON lines under `logs/phone_clients/<device_id>.jsonl`
 and quality metrics under `logs/phone_clients/<device_id>.quality.jsonl`. The
 dev helper `python -m src.phone_logs` prints them grouped by device.
 
-## Device pairing (public surface)
+## Device pairing (pairing v3, public HTTPS surface)
 
-Pairing is the recommended way to give a laptop access to the host's API without typing or pasting secrets. The flow uses two credentials:
+Pairing gives a phone/laptop access without typing or pasting secrets. The primary flow is **method 3: matching code + host Allow**:
 
-- **PIN** (bootstrap, single-use, ~2 min TTL, ~5 attempts, 12 hex chars). Shown by the host tray.
-- **Bearer token** (long-lived). Minted by the host, returned to the client exactly once, stored locally on the client. Only the SHA-256 hash is persisted on the host (`.paired_api_clients.json`, gitignored).
+- **Host identity:** the host keeps a persistent ECDSA P-256 self-signed X.509 certificate. `host_id` (and `spki_sha256`) is the lowercase hex SHA-256 of the DER SubjectPublicKeyInfo (SPKI), 64 hex characters, and is advertised on `GET /health`. Losing or replacing the identity file changes `host_id` and forces every client to Forget host and re-pair.
+- **Roles:** `guest` (default; transcribe only, `scopes: ["transcribe"]`) and `owner` (transcribe + remote host output allowed by default, `scopes: ["transcribe", "remote_output"]` while the per-device flag is true). The host operator picks the role when starting a session; admin `PATCH /pair/devices/{id}` can override the flag.
+- **SAS matching code:** 12 base32 characters shown as `XXXX-XXXX-XXXX` (60 bits, monospace on both screens). Both sides derive it from the session id, role, nonces, ephemeral P-256 SPKI keys and the host certificate SPKI. The client must compute it locally from the certificate it observed on the TLS connection; a code sent by the server is never trusted.
+- **Bearer token:** long-lived; returned by `/pair/complete` only after the client confirms the code AND the host operator clicks Allow. Only the SHA-256 hash is stored on the host in `.paired_api_clients.json` (store version 3, gitignored; legacy v1/v2 stores are refused wholesale, never rewritten on read, and old tokens are invalid).
+- **`/pair/me` confirmation:** every paired client must call `GET /pair/me` immediately after pairing (the desktop client does this before persisting anything). Devices start unconfirmed (`confirmed_at: null`); devices still unconfirmed 15 minutes after pairing are auto-revoked on the next bearer lookup, so `/health` and protected endpoints reject them.
 
-The desktop tray drives the flow end to end: **Pair New Device...** on the host, **Connect to Host...** on the laptop. The endpoints below are documented for completeness; most users never call them by hand.
+One active session exists at a time; starting a new session cancels the previous live one (`pair_cancelled`). Session TTL is 120 seconds from creation. Terminal sessions are retained in memory for ~5 minutes after expiry/finish so clients receive `pair_expired`/`pair_cancelled`/`pair_denied`, and a repeated approved poll returns the same token response.
+
+### SAS code formula (exact, language-neutral)
+
+All binary values on the wire are canonical base64url **without padding** (`-` `_`, no `=`). `session_id` is 32 lowercase hex chars; nonces are 16 random bytes; ephemeral public keys are DER SubjectPublicKeyInfo (P-256) bytes.
+
+```
+b64(x) = base64url_no_padding(x)
+material = "voxnote-pair-v1\n"
+         + session_id + "\n"
+         + role + "\n"                 # "guest" or "owner"
+         + b64(phone_nonce) + "\n"
+         + b64(host_nonce) + "\n"
+         + b64(phone_eph_spki_der) + "\n"
+         + b64(host_eph_spki_der) + "\n"
+         + b64(host_spki_der)          # certificate SubjectPublicKeyInfo DER
+digest = SHA-256(UTF-8(material))
+code_chars = base32_rfc4648_uppercase(digest[0:8])[:12]   # A-Z, 2-7
+code = code_chars[0:4] + "-" + code_chars[4:8] + "-" + code_chars[8:12]
+```
+
+The nonce/ephemeral strings are hashed verbatim as transmitted on the wire; padded or non-canonical input is rejected with 400 `pair_invalid_claim`.
+
+### POST /pair/begin
+
+Public (no auth). Binds one requester's ephemeral ECDH claim to the active `created` session. Per-IP rate limit 10/min -> `429`.
+
+Request:
+```json
+{"device_name": "Pixel", "platform": "android", "phone_nonce": "<b64url 16B>", "phone_eph_pub": "<b64url SPKI DER>"}
+```
+`device_name` is non-empty, max 64 chars; `platform` is one of `android`, `ios`, `windows`, `macos`, `linux`, `unknown`. The key must be an EC P-256 DER SPKI.
+
+```bash
+curl -k -X POST https://YOUR_HOST_IP:9000/pair/begin \
+  -H "Content-Type: application/json" \
+  -d '{"device_name":"Pixel","platform":"android","phone_nonce":"...","phone_eph_pub":"..."}'
+```
+
+Response 200:
+```json
+{
+  "session_id": "<32 hex>",
+  "claim_token": "<b64url 32B>",
+  "role": "guest",
+  "host_id": "<64 hex>",
+  "host_nonce": "<b64url 16B>",
+  "host_eph_pub": "<b64url SPKI DER>"
+}
+```
+The client compares the returned `host_id` with the SHA-256 SPKI hash of the certificate it observed on the TLS connection and rejects a mismatch (`pair_host_id_mismatch`). Errors: `409 pair_no_session`, `409 pair_session_claimed` (a second begin while the session is already claimed), `410 pair_expired`, `400 pair_invalid_claim`.
+
+### POST /pair/complete (two modes, no auth)
+
+Bodies on `/pair/begin` and `/pair/complete` are parsed manually as JSON objects; malformed/non-object input returns structured `detail: {"code": ..., "message": ...}` (legacy PIN errors keep string `detail`).
+
+**Mode A (method 3):** body `{"session_id": "...", "claim_token": "<b64url 32B>"}`.
+
+- Wrong/missing `claim_token` -> `403 pair_invalid_claim` (constant-time compare, does not reveal session existence).
+- The first valid call sets `phone_confirmed=true` and state `phone_confirmed` (requires state `claimed`; otherwise `409 pair_not_claimed` / `pair_invalid_claim`).
+- While the host operator has not decided: `200 {"status": "pending", "session_id": "...", "role": "guest"}`. Clients poll about every 0.75-1s (up to ~120s despite slight clock skew; the host rejects after expiry).
+- Operator denied -> `403 pair_denied`. Session cancelled -> `403 pair_cancelled`. Expired -> `410 pair_expired`.
+- Operator allowed -> device created once, session `consumed`, response `200`:
+```json
+{
+  "status": "approved",
+  "device_id": "<32 hex>",
+  "token": "<b64url 32B>",
+  "name": "Pixel",
+  "role": "guest",
+  "host_id": "<64 hex>"
+}
+```
+Repeating the poll with the same `claim_token` after `consumed` returns the same response (token retained until the session is purged, ~5 min after expiry) so a lost response does not force a re-pair.
+
+**Mode B (hidden legacy PIN fallback):** body `{"pin": "...", "device_name": "..."}` (+ optional `session_id`), accepted **only while the shared session is still in state `created`** (never claimed by method 3; a claimed session rejects PIN completion with `409 pair_invalid_claim`). It works over HTTPS only and adds `role` and `host_id` to the existing response shape:
+```json
+{"device_id": "...", "token": "...", "name": "alice-laptop", "role": "guest", "host_id": "<64 hex>"}
+```
+The legacy PIN is never displayed by the method 3 host dialog and is kept only for headless setups.
+
+### GET /pair/me (paired device bearer only)
+
+Requires a paired-device bearer token (API_KEY/loopback callers get `403 {"detail":{"code":"device_token_required",...}}`; invalid/revoked tokens get 401). Response 200:
+```json
+{
+  "device_id": "...",
+  "name": "Pixel",
+  "role": "guest",
+  "scopes": ["transcribe"],
+  "host_id": "<64 hex>",
+  "spki_sha256": "<64 hex>",
+  "remote_output_allowed": false
+}
+```
+`scopes` is `["transcribe"]` plus `"remote_output"` when the per-device `allow_remote_host_output` flag is true (an owner device defaults true). `remote_output_allowed` reflects only the per-device flag; the host-wide master switch AND is reflected by `/health`. The first successful call sets and persists `confirmed_at`; a client must not persist a token/PIN if this call fails.
+
+### Pairing error codes
+
+| HTTP | detail.code | Meaning |
+|---|---|---|
+| 409 | `pair_no_session` | No active session to claim (or session finished/cancelled). |
+| 409 | `pair_session_claimed` | Session already claimed by another client. |
+| 410 | `pair_expired` | Session TTL elapsed. |
+| 400 / 403 | `pair_invalid_claim` | Invalid begin payload (400) or wrong/missing claim token/claimed-session PIN use (403). |
+| 409 | `pair_not_claimed` | `/pair/complete` SAS poll on a `created` (unclaimed) session. |
+| 409 | `pair_not_confirmed` | Host tried to Allow before the client confirmed the code. |
+| 403 | `pair_denied` | Host operator denied the request. |
+| 403 | `pair_cancelled` | Session was cancelled/restarted. |
+| 403 | `device_token_required` | `/pair/me` called with API_KEY or loopback instead of a device bearer. |
+
+### Client pin files (desktop)
+
+After pairing, the desktop client stores `.selected_api_endpoint_token` (bearer token), `.selected_api_endpoint_cert` (host certificate PEM) and `.selected_api_endpoint_host_id` (64-hex `host_id`), plus URL/port/fallbacks, under the project root; all are gitignored `.selected_*` files. Every request and health probe uses an SSLContext trusting only the pinned certificate (`check_hostname=False`, no system CA trust). Missing/invalid pin, certificate/id mismatch or any persisted `http://` URL fails closed with a "Forget host and re-pair" error; Disconnect from Host clears all three files together.
+
+## Admin surface endpoints (loopback only)
+
+These endpoints are bound to `127.0.0.1:admin_port` (default `9001`). Only processes on the host machine can reach them.
 
 ### POST /pair/start
 
-Mint a fresh PIN. **Host / admin only:** loopback callers and callers presenting the `API_KEY` bearer token are allowed; remote LAN clients are rejected with `403`. This prevents an attacker on the LAN from minting their own PIN. Also per-IP rate-limited at 5 mints per 60s (returns `429` with a `Retry-After` header).
+Start a fresh pairing session (state `created`), cancelling any previous live session. **Admin only** (loopback or `API_KEY` bearer); per-IP rate-limited at 5 mints per 60s (`429` + `Retry-After`). Body (optional): `{"role": "guest"|"owner", "name_hint": "..."}`; role defaults to `guest`.
 
 ```bash
-# Called by the host tray automatically; equivalent curl from the host:
-curl -X POST http://127.0.0.1:9000/pair/start \
+curl -X POST http://127.0.0.1:9001/pair/start \
   -H "Content-Type: application/json" \
-  -d '{"name_hint": "alice-laptop"}'
+  -d '{"role": "guest", "name_hint": "alice-laptop"}'
 ```
 
 Response:
 ```json
 {
   "session_id": "9f1c...e2",
+  "role": "guest",
   "pin": "A3F1B9E02C7D",
   "expires_at": 1717612345.0,
   "expires_in": 120,
   "max_attempts": 5
 }
 ```
+`pin` remains only for the hidden legacy fallback; the method 3 host dialog never displays or logs it. Session ids, claim tokens and codes are never logged (request-log middleware redacts `/pair/session/{id}` to `/pair/session/<redacted>`).
 
-The `pin` field is returned once and never re-disclosed. `name_hint` is cosmetic. `session_id` is also returned for API backwards compatibility and is not part of the tray UX; the host tray only displays the PIN.
+### GET /pair/session/{session_id}
 
-### POST /pair/complete
-
-Submit the PIN and receive a long-lived bearer token. Remote-accessible on purpose so the new client can call it directly. Without a valid active PIN the endpoint rejects every request.
-
-```bash
-curl -X POST http://YOUR_HOST_IP:9000/pair/complete \
-  -H "Content-Type: application/json" \
-  -d '{"pin": "A3F1B9E02C7D", "device_name": "alice-laptop"}'
-```
-
-Response:
+**Admin only.** Returns the current session status:
 ```json
 {
-  "device_id": "ab12...",
-  "token": "Q1cT...long-url-safe-token",
-  "name": "alice-laptop"
+  "session_id": "...",
+  "state": "claimed",
+  "role": "guest",
+  "device_name": "Pixel",
+  "platform": "android",
+  "source_ip": "192.0.2.7",
+  "code": "ABCD-EFGH-JK23",
+  "phone_confirmed": false,
+  "expires_in": 83
 }
 ```
+`code` is `XXXX-XXXX-XXXX` once claimed, otherwise `null` (never shown before `claimed`). Unknown session -> `404`; expired -> `410`.
 
-The client must store `token` locally (the desktop client writes it to `.selected_api_endpoint_token` automatically) and present it on every subsequent request as `Authorization: Bearer <token>`. The server only keeps the SHA-256 hash of the token. Direct API clients may still include `session_id` for backwards compatibility, but the tray pairing flow uses the PIN-only payload above.
+### POST /pair/session/{session_id}/decision
 
-## Admin surface endpoints (loopback only)
+**Admin only.** Body `{"allow": true|false}`:
+- deny -> state `denied`; phone poll receives `403 pair_denied`.
+- allow requires `phone_confirmed` (else `409 pair_not_confirmed`) -> state `approved`; the next `/pair/complete` poll mints the device/token.
 
-These endpoints are bound to `127.0.0.1:admin_port` (default `9001`). Only processes on the host machine can reach them.
+```bash
+curl -X POST http://127.0.0.1:9001/pair/session/9f1c.../decision \
+  -H "Content-Type: application/json" \
+  -d '{"allow": true}'
+```
 
 ### GET /pair/devices
 
-List paired devices. **Admin only** (`API_KEY` bearer or loopback). Token hashes are never returned.
+List paired devices. **Admin only** (`API_KEY` bearer or loopback). Token hashes are never returned. Each device includes `device_id`, `name`, `role`, `platform`, `paired_at`, `last_used`, `confirmed_at`, `allow_remote_host_output`, `revoked`, `revoked_at` (never token material).
 
 ```bash
 curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:9001/pair/devices
@@ -474,7 +601,7 @@ curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:9001/pair/devices
 
 ### PATCH /pair/devices/{device_id}
 
-Approve or deny remote typing (host-side paste) for one paired device. **Admin only**. New devices start denied. Remote output for a paired device requires **both** the host-wide master switch (`api_host.allow_remote_host_output`) and this per-device approval; the device's next `GET /health` immediately reflects the combined result via `remote_output_allowed` and `text_delivery_supported`.
+Approve or deny remote typing (host-side paste) for one paired device. **Admin only**. New devices default from their pairing role: `owner` sets the per-device flag `true`, `guest` sets it `false`; this endpoint can override either. Remote output for a paired device requires **both** the host-wide master switch (`api_host.allow_remote_host_output`) and this per-device flag; the device's next `GET /health` immediately reflects the combined result via `remote_output_allowed` and `text_delivery_supported`.
 
 ```bash
 curl -X PATCH -H "Authorization: Bearer $API_KEY" \
@@ -535,19 +662,19 @@ Response:
 
 ## Authentication
 
-Public surface (`/health`, `/asr`, `/v1/audio/transcriptions`, `/asr/jobs/{request_id}`, `/asr/jobs/{request_id}/cancel`, `/client/text`, `/pair/start`, `/pair/complete`) accepts any of the following:
+The public surface is **HTTPS-only** (`/health`, `/asr`, `/v1/audio/transcriptions`, `/asr/jobs/{request_id}`, `/asr/jobs/{request_id}/cancel`, `/client/text`, `/client/key`, `/client/logs`, `/pair/begin`, `/pair/complete`, `/pair/me`). Protected endpoints accept any of the following:
 
-1. A **paired-device bearer token**. This is the normal LAN path. Tokens are minted by [device pairing](#device-pairing) from the tray and presented as `Authorization: Bearer <token>`.
+1. A **paired-device bearer token**. This is the normal LAN path. Tokens are minted by [device pairing](#device-pairing) and presented as `Authorization: Bearer <token>`. `/pair/me` requires this credential specifically.
 2. The **`API_KEY` bearer token**, when one is configured. This is the advanced / headless fallback for hosts without a tray UI.
 3. An **unauthenticated loopback caller**, when no `API_KEY` is set. This keeps local development frictionless.
 
-Admin surface (`/pair/devices`, `/model/switch`) requires admin access: loopback caller, or `API_KEY` bearer.
+Admin surface (`POST /pair/start`, `/pair/session/{id}`, `/pair/session/{id}/decision`, `/pair/devices`, `/model/switch`) requires admin access on the loopback admin port: loopback caller, or `API_KEY` bearer. On the standalone combined HTTPS fallback app those admin routes stay protected by the same loopback-or-`API_KEY` check.
 
-`GET /health` is public. With a valid paired-device bearer, `remote_output_allowed` and `text_delivery_supported` require **both** the host-wide master switch (`api_host.allow_remote_host_output`) and that device's approval flag. A valid `API_KEY` bearer sees the host-wide flag. No-bearer callers receive the model/capability payload with both fields `false`. An invalid or revoked bearer token gets `401` (so clients can detect a lost/revoked pairing instead of seeing a healthy host).
+`GET /health` is public and includes `host_id`. With a valid paired-device bearer, `remote_output_allowed` and `text_delivery_supported` require **both** the host-wide master switch (`api_host.allow_remote_host_output`) and that device's approval flag. A valid `API_KEY` bearer sees the host-wide flag. No-bearer callers receive the model/capability payload with both fields `false`. An invalid or revoked bearer token gets `401` (so clients can detect a lost/revoked pairing instead of seeing a healthy host). Unconfirmed devices older than 15 minutes are swept/revoked on every bearer lookup, including `/health`.
 
 Non-loopback callers without a paired token and without a matching `API_KEY` are rejected with `401`.
 
-`/health` is always public so monitoring scripts can poll it without credentials. `/pair/start` requires admin access (loopback or `API_KEY`) and is per-IP rate-limited at 5 mints per 60s; `/pair/complete` is intentionally remote-accessible so the laptop can finish pairing, but it refuses to mint a token without a valid active PIN.
+`/health` is always public so monitoring scripts can poll it without credentials. `/pair/start` is on the admin router only (loopback or `API_KEY`, per-IP rate-limited at 5 mints per 60s). `/pair/begin` is public and per-IP rate-limited at 10/min; `/pair/complete` is intentionally public so the client can finish pairing, but it only mints a token after both the client's "Codes match" and the host operator's Allow (or the hidden legacy PIN while the session is still `created`).
 
 To set `API_KEY` (only needed for headless / admin use):
 
@@ -562,18 +689,20 @@ export API_KEY=your-secret-key
 Then include the header in requests:
 
 ```bash
-curl -H "Authorization: Bearer your-secret-key" http://localhost:9000/health
+curl -k -H "Authorization: Bearer your-secret-key" https://localhost:9000/health
 ```
 
-Never commit `API_KEY` or any paired token to `config.yaml`. The on-disk pairing store (`.paired_api_clients.json`) and the client-side token file (`.selected_api_endpoint_token`) are gitignored.
+Never commit `API_KEY` or any paired token to `config.yaml`. The on-disk pairing store (`.paired_api_clients.json`) and the client-side token/pin files (`.selected_api_endpoint_token`, `.selected_api_endpoint_cert`, `.selected_api_endpoint_host_id`) are gitignored.
 
 ## Android Keyboard Integration
 
 Use with a custom Android keyboard or other LAN client:
 
-1. On the host PC, enable **Host API Server** in the tray and click **Pair New Device...** to mint a PIN.
-2. In the Android client, set the server URL to `http://YOUR_PC_IP:9000`, select the model and language, then submit the PIN to `POST /pair/complete` once. Persist the returned token and send it as `Authorization: Bearer <token>` on every subsequent `/asr` request.
+1. On the host PC, enable **Host API Server** in the tray, click **Pair New Device...**, pick the role (Guest default / Owner) and click **Start**.
+2. In the Android client, enter the host `https://YOUR_PC_IP:9000` address. Generate a P-256 ephemeral key + nonce, call `POST /pair/begin`, validate the returned `host_id` against the TLS certificate SPKI, and compute the matching code locally with the formula above. Show it in monospace; when the user taps **Codes match**, poll `POST /pair/complete` with `{session_id, claim_token}` until the host operator clicks Allow. On `approved`, call `GET /pair/me` with the new token to confirm the device (unconfirmed devices expire after 15 minutes), pin the host certificate/`host_id`, persist the token, and send `Authorization: Bearer <token>` on subsequent `/asr` requests.
 3. Press the microphone button to record and transcribe. The transcription uses whichever model is currently selected on the host's tray.
+
+The hidden legacy PIN fallback (`POST /pair/complete` with `pin`) is only for headless/older flows while the session is still in state `created`; it is refused after a method 3 claim.
 
 ## Firewall
 

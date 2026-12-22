@@ -13,9 +13,19 @@ from fastapi.testclient import TestClient
 
 from src import api_server
 from src.asr_queue import AsrQueueFull
+from src.host_identity import generate_host_identity
+from src.host_pin import clear_host_pin, save_host_pin
 from src.main import Application
-from src.models.api_endpoint import APIEndpointAdapter, OUTPUT_DESTINATION_HEADER, PREVIEW_HEADER, REQUEST_ID_HEADER
+from src.models.api_endpoint import (
+    APIEndpointAdapter,
+    APIEndpointError,
+    OUTPUT_DESTINATION_HEADER,
+    PREVIEW_HEADER,
+    REQUEST_ID_HEADER,
+)
 from src.remote_text import deliver_pending_text, list_pending_text, save_pending_text
+
+_TEST_IDENTITY = generate_host_identity()
 
 
 @pytest.fixture
@@ -225,10 +235,20 @@ def test_remote_adapter_preview_never_sends_host_paste_header():
 
 
 def endpoint():
-    return {"url": "http://host", "port": 9000, "token": "do-not-store-token"}
+    return {"url": "https://host", "port": 9000, "token": "do-not-store-token"}
+
+
+def _write_pin(root):
+    return save_host_pin(
+        root,
+        endpoint()["token"],
+        _TEST_IDENTITY.cert_pem,
+        _TEST_IDENTITY.host_id,
+    )
 
 
 def test_pending_text_is_retained_on_failure_and_id_reused_until_ack(tmp_path):
+    _write_pin(tmp_path)
     path = save_pending_text(tmp_path, "recognized words", "parakeet", endpoint())
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert endpoint()["token"] not in path.read_text(encoding="utf-8")
@@ -244,11 +264,46 @@ def test_pending_text_is_retained_on_failure_and_id_reused_until_ack(tmp_path):
 
 
 def test_pending_text_never_silently_moves_to_a_different_host(tmp_path):
+    _write_pin(tmp_path)
     path = save_pending_text(tmp_path, "private dictation", "parakeet", endpoint())
     with patch.object(APIEndpointAdapter, "_request") as request, pytest.raises(ValueError):
-        deliver_pending_text(path, dict(endpoint(), url="http://other-host"))
+        deliver_pending_text(path, dict(endpoint(), url="https://other-host"))
     assert path.exists()
     request.assert_not_called()
+
+
+def test_pending_text_requires_pin_before_sending_token(tmp_path):
+    path = save_pending_text(tmp_path, "secret words", "parakeet", endpoint())
+    clear_host_pin(tmp_path)
+    with patch.object(APIEndpointAdapter, "_request") as request, pytest.raises(APIEndpointError) as exc_info:
+        deliver_pending_text(path, endpoint())
+    assert "re-pair" in str(exc_info.value).lower()
+    request.assert_not_called()
+    assert path.exists()
+
+
+def test_pending_text_rejects_http_urls(tmp_path):
+    with pytest.raises(ValueError) as exc_info:
+        save_pending_text(
+            tmp_path,
+            "secret words",
+            "parakeet",
+            dict(endpoint(), url="http://host"),
+        )
+    assert "https" in str(exc_info.value).lower()
+    assert list_pending_text(tmp_path) == []
+
+
+def test_pending_text_delivery_rejects_http_url_before_request(tmp_path, monkeypatch):
+    _write_pin(tmp_path)
+    path = save_pending_text(tmp_path, "secret words", "parakeet", endpoint())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["base_url"] = "http://host:9000"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with patch.object(APIEndpointAdapter, "_request") as request, pytest.raises(ValueError):
+        deliver_pending_text(path, dict(endpoint(), url="http://host"))
+    request.assert_not_called()
+    assert path.exists()
 
 
 def test_pending_text_order_and_application_storage_do_not_switch_models(tmp_path):
@@ -268,3 +323,17 @@ def test_pending_text_order_and_application_storage_do_not_switch_models(tmp_pat
     assert app._outbox_wake.is_set()
     app.transcription.transcribe.assert_not_called()
     app.transcription.switch_model.assert_not_called()
+
+def test_pending_text_requires_token(tmp_path):
+    save_host_pin(tmp_path, "", _TEST_IDENTITY.cert_pem, _TEST_IDENTITY.host_id)
+    path = save_pending_text(
+        tmp_path, "secret words", "parakeet", dict(endpoint(), token="")
+    )
+    with patch.object(APIEndpointAdapter, "_request") as request, pytest.raises(
+        APIEndpointError
+    ) as exc_info:
+        deliver_pending_text(path, dict(endpoint(), token=""))
+    assert "token" in str(exc_info.value).lower()
+    assert "re-pair" in str(exc_info.value).lower()
+    request.assert_not_called()
+    assert path.exists()
