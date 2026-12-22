@@ -188,7 +188,7 @@ The app appears in the system tray. Models are downloaded automatically on first
 
 ## Usage
 
-1. Press the configured hotkey, default `Ctrl+Shift+Y`, to start recording.
+1. Press the configured hotkey, default `Ctrl+Alt+F9`, to start recording (change it from tray -> **Hotkeys...** -> **Capture**).
 2. Speak clearly into the selected microphone.
 3. Press the hotkey again or wait for silence detection in batch mode.
 4. The transcription is pasted into the active app and saved in local history.
@@ -272,13 +272,14 @@ stay free for other apps. `Ctrl+Space` works as a PTT chord, but Windows often
 uses it to switch input languages and many IDEs use it for completion: rebind
 the Windows shortcut or choose another combination, and do not run two
 dictation apps that both listen for it. `Ctrl+Shift+Y` also opens the
-Bitwarden extension. A useful alternative is **Ctrl+Alt+F9** (avoid
-`Ctrl+Shift+X`: VS Code uses it for the Extensions view); consider clearing
-AltGr/`Ctrl+<` alternatives,
-which can conflict with European keyboard input or layout-specific keys.
-These are suggestions, not automatic changes to saved bindings. Bitwarden's
-shortcut can instead be changed/cleared at `chrome://extensions/shortcuts` or
-`edge://extensions/shortcuts` under **Activate the extension**.
+Bitwarden extension, so the default is now **Ctrl+Alt+F9** (avoid
+`Ctrl+Shift+X`: VS Code uses it for the Extensions view). Bare `AltGr` can be
+captured and works as a clean tap (holding it while typing special characters
+does not toggle), while `Ctrl+<` is layout-specific; capture your own binding
+if it does not suit your keyboard. These are suggestions, not automatic changes
+to saved bindings. Bitwarden's shortcut can instead be changed/cleared at
+`chrome://extensions/shortcuts` or `edge://extensions/shortcuts` under
+**Activate the extension**.
 
 With streaming output **off**, a visible island still provides best-effort
 display-only previews: short audio slices, at most one inference at a time,

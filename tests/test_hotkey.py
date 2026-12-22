@@ -608,6 +608,46 @@ def test_capture_combo_modifiers_only_returns_none(hotkey_module, fake_keyboard)
     assert hotkey_module.capture_combo(timeout=5.0) is None
 
 
+def test_capture_combo_bare_altgr(hotkey_module, fake_keyboard):
+    """A bare AltGr tap (with Windows' phantom Ctrl) captures as alt_gr."""
+    _capture_events(
+        hotkey_module,
+        fake_keyboard,
+        [
+            ("down", "left ctrl"),
+            ("down", "alt gr"),
+            ("up", "alt gr"),
+            ("up", "left ctrl"),
+        ],
+    )
+    assert hotkey_module.capture_combo(timeout=5.0) == "alt_gr"
+
+
+def test_capture_combo_bare_right_alt_alias(hotkey_module, fake_keyboard):
+    _capture_events(
+        hotkey_module,
+        fake_keyboard,
+        [("down", "right alt"), ("up", "right alt")],
+    )
+    assert hotkey_module.capture_combo(timeout=5.0) == "alt_gr"
+
+
+def test_capture_combo_altgr_plus_key_is_not_bare_altgr(
+    hotkey_module, fake_keyboard
+):
+    _capture_events(
+        hotkey_module,
+        fake_keyboard,
+        [
+            ("down", "alt gr"),
+            ("down", "q"),
+            ("up", "q"),
+            ("up", "alt gr"),
+        ],
+    )
+    assert hotkey_module.capture_combo(timeout=5.0) == "alt+q"
+
+
 def test_capture_combo_timeout_returns_none(hotkey_module, fake_keyboard):
     _capture_events(hotkey_module, fake_keyboard, [])
     assert hotkey_module.capture_combo(timeout=0.05) is None

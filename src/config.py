@@ -121,9 +121,10 @@ class AppConfig:
 
 @dataclass
 class HotkeyConfig:
-    combo: str = "ctrl+shift+y"
-    combo2: str = "f13"
-    combo3: Optional[str] = "f13"
+    # Ctrl+Alt+F9 avoids common browser/Bitwarden bindings such as Ctrl+Shift+Y.
+    combo: str = "ctrl+alt+f9"
+    combo2: str = ""
+    combo3: Optional[str] = ""
     # Push-to-talk: hold to record, release to stop. Empty/None = off.
     ptt_combo: Optional[str] = None
 

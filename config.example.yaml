@@ -12,15 +12,16 @@ app:
 
 # Hotkey configuration
 hotkey:
-  # Primary hotkey to toggle recording
+  # Primary hotkey to toggle recording. Capture it from tray -> Hotkeys...
   # Supported modifiers: ctrl, alt, shift, win
-  # Examples: "ctrl+shift+y", "ctrl+alt+space", "f13"
-  combo: "ctrl+shift+y"
-  # Secondary hotkey (optional) - single keys like "f13" work well
-  # Examples: "alt_gr" (right Alt key), "f13", "page down"
-  # Note: avoid "alt_gr" on European keyboards as it conflicts with special chars
+  # Default avoids browser/Bitwarden bindings like Ctrl+Shift+Y.
+  # Examples: "ctrl+alt+f9", "ctrl+alt+space", "ctrl+shift+space", "alt_gr"
+  combo: "ctrl+alt+f9"
+  # Secondary hotkey (optional). Capture it from tray -> Hotkeys...
+  # Examples: "alt_gr" (bare right Alt key), "page down", "f9"
+  # Note: "alt_gr" is tap-detected, so holding it while typing special chars does not toggle.
   combo2: "alt_gr"
-  # Configurable via tray menu
+  # Configurable via tray menu (Ctrl+< is layout-specific; capture your own if needed)
   combo3: "ctrl+<"
   # Push-to-talk hotkey (optional, off by default): hold to record,
   # release to stop. Also configurable via tray menu.

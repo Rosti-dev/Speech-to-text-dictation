@@ -139,7 +139,7 @@ def _symbol_candidates(token: str) -> List[str]:
     """Return a list of backend candidates to try for a non-modifier token.
 
     The first entry is the token as-given (lowercased, whitespace-normalized)
-    so that well-known names like ``f13`` still work unchanged. Additional
+    so that well-known names like ``f9`` still work unchanged. Additional
     fallbacks are appended for symbols whose name varies by layout. The
     fallbacks are tried in the order listed, but only after the literal
     token has been tried and failed.
@@ -309,26 +309,50 @@ def capture_combo(timeout: float = CAPTURE_TIMEOUT_SECONDS) -> Optional[str]:
     pressed_order: List[str] = []
     pressed_set = set()
     finished = {"done": False, "cancelled": False}
+    altgr_state = {"active": False, "clean": False}
+    override = {"combo": None}
 
     def _on_event(event: Any) -> None:
         try:
             kind = getattr(event, "event_type", "")
-            name = _capture_base_name(str(getattr(event, "name", "") or ""))
+            raw_name = " ".join(
+                str(getattr(event, "name", "") or "").strip().lower().split()
+            )
+            name = _capture_base_name(raw_name)
         except Exception:
             return
         if not name:
             return
+        is_altgr = raw_name in _ALTGR_KEY_NAMES
         if kind == "down":
-            if name == "esc":
+            if raw_name == "esc" or name == "esc":
                 # Escape cancels capture (it is never a hotkey here).
                 finished["cancelled"] = True
                 finished["done"] = True
                 return
+            if is_altgr:
+                altgr_state["active"] = True
+                altgr_state["clean"] = True
+            elif altgr_state["active"] and name not in _CAPTURE_MODIFIERS:
+                altgr_state["clean"] = False
             if name not in pressed_set:
                 pressed_set.add(name)
                 pressed_order.append(name)
         elif kind == "up":
             pressed_set.discard(name)
+            if is_altgr:
+                clean = altgr_state["active"] and altgr_state["clean"]
+                altgr_state["active"] = False
+                altgr_state["clean"] = False
+                # A clean bare AltGr tap (only AltGr plus its phantom
+                # Ctrl/Alt modifiers) is itself a valid hotkey: the
+                # clean-tap detector supports "alt gr".
+                if clean and not any(
+                    p not in _CAPTURE_MODIFIERS for p in pressed_order
+                ):
+                    override["combo"] = "alt_gr"
+                    finished["done"] = True
+                    return
             # A released trigger key completes the chord: at that point
             # the user has pressed everything they intend (modifiers
             # are normally still held or were tapped first).
@@ -356,16 +380,19 @@ def capture_combo(timeout: float = CAPTURE_TIMEOUT_SECONDS) -> Optional[str]:
 
     if finished["cancelled"]:
         return None
-    trigger = [p for p in pressed_order if p not in _CAPTURE_MODIFIERS]
-    if not trigger:
-        return None
-    modifiers = [p for p in pressed_order if p in _CAPTURE_MODIFIERS]
-    modifiers.sort(key=lambda m: _CAPTURE_MODIFIER_ORDER.index(m)
-                   if m in _CAPTURE_MODIFIER_ORDER else 99)
-    # De-dupe while keeping order (a modifier tapped twice, ...).
-    ordered_modifiers = list(dict.fromkeys(modifiers))
-    parts = ordered_modifiers + trigger
-    combo = "+".join(parts)
+    if override["combo"]:
+        combo = override["combo"]
+    else:
+        trigger = [p for p in pressed_order if p not in _CAPTURE_MODIFIERS]
+        if not trigger:
+            return None
+        modifiers = [p for p in pressed_order if p in _CAPTURE_MODIFIERS]
+        modifiers.sort(key=lambda m: _CAPTURE_MODIFIER_ORDER.index(m)
+                       if m in _CAPTURE_MODIFIER_ORDER else 99)
+        # De-dupe while keeping order (a modifier tapped twice, ...).
+        ordered_modifiers = list(dict.fromkeys(modifiers))
+        parts = ordered_modifiers + trigger
+        combo = "+".join(parts)
     # Sanity: the captured combo must resolve to a backend candidate,
     # otherwise it could never register.
     if not _combo_candidates(combo):
@@ -697,32 +724,50 @@ class HotkeyManager:
             )
         return False, "", None
 
+    def _on_altgr_tap_event(self, event: Any) -> None:
+        """Dispatch one global keyboard event to the AltGr tap detector.
+
+        Registered via ``keyboard.hook`` (not ``keyboard.on_press`` /
+        ``keyboard.on_release``): those wrappers return True for the opposite
+        event type, which makes the ``keyboard`` library stop invoking every
+        later handler.  That starved the hotkey-capture hook (and any other
+        hook added after registration), so the Capture dialog saw no keys
+        whenever bare ``alt_gr`` was one of the active hotkeys.  Returning
+        None keeps the handler chain alive while still observing every event.
+        """
+        kind = getattr(event, "event_type", "")
+        if kind == "down":
+            self._on_global_key_press(event)
+        elif kind == "up":
+            self._on_global_key_release(event)
+        return None
+
     def _register_altgr_tap(self) -> Tuple[bool, str, Optional[Callable[[], None]]]:
         """Register the bare "alt gr" hotkey as a clean-tap detector.
 
-        Hooks global key press/release events and fires the toggle only
-        when AltGr is pressed and released with no real (non-modifier)
-        key pressed in between, within ``_ALTGR_TAP_MAX_SECONDS``.
+        Hooks global keyboard events and fires the toggle only when AltGr is
+        pressed and released with no real (non-modifier) key pressed in
+        between, within ``_ALTGR_TAP_MAX_SECONDS``.  Uses a single
+        ``keyboard.hook`` handler that returns None so other hooks (hotkey
+        capture, etc.) keep receiving events.
 
         Returns (success, backend_combo_used, removal_handle) matching the
-        ``_register_combo`` contract; the removal handle unhooks both global
-        listeners so the existing unregister/re-register machinery keeps
+        ``_register_combo`` contract; the removal handle unhooks the global
+        listener so the existing unregister/re-register machinery keeps
         working unchanged.
         """
         try:
-            press_hook = keyboard.on_press(self._on_global_key_press)
-            release_hook = keyboard.on_release(self._on_global_key_release)
+            tap_hook = keyboard.hook(self._on_altgr_tap_event)
         except Exception as e:
-            logger.error("Failed to register alt gr tap hooks: %s", e)
+            logger.error("Failed to register alt gr tap hook: %s", e)
             return False, "", None
 
         def _remove() -> None:
-            for hook in (press_hook, release_hook):
-                try:
-                    if hook is not None:
-                        keyboard.unhook(hook)
-                except Exception:
-                    logger.debug("alt gr tap unhook failed", exc_info=True)
+            try:
+                if tap_hook is not None:
+                    keyboard.unhook(tap_hook)
+            except Exception:
+                logger.debug("alt gr tap unhook failed", exc_info=True)
 
         return True, f"{_ALTGR_CANONICAL} (tap)", _remove
 

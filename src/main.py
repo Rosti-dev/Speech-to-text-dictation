@@ -497,7 +497,7 @@ class Application:
         # Build hotkey combos list
         self.config.hotkey.combo = (
             self._load_persisted("hotkey1", self.config.hotkey.combo or "")
-            or "ctrl+shift+y"
+            or "ctrl+alt+f9"
         )
         self.config.hotkey.combo2 = self._load_persisted(
             "hotkey2", self.config.hotkey.combo2 or ""
@@ -4291,7 +4291,7 @@ class Application:
         if not result["save"]:
             return
 
-        self.config.hotkey.combo = (values["hotkey1"] or "").strip() or "ctrl+shift+y"
+        self.config.hotkey.combo = (values["hotkey1"] or "").strip() or "ctrl+alt+f9"
         self.config.hotkey.combo2 = (values["hotkey2"] or "").strip()
         self.config.hotkey.combo3 = (values["hotkey3"] or "").strip()
         self.config.hotkey.ptt_combo = (values["hotkey_ptt"] or "").strip() or None
@@ -4326,7 +4326,7 @@ class Application:
 
         text = (combo or "").strip()
         if not text:
-            return None if allow_empty else "Enter a combination like ctrl+shift+y."
+            return None if allow_empty else "Enter a combination like ctrl+alt+f9."
         candidates = hotkey_mod._combo_candidates(text)
         if not candidates or not any(c.strip() for c in candidates):
             return f"'{text}' is not a usable hotkey on this layout."

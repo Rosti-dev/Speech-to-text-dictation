@@ -19,12 +19,12 @@ import src.hotkey as hotkey_mod
 from src.hotkey import HotkeyManager
 
 
-def _key(name):
-    return SimpleNamespace(name=name)
+def _ev(kind, name):
+    return SimpleNamespace(event_type=kind, name=name)
 
 
 def _make_manager():
-    """HotkeyManager with global keyboard hooks captured instead of real."""
+    """HotkeyManager with global keyboard hook captured instead of real."""
     mgr = HotkeyManager(combos=["alt_gr"])
     hooks = {}
     fired = []
@@ -34,32 +34,32 @@ def _make_manager():
 
     mgr._callback = _record
 
-    def _on_press(cb):
-        hooks["press"] = cb
-        return ("press-hook", cb)
+    def _hook(cb):
+        hooks["hook"] = cb
+        return ("hook", cb)
 
-    def _on_release(cb):
-        hooks["release"] = cb
-        return ("release-hook", cb)
-
-    with patch.object(
-        hotkey_mod.keyboard, "on_press", side_effect=_on_press
-    ), patch.object(
-        hotkey_mod.keyboard, "on_release", side_effect=_on_release
-    ):
+    with patch.object(hotkey_mod.keyboard, "hook", side_effect=_hook):
         ok, backend, remove = mgr._register_altgr_tap()
 
     assert ok is True
     assert "tap" in backend
-    assert "press" in hooks and "release" in hooks
+    assert "hook" in hooks
     return mgr, hooks, fired, remove
 
 
+def _down(hooks, name):
+    return hooks["hook"](_ev("down", name))
+
+
+def _up(hooks, name):
+    return hooks["hook"](_ev("up", name))
+
+
 def _tap(hooks, hold=0.0):
-    hooks["press"](_key("alt gr"))
+    _down(hooks, "alt gr")
     if hold:
         time.sleep(hold)
-    hooks["release"](_key("alt gr"))
+    _up(hooks, "alt gr")
 
 
 def test_clean_tap_fires_once():
@@ -71,10 +71,10 @@ def test_clean_tap_fires_once():
 def test_altgr_char_typing_does_not_fire():
     """AltGr+q (typing '@') must never toggle."""
     mgr, hooks, fired, _ = _make_manager()
-    hooks["press"](_key("alt gr"))
-    hooks["press"](_key("q"))          # real key during tap -> dirty
-    hooks["release"](_key("q"))
-    hooks["release"](_key("alt gr"))
+    _down(hooks, "alt gr")
+    _down(hooks, "q")          # real key during tap -> dirty
+    _up(hooks, "q")
+    _up(hooks, "alt gr")
     assert fired == []
 
 
@@ -82,18 +82,18 @@ def test_phantom_ctrl_alt_ignored():
     """Windows emits ctrl/alt around AltGr; they must not dirty the tap."""
     mgr, hooks, fired, _ = _make_manager()
     # Phantom modifiers BEFORE the AltGr press (tap not active yet).
-    hooks["press"](_key("ctrl"))
-    hooks["press"](_key("alt gr"))
-    hooks["release"](_key("ctrl"))     # release during tap: never dirties
-    hooks["release"](_key("alt gr"))
+    _down(hooks, "ctrl")
+    _down(hooks, "alt gr")
+    _up(hooks, "ctrl")     # release during tap: never dirties
+    _up(hooks, "alt gr")
     assert len(fired) == 1
 
     # Phantom modifier AFTER the AltGr press (ignorable while active).
     fired.clear()
-    hooks["press"](_key("alt gr"))
-    hooks["press"](_key("ctrl"))
-    hooks["press"](_key("alt"))
-    hooks["release"](_key("alt gr"))
+    _down(hooks, "alt gr")
+    _down(hooks, "ctrl")
+    _down(hooks, "alt")
+    _up(hooks, "alt gr")
     assert len(fired) == 1
 
 
@@ -118,26 +118,80 @@ def test_two_consecutive_taps_fire_twice():
 def test_unknown_key_name_dirties_tap():
     """Keys the library cannot name are real keys -- they dirty the tap."""
     mgr, hooks, fired, _ = _make_manager()
-    hooks["press"](_key("alt gr"))
-    hooks["press"](_key(None))
-    hooks["release"](_key("alt gr"))
+    _down(hooks, "alt gr")
+    _down(hooks, None)
+    _up(hooks, "alt gr")
     assert fired == []
 
 
 def test_auto_repeat_does_not_retrigger_press_state():
     mgr, hooks, fired, _ = _make_manager()
-    hooks["press"](_key("alt gr"))
-    hooks["press"](_key("alt gr"))     # auto-repeat: ignored
-    hooks["release"](_key("alt gr"))
-    hooks["release"](_key("alt gr"))   # duplicate release: ignored
+    _down(hooks, "alt gr")
+    _down(hooks, "alt gr")     # auto-repeat: ignored
+    _up(hooks, "alt gr")
+    _up(hooks, "alt gr")       # duplicate release: ignored
     assert len(fired) == 1
 
 
-def test_removal_unhooks_both_global_hooks():
+def test_removal_unhooks_global_hook():
     mgr, hooks, fired, remove = _make_manager()
     with patch.object(hotkey_mod.keyboard, "unhook") as unhook:
         remove()
-    assert unhook.call_count == 2
+    assert unhook.call_count == 1
+    assert unhook.call_args.args[0] == ("hook", hooks["hook"])
+
+
+def test_hook_dispatch_returns_falsy_and_does_not_starve_later_handlers():
+    """Regression: alt_gr registration must not stop the keyboard handler chain.
+
+    ``keyboard.invoke_handlers`` stops as soon as a handler returns truthy.
+    The old on_press/on_release wrappers returned True on the opposite event
+    type, so every hook added afterwards (for example the hotkey-capture
+    hook) received no events at all while bare alt_gr was active.
+    """
+    mgr = HotkeyManager(combos=["alt_gr"])
+    handlers = []
+
+    def fake_hook(cb):
+        handlers.append(cb)
+        return cb
+
+    def fake_unhook(handle):
+        if handle in handlers:
+            handlers.remove(handle)
+
+    seen = []
+
+    def later_handler(event):
+        seen.append((event.event_type, event.name))
+        return None      # a normal hook, like capture_combo's
+
+    with patch.object(
+        hotkey_mod.keyboard, "hook", side_effect=fake_hook
+    ), patch.object(
+        hotkey_mod.keyboard, "unhook", side_effect=fake_unhook
+    ):
+        ok, _backend, remove = mgr._register_altgr_tap()
+        assert ok is True
+        later = hotkey_mod.keyboard.hook(later_handler)
+
+        def dispatch(kind, name):
+            ev = _ev(kind, name)
+            for handler in list(handlers):
+                if handler(ev):
+                    break
+
+        dispatch("down", "q")
+        dispatch("up", "q")
+        dispatch("down", "alt gr")
+        dispatch("up", "alt gr")
+        hotkey_mod.keyboard.unhook(later)
+        remove()
+
+    assert ("down", "q") in seen
+    assert ("up", "q") in seen
+    assert ("down", "alt gr") in seen
+    assert ("up", "alt gr") in seen
 
 
 def test_register_combo_uses_tap_detection_not_add_hotkey():
@@ -145,9 +199,7 @@ def test_register_combo_uses_tap_detection_not_add_hotkey():
     mgr = HotkeyManager(combos=["alt_gr"])
     mgr._callback = MagicMock()
     with patch.object(
-        hotkey_mod.keyboard, "on_press", return_value=("p",)
-    ), patch.object(
-        hotkey_mod.keyboard, "on_release", return_value=("r",)
+        hotkey_mod.keyboard, "hook", return_value=("h",)
     ), patch.object(
         hotkey_mod.keyboard, "add_hotkey"
     ) as add_hotkey:
@@ -165,7 +217,7 @@ def test_register_combo_falls_back_when_hooks_unavailable():
     removal = MagicMock()
     with patch.object(
         hotkey_mod.keyboard,
-        "on_press",
+        "hook",
         side_effect=RuntimeError("no hooks"),
     ), patch.object(
         hotkey_mod.keyboard, "add_hotkey", return_value=removal
