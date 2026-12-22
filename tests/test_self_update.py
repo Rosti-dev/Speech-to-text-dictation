@@ -8,6 +8,7 @@ mid-session pulls run under the user's hands, so they only mark a
 
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 from unittest.mock import MagicMock, patch
@@ -452,16 +453,46 @@ class TestRestartToApplyUpdate:
         app.shutdown = MagicMock()
 
         with patch("subprocess.Popen") as popen:
-            app._restart_to_apply_update()
+            started = app._restart_to_apply_update()
 
+        assert started is True
         popen.assert_called_once()
         cmd = popen.call_args.args[0]
         assert "launch.pyw" in " ".join(cmd)
         # The successor must identify itself as the restart handoff so
         # run.py waits for this process to release .run.lock before failing
         # "already running"; otherwise the restart only closes the app.
-        assert popen.call_args.kwargs["env"]["SRS_RESTART_HANDOFF"] == "1"
+        env = popen.call_args.kwargs["env"]
+        assert env["SRS_RESTART_HANDOFF"] == "1"
+        assert env["SRS_RESTART_PARENT_PID"] == str(os.getpid())
         app.shutdown.assert_called_once()
+
+    def test_restart_handoff_waits_for_parent_pid_when_pid_file_missing(
+        self, monkeypatch
+    ):
+        """Parent PID from env keeps waiting even if .run.pid vanished."""
+        import run as launcher
+
+        monkeypatch.setenv("SRS_RESTART_HANDOFF", "1")
+        monkeypatch.setenv("SRS_RESTART_PARENT_PID", "4242")
+        alive = iter([True, False])
+        monkeypatch.setattr(
+            launcher, "_pid_belongs_to_this_app",
+            lambda pid: next(alive) if pid == 4242 else False,
+        )
+        lock_checks: list[int] = []
+        monkeypatch.setattr(
+            launcher, "_lock_pid_alive",
+            lambda: lock_checks.append(1) or False,
+        )
+        slept: list[float] = []
+        monkeypatch.setattr(
+            launcher.time, "sleep", lambda seconds: slept.append(seconds)
+        )
+        monkeypatch.setattr(launcher.time, "monotonic", lambda: 0.0)
+        launcher._wait_for_handoff_lock(timeout=60.0)
+        assert len(slept) == 1
+        assert lock_checks == []
 
     def test_restart_handoff_waits_for_old_lock_then_succeeds(
         self, monkeypatch
@@ -519,7 +550,7 @@ class TestRestartToApplyUpdate:
         app._restart_in_progress = True
 
         with patch("subprocess.Popen") as popen:
-            app._restart_to_apply_update()
+            assert app._restart_to_apply_update() is False
 
         popen.assert_not_called()
         app.shutdown.assert_not_called()
@@ -534,7 +565,7 @@ class TestRestartToApplyUpdate:
         app.state = SimpleNamespace(state=AppState.RECORDING)
 
         with patch("subprocess.Popen") as popen:
-            app._restart_to_apply_update()
+            assert app._restart_to_apply_update() is False
 
         popen.assert_not_called()
         app.shutdown.assert_not_called()
@@ -545,7 +576,7 @@ class TestRestartToApplyUpdate:
         app.shutdown = MagicMock()
 
         with patch("subprocess.Popen", side_effect=OSError("no exec")):
-            app._restart_to_apply_update()
+            assert app._restart_to_apply_update() is False
 
         app.shutdown.assert_not_called()
         assert app._restart_in_progress is False

@@ -1772,12 +1772,20 @@ class SystemTray:
 
     def _menu_restart_to_update(self, icon, item) -> None:
         """Restart the app so a silently pulled update takes effect."""
+        started = False
         try:
             callback = getattr(self, "_on_restart_to_update", None)
             if callback:
-                callback()
+                started = callback() is True
         except Exception:
             logger.exception("Restart-to-update callback failed")
+        if started:
+            # Mirror _quit: shutdown can leave background threads alive, and
+            # the successor waits for our locks/mutex. Force-exit shortly
+            # after shutdown starts so the handoff always completes.
+            threading.Thread(
+                target=self._force_exit_after_delay, daemon=True
+            ).start()
 
     def _menu_clear_history(self, icon, item) -> None:
         try:

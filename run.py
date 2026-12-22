@@ -940,6 +940,17 @@ def _release_run_lock() -> None:
         pass
 
 
+def _handoff_holder_pid():
+    """PID of the previous process we are waiting for, if known."""
+    raw = os.environ.get("SRS_RESTART_PARENT_PID", "").strip()
+    if raw.isdigit():
+        return int(raw)
+    try:
+        return int(RUN_LOCK_PID_PATH.read_text(encoding="ascii").strip())
+    except Exception:
+        return None
+
+
 def _wait_for_handoff_lock(timeout: float = 60.0) -> None:
     """Wait for the previous process to release .run.lock after an update.
 
@@ -950,12 +961,21 @@ def _wait_for_handoff_lock(timeout: float = 60.0) -> None:
     many machines (classic startup race). Only active for the restart
     child (``SRS_RESTART_HANDOFF=1``); normal launches fail immediately as
     before.
+
+    Uses the parent PID passed by the restart spawn (and `.run.pid` as a
+    fallback) instead of ``_existing_runner_process``, because that helper
+    deliberately excludes our own ancestors: if `.run.pid` was missing,
+    the old wait thought the lock was free while the parent still held it.
     """
     if os.environ.get("SRS_RESTART_HANDOFF") != "1":
         return
     deadline = time.monotonic() + max(0.0, float(timeout))
     while time.monotonic() < deadline:
-        if not _lock_pid_alive():
+        pid = _handoff_holder_pid()
+        if pid is not None:
+            if not _pid_belongs_to_this_app(pid):
+                return
+        elif not _lock_pid_alive():
             return
         time.sleep(0.2)
 
@@ -1619,8 +1639,12 @@ def main(argv: list[str] | None = None) -> None:
     # relaunch the process. On "Switch to Moonshine", change the
     # active model so parakeet (which would crash) is not loaded.
     # On "Don't ask again", write a permanent skip marker.
-    # Skipped for --background / detached: this is interactive.
-    if not getattr(args, "background", False):
+    # Skipped for --background / detached and update-restart handoffs:
+    # this is interactive and must never block a silent relaunch.
+    if (
+        not getattr(args, "background", False)
+        and os.environ.get("SRS_RESTART_HANDOFF") != "1"
+    ):
         _offer_cuda_install()
 
     # Check for updates. Driven by user prefs (per-user JSON outside the

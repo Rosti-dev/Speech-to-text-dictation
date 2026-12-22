@@ -6846,16 +6846,19 @@ class Application:
             if self._shutdown_event.wait(timeout=_AUTOUPDATE_INTERVAL_SECONDS):
                 return
 
-    def _restart_to_apply_update(self) -> None:
+    def _restart_to_apply_update(self) -> bool:
         """Tray action: relaunch the app so pulled code takes effect.
 
-        The fresh process is spawned detached first; it enforces the
-        single-instance lock itself (killing this process if it is
-        still shutting down). We then shut down cleanly. If spawning
-        fails, the update simply applies on the next manual start.
+        The fresh process is spawned detached first; it waits for this
+        process to release the run lock/single-instance mutex (handoff)
+        using the interpreter already running the app. We then shut down
+        and the tray force-exits us shortly after so the successor can
+        acquire everything promptly. Returns True only when a restart was
+        actually initiated (False when deferred or spawn failed) so the
+        tray knows to start its force-exit watchdog.
         """
         if self._restart_in_progress:
-            return
+            return False
         from src.state import AppState as _AppState
 
         current_state = getattr(getattr(self, "state", None), "state", None)
@@ -6864,14 +6867,14 @@ class Application:
                 "Restart deferred: a dictation is still recording/processing"
             )
             self._notify_restart_deferred()
-            return
+            return False
         finalizer = getattr(self, "_streaming_finalize_thread", None)
         if finalizer is not None and finalizer.is_alive():
             self.logger.info(
                 "Restart deferred: streaming finalization still in progress"
             )
             self._notify_restart_deferred()
-            return
+            return False
         try:
             request = self._request_progress_snapshot()
             if request is not None and request.active_count:
@@ -6880,7 +6883,7 @@ class Application:
                     request.active_count,
                 )
                 self._notify_restart_deferred()
-                return
+                return False
         except Exception:
             pass
 
@@ -6888,10 +6891,19 @@ class Application:
 
         import subprocess
 
-        venv_pythonw = PROJECT_ROOT / "venv" / "Scripts" / "pythonw.exe"
-        exe = str(venv_pythonw) if venv_pythonw.exists() else (
-            sys.executable or "pythonw"
-        )
+        # Reuse the interpreter that is actually running this app. Switching
+        # to a different pythonw.exe (venv vs system) can land in a broken
+        # environment and die silently before the tray appears.
+        exe = str(sys.executable or "")
+        if os.name == "nt" and exe:
+            exe_path = Path(exe)
+            if exe_path.name.lower() == "python.exe":
+                pythonw = exe_path.with_name("pythonw.exe")
+                if pythonw.exists():
+                    exe = str(pythonw)
+        if not exe:
+            venv_pythonw = PROJECT_ROOT / "venv" / "Scripts" / "pythonw.exe"
+            exe = str(venv_pythonw) if venv_pythonw.exists() else "pythonw"
         script = PROJECT_ROOT / "launch.pyw"
         forwarded = [
             a for a in sys.argv[1:] if a not in {"--in-process", "--background"}
@@ -6908,14 +6920,25 @@ class Application:
             )
         env = os.environ.copy()
         env["SRS_RESTART_HANDOFF"] = "1"
+        env["SRS_RESTART_PARENT_PID"] = str(os.getpid())
         self.logger.info("Restarting to apply update: %s", " ".join(cmd))
+        # Keep the successor's output for diagnostics instead of DEVNULL.
+        stdout_handle = None
+        try:
+            logs_dir = PROJECT_ROOT / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            stdout_handle = open(
+                logs_dir / "restart_child.log", "ab"
+            )
+        except Exception:
+            stdout_handle = None
         try:
             subprocess.Popen(
                 cmd,
                 cwd=str(PROJECT_ROOT),
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=stdout_handle if stdout_handle is not None else subprocess.DEVNULL,
+                stderr=subprocess.STDOUT if stdout_handle is not None else subprocess.DEVNULL,
                 creationflags=creationflags,
                 close_fds=True,
                 env=env,
@@ -6926,8 +6949,15 @@ class Application:
                 "on the next manual start"
             )
             self._restart_in_progress = False
-            return
+            return False
+        finally:
+            if stdout_handle is not None:
+                try:
+                    stdout_handle.close()
+                except Exception:
+                    pass
         self.shutdown()
+        return True
 
     def _notify_restart_deferred(self) -> None:
         controller = getattr(self, "_floating_controller", None)
