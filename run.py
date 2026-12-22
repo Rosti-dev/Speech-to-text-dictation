@@ -940,6 +940,26 @@ def _release_run_lock() -> None:
         pass
 
 
+def _wait_for_handoff_lock(timeout: float = 60.0) -> None:
+    """Wait for the previous process to release .run.lock after an update.
+
+    ``_restart_to_apply_update`` spawns the successor before the old
+    process shuts down. Without this wait the successor runs
+    ``_fail_if_already_running`` while the parent still holds the lock and
+    exits immediately, which made the tray action only close the app on
+    many machines (classic startup race). Only active for the restart
+    child (``SRS_RESTART_HANDOFF=1``); normal launches fail immediately as
+    before.
+    """
+    if os.environ.get("SRS_RESTART_HANDOFF") != "1":
+        return
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while time.monotonic() < deadline:
+        if not _lock_pid_alive():
+            return
+        time.sleep(0.2)
+
+
 def _fail_if_already_running() -> bool:
     # Source of truth: the .run.lock + .run.pid files. If .run.pid
     # exists and references a live process, another instance is
@@ -1636,6 +1656,10 @@ def main(argv: list[str] | None = None) -> None:
         # --replace already covered by the unconditional kill above; kept
         # for explicit intent / logging parity with prior behaviour.
         _kill_existing_runner(reason="--replace requested by new launch")
+
+    # Update-restart handoff: the parent spawned us before shutting down,
+    # so wait for it to release .run.lock instead of exiting "already running".
+    _wait_for_handoff_lock()
 
     if not _fail_if_already_running():
         return

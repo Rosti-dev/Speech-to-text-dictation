@@ -457,7 +457,61 @@ class TestRestartToApplyUpdate:
         popen.assert_called_once()
         cmd = popen.call_args.args[0]
         assert "launch.pyw" in " ".join(cmd)
+        # The successor must identify itself as the restart handoff so
+        # run.py waits for this process to release .run.lock before failing
+        # "already running"; otherwise the restart only closes the app.
+        assert popen.call_args.kwargs["env"]["SRS_RESTART_HANDOFF"] == "1"
         app.shutdown.assert_called_once()
+
+    def test_restart_handoff_waits_for_old_lock_then_succeeds(
+        self, monkeypatch
+    ):
+        import run as launcher
+
+        monkeypatch.setenv("SRS_RESTART_HANDOFF", "1")
+        alive = iter([True, True, False])
+        monkeypatch.setattr(launcher, "_lock_pid_alive", lambda: next(alive))
+        slept: list[float] = []
+        monkeypatch.setattr(
+            launcher.time, "sleep", lambda seconds: slept.append(seconds)
+        )
+        monkeypatch.setattr(
+            launcher.time, "monotonic", lambda: 0.0
+        )
+        # Use a generous deadline so the fake monotonic=0 never expires.
+        launcher._wait_for_handoff_lock(timeout=60.0)
+        assert len(slept) == 2
+
+    def test_restart_handoff_wait_is_inactive_for_normal_launch(
+        self, monkeypatch
+    ):
+        import run as launcher
+
+        monkeypatch.delenv("SRS_RESTART_HANDOFF", raising=False)
+        called: list[int] = []
+        monkeypatch.setattr(
+            launcher, "_lock_pid_alive", lambda: called.append(1) or True
+        )
+        launcher._wait_for_handoff_lock(timeout=60.0)
+        assert called == []
+
+    def test_restart_handoff_wait_stops_after_timeout(self, monkeypatch):
+        import run as launcher
+
+        monkeypatch.setenv("SRS_RESTART_HANDOFF", "1")
+        monkeypatch.setattr(launcher, "_lock_pid_alive", lambda: True)
+        now = {"t": 0.0}
+
+        def fake_monotonic():
+            return now["t"]
+
+        def fake_sleep(seconds):
+            now["t"] += seconds
+
+        monkeypatch.setattr(launcher.time, "monotonic", fake_monotonic)
+        monkeypatch.setattr(launcher.time, "sleep", fake_sleep)
+        launcher._wait_for_handoff_lock(timeout=0.5)
+        assert now["t"] >= 0.5
 
     def test_double_invocation_is_guarded(self):
         app = _make_app()

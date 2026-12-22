@@ -9307,7 +9307,7 @@ def main() -> None:
         from src.single_instance import acquire as _acquire_single_instance
 
         _handoff_wait = (
-            20.0
+            60.0
             if os.environ.get("SRS_RESTART_HANDOFF") == "1"
             else 0.0
         )
