@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -83,6 +84,12 @@ class SettingsStore(private val app: Context) {
         val CALL_AUDIO_MAX_MB = intPreferencesKey("call_audio_max_mb")
         val PAIR_ROLE = stringPreferencesKey("pair_role")
         val PAIR_SCOPES = stringSetPreferencesKey("pair_scopes")
+        val UPDATE_AUTO_CHECK = booleanPreferencesKey("update_auto_check")
+        val UPDATE_LAST_CHECK_AT = longPreferencesKey("update_last_check_at")
+        val UPDATE_NEXT_ALLOWED_AT = longPreferencesKey("update_next_allowed_at")
+        val UPDATE_LAST_SEEN_FINGERPRINT = stringPreferencesKey("update_last_seen_fingerprint")
+        val UPDATE_LAST_SEEN_VERSION_CODE = longPreferencesKey("update_last_seen_version_code")
+        val UPDATE_LAST_INSTALL_RESULT = stringPreferencesKey("update_last_install_result")
     }
 
     // Serializes pairing credential mutations (startup legacy discard, clear,
@@ -749,6 +756,77 @@ class SettingsStore(private val app: Context) {
         changed
     }
 
+    // --- In-app updates (GitHub Releases) ---------------------------------
+    /** Check GitHub Releases automatically about once a day (default on). */
+    val updateAutoCheck: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.UPDATE_AUTO_CHECK] ?: true
+    }.stateIn(scope, SharingStarted.Eagerly, true)
+
+    suspend fun setUpdateAutoCheck(value: Boolean) =
+        app.prefsDataStore.edit { it[Plain.UPDATE_AUTO_CHECK] = value }
+
+    /** One-shot disk read for the auto-check gate. */
+    suspend fun loadUpdateAutoCheck(): Boolean =
+        app.prefsDataStore.data.first()[Plain.UPDATE_AUTO_CHECK] ?: true
+
+    /**
+     * One-shot disk read of the updater throttling state. Never use the
+     * StateFlow `.value` placeholders for throttling: their initial values
+     * race the first DataStore emission.
+     */
+    suspend fun loadUpdateCheckState(): UpdateCheckState {
+        val prefs = app.prefsDataStore.data.first()
+        return UpdateCheckState(
+            lastCheckAtMs = prefs[Plain.UPDATE_LAST_CHECK_AT] ?: 0L,
+            nextAllowedAtMs = prefs[Plain.UPDATE_NEXT_ALLOWED_AT] ?: 0L,
+            lastSeenFingerprint = prefs[Plain.UPDATE_LAST_SEEN_FINGERPRINT] ?: "",
+            lastSeenVersionCode = prefs[Plain.UPDATE_LAST_SEEN_VERSION_CODE] ?: 0L,
+        )
+    }
+
+    /**
+     * Record a completed update check. When [nextAllowedAtMs] is set (rate
+     * limit) it becomes the earliest next check; when null an already expired
+     * throttle is cleared.
+     */
+    suspend fun markUpdateChecked(nowMs: Long, nextAllowedAtMs: Long?) {
+        app.prefsDataStore.edit { prefs ->
+            prefs[Plain.UPDATE_LAST_CHECK_AT] = nowMs
+            if (nextAllowedAtMs != null) {
+                prefs[Plain.UPDATE_NEXT_ALLOWED_AT] = nextAllowedAtMs
+            } else {
+                val existing = prefs[Plain.UPDATE_NEXT_ALLOWED_AT] ?: 0L
+                if (nowMs >= existing) prefs.remove(Plain.UPDATE_NEXT_ALLOWED_AT)
+            }
+        }
+    }
+
+    /** Network-failure backoff: throttle the next auto check without burning the daily window. */
+    suspend fun setUpdateNextAllowedAt(atMs: Long) {
+        app.prefsDataStore.edit { it[Plain.UPDATE_NEXT_ALLOWED_AT] = atMs }
+    }
+
+    suspend fun setUpdateSeen(fingerprint: String, versionCode: Long) {
+        app.prefsDataStore.edit { prefs ->
+            prefs[Plain.UPDATE_LAST_SEEN_FINGERPRINT] = fingerprint
+            prefs[Plain.UPDATE_LAST_SEEN_VERSION_CODE] = versionCode
+        }
+    }
+
+    suspend fun setUpdateInstallResult(value: String) {
+        app.prefsDataStore.edit { it[Plain.UPDATE_LAST_INSTALL_RESULT] = value }
+    }
+
+    /** Read and clear the persisted install result so it is shown only once. */
+    suspend fun consumeUpdateInstallResult(): String? {
+        var value: String? = null
+        app.prefsDataStore.edit { prefs ->
+            value = prefs[Plain.UPDATE_LAST_INSTALL_RESULT]
+            prefs.remove(Plain.UPDATE_LAST_INSTALL_RESULT)
+        }
+        return value?.takeIf { it.isNotBlank() }
+    }
+
     /**
      * Where a recording started now would be delivered. "host" is only used
      * while the PC paste is allowed: the live per-device answer from /health
@@ -771,3 +849,11 @@ class SettingsStore(private val app: Context) {
         routeAliases = addresses,
     )
 }
+
+/** Persisted updater state read once per throttling decision. */
+data class UpdateCheckState(
+    val lastCheckAtMs: Long,
+    val nextAllowedAtMs: Long,
+    val lastSeenFingerprint: String,
+    val lastSeenVersionCode: Long,
+)

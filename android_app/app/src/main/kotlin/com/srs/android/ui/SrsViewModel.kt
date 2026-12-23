@@ -37,7 +37,9 @@ import com.srs.android.data.SettingsStore
 import com.srs.android.data.TranscriptEntry
 import com.srs.android.data.TranscriptStore
 import com.srs.android.data.TranscriptText
+import com.srs.android.data.UpdatePolicy.SelectedRelease
 import com.srs.android.data.JobTarget
+import com.srs.android.update.UpdateManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1309,6 +1311,8 @@ class SrsViewModel(
         health.start()
         startPendingRetryLoop()
         refreshPending()
+        refreshInstallPermissionState()
+        checkForUpdates(manual = false)
     }
 
     /**
@@ -1355,6 +1359,147 @@ class SrsViewModel(
         settings.remoteOutputGranted.value,
     )
 
+    // --- In-app updates (GitHub Releases) ---------------------------------
+    sealed interface UpdateUiState {
+        data object Idle : UpdateUiState
+        data object Checking : UpdateUiState
+        data class UpToDate(val tag: String) : UpdateUiState
+        data class Available(
+            val tag: String,
+            val assetName: String,
+            val sizeBytes: Long,
+        ) : UpdateUiState
+        data class Downloading(val doneBytes: Long, val totalBytes: Long) : UpdateUiState
+        data object Installing : UpdateUiState
+        data object NeedPermission : UpdateUiState
+        data object Installed : UpdateUiState
+        data class Error(val message: String) : UpdateUiState
+    }
+
+    private val _updateUiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
+
+    val updateAutoCheck: StateFlow<Boolean> = settings.updateAutoCheck
+    fun setUpdateAutoCheck(enabled: Boolean) =
+        viewModelScope.launch { settings.setUpdateAutoCheck(enabled) }
+
+    private var pendingUpdate: SelectedRelease? = null
+    private var updateJob: Job? = null
+
+    private fun installFailedMessage(message: String?): String =
+        message?.takeIf { it.isNotBlank() }
+            ?: appContext.getString(R.string.settings_updates_install_failed)
+
+    /**
+     * The user may grant "install unknown apps" in system settings and come
+     * back to a NeedPermission screen; offer the download again immediately.
+     */
+    private fun refreshInstallPermissionState() {
+        if (_updateUiState.value !is UpdateUiState.NeedPermission) return
+        val allowed = runCatching {
+            appContext.packageManager.canRequestPackageInstalls()
+        }.getOrDefault(false)
+        if (!allowed) return
+        val selected = pendingUpdate
+        _updateUiState.value = if (selected != null) {
+            UpdateUiState.Available(
+                selected.tag,
+                selected.asset.name,
+                selected.asset.size,
+            )
+        } else {
+            UpdateUiState.Idle
+        }
+    }
+
+    /** Manual or throttled (once a day, auto-check on) GitHub Releases check. */
+    fun checkForUpdates(manual: Boolean) {
+        if (updateJob?.isActive == true) return
+        updateJob = viewModelScope.launch {
+            try {
+                if (!manual) {
+                    val auto = runCatching { settings.loadUpdateAutoCheck() }.getOrDefault(true)
+                    if (!auto) return@launch
+                    val st = runCatching { settings.loadUpdateCheckState() }.getOrNull()
+                    if (st != null) {
+                        val now = System.currentTimeMillis()
+                        if (now < st.nextAllowedAtMs ||
+                            (st.lastCheckAtMs > 0 &&
+                                now - st.lastCheckAtMs < 24L * 60 * 60 * 1000)
+                        ) {
+                            return@launch
+                        }
+                    }
+                }
+                _updateUiState.value = UpdateUiState.Checking
+                when (val outcome = SrsApplication.instance.updates.checkLatest()) {
+                    is UpdateManager.CheckOutcome.UpToDate -> {
+                        pendingUpdate = null
+                        _updateUiState.value = UpdateUiState.UpToDate(outcome.tag)
+                    }
+                    is UpdateManager.CheckOutcome.Available -> {
+                        pendingUpdate = outcome.selected
+                        _updateUiState.value = UpdateUiState.Available(
+                            outcome.selected.tag,
+                            outcome.selected.asset.name,
+                            outcome.selected.asset.size,
+                        )
+                    }
+                    is UpdateManager.CheckOutcome.Error -> {
+                        _updateUiState.value = if (manual) {
+                            UpdateUiState.Error(outcome.message)
+                        } else {
+                            UpdateUiState.Idle
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _updateUiState.value = if (manual) {
+                    UpdateUiState.Error(e.message ?: "Update check failed")
+                } else {
+                    UpdateUiState.Idle
+                }
+            }
+        }
+    }
+
+    /** Download, verify and hand the pending update to the system installer. */
+    fun downloadAndInstallUpdate() {
+        val selected = pendingUpdate ?: return
+        if (updateJob?.isActive == true) return
+        _updateUiState.value = UpdateUiState.Downloading(0L, selected.asset.size)
+        updateJob = viewModelScope.launch {
+            try {
+                val outcome = SrsApplication.instance.updates.downloadAndInstall(
+                    selected,
+                    onProgress = { done, total ->
+                        if (_updateUiState.value is UpdateUiState.Downloading) {
+                            _updateUiState.value = UpdateUiState.Downloading(done, total)
+                        }
+                    },
+                )
+                when (outcome) {
+                    UpdateManager.InstallOutcome.NeedPermission ->
+                        _updateUiState.value = UpdateUiState.NeedPermission
+                    is UpdateManager.InstallOutcome.UpToDate -> {
+                        pendingUpdate = null
+                        _updateUiState.value = UpdateUiState.UpToDate(outcome.tag)
+                    }
+                    UpdateManager.InstallOutcome.Installing ->
+                        _updateUiState.value = UpdateUiState.Installing
+                    is UpdateManager.InstallOutcome.Error ->
+                        _updateUiState.value = UpdateUiState.Error(outcome.message)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _updateUiState.value = UpdateUiState.Error(e.message ?: "Update failed")
+            }
+        }
+    }
+
     init {
         // Poll /health while the ViewModel is alive. The monitor self-throttles
         // when no host is configured (returns Idle) and speeds up via boost()
@@ -1381,11 +1526,32 @@ class SrsViewModel(
             }
         }
         startPendingRetryLoop()
+        // Show a persisted install result once on next launch, then clear it.
+        viewModelScope.launch {
+            val result = runCatching { settings.consumeUpdateInstallResult() }.getOrNull()
+            when {
+                result == "installed" -> _updateUiState.value = UpdateUiState.Installed
+                result != null && result.startsWith("failed") ->
+                    _updateUiState.value = UpdateUiState.Error(installFailedMessage(null))
+            }
+        }
+        viewModelScope.launch {
+            SrsApplication.instance.updates.installEvents.collect { event ->
+                _updateUiState.value = if (event.success) {
+                    UpdateUiState.Installed
+                } else {
+                    UpdateUiState.Error(installFailedMessage(event.message))
+                }
+            }
+        }
+        checkForUpdates(manual = false)
     }
 
     override fun onCleared() {
         super.onCleared()
         stopPendingRetryLoop()
+        updateJob?.cancel()
+        updateJob = null
         health.shutdown()
     }
 }

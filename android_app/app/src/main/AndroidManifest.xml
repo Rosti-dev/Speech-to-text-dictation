@@ -11,6 +11,8 @@
     <!-- Health polling needs network access on the LAN. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- In-app update installs from GitHub Releases (sideloaded app). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Copy-to-clipboard indicator / diagnostics toast overlays -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Opt-in floating microphone circle over other apps. -->
@@ -122,6 +124,11 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!-- PackageInstaller status broadcasts for the in-app updater. -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
 
     </application>
 </manifest>

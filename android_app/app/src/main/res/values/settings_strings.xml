@@ -90,4 +90,22 @@
     <string name="settings_scope_transcribe">Transcription</string>
     <string name="settings_scope_remote_output">PC output</string>
     <string name="settings_host_invalid">Enter the host address, for example https://192.168.1.50 or 192.168.1.50</string>
+
+    <!-- Settings: in-app updates (GitHub Releases) -->
+    <string name="settings_updates_title">Updates</string>
+    <string name="settings_updates_auto_title">Check for updates automatically</string>
+    <string name="settings_updates_auto_desc">Checks GitHub Releases once a day while the app is open. VoxNote contacts github.com for this and to download a newer signed APK.</string>
+    <string name="settings_updates_check_now">Check now</string>
+    <string name="settings_updates_checking">Checking for updates...</string>
+    <string name="settings_updates_up_to_date">Up to date</string>
+    <string name="settings_updates_available">Update available: %1$s</string>
+    <string name="settings_updates_size">%1$s, %2$s</string>
+    <string name="settings_updates_download_install">Download and install</string>
+    <string name="settings_updates_downloading">Downloading... %1$s of %2$s</string>
+    <string name="settings_updates_installing">Opening the installer...</string>
+    <string name="settings_updates_allow_installs">Allow app installs</string>
+    <string name="settings_updates_need_permission">Allow VoxNote to install apps in the next screen, then try again.</string>
+    <string name="settings_updates_installed">Update installed.</string>
+    <string name="settings_updates_error">Update failed: %1$s</string>
+    <string name="settings_updates_install_failed">Update install failed.</string>
 </resources>

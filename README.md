@@ -25,7 +25,8 @@ A native Android client for the same self-hosted host lives in `android_app/`. I
 - call recording and call notes (Calls tab), with retained compressed audio, optional caller metadata, per-app enable/disable and local diagnostics for tuning WhatsApp/VoIP calls;
 - excluded callers can be added from a past call in the Calls tab or by number in Settings; calls from excluded callers are discarded as soon as VoxNote recognizes them (the call screen text and call log are used for caller identification);
 - a four-language UI (English, Deutsch, русский, український);
-- durable offline retry for recordings when the host is unreachable.
+- durable offline retry for recordings when the host is unreachable;
+- in-app update check (Settings > Updates) that reads GitHub Releases and installs newer signed APKs.
 
 **Download and install:** get the latest signed APK (`VoxNote-<version>.apk`) from the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases), copy it to the phone and open it from the phone's file manager. Allow "Install unknown apps" for that file manager if Android asks. The APK is sideloaded and not distributed through Google Play.
 

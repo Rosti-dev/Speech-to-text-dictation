@@ -90,4 +90,22 @@
     <string name="settings_scope_transcribe">Транскрипція</string>
     <string name="settings_scope_remote_output">Виведення на ПК</string>
     <string name="settings_host_invalid">Введіть адресу хоста, наприклад https://192.168.1.50 або 192.168.1.50</string>
+
+    <!-- Налаштування: оновлення в застосунку (GitHub Releases) -->
+    <string name="settings_updates_title">Оновлення</string>
+    <string name="settings_updates_auto_title">Автоматично перевіряти оновлення</string>
+    <string name="settings_updates_auto_desc">Перевіряє релізи GitHub раз на день, поки застосунок відкрито. Для цього VoxNote звертається до github.com і завантажує звідти новіший підписаний APK.</string>
+    <string name="settings_updates_check_now">Перевірити зараз</string>
+    <string name="settings_updates_checking">Перевірка оновлень...</string>
+    <string name="settings_updates_up_to_date">Актуальна версія</string>
+    <string name="settings_updates_available">Доступне оновлення: %1$s</string>
+    <string name="settings_updates_size">%1$s, %2$s</string>
+    <string name="settings_updates_download_install">Завантажити й установити</string>
+    <string name="settings_updates_downloading">Завантаження... %1$s з %2$s</string>
+    <string name="settings_updates_installing">Відкриття інсталятора...</string>
+    <string name="settings_updates_allow_installs">Дозволити встановлення застосунків</string>
+    <string name="settings_updates_need_permission">Дозвольте VoxNote встановлювати застосунки на наступному екрані, потім спробуйте ще раз.</string>
+    <string name="settings_updates_installed">Оновлення встановлено.</string>
+    <string name="settings_updates_error">Не вдалося оновити: %1$s</string>
+    <string name="settings_updates_install_failed">Не вдалося встановити оновлення.</string>
 </resources>

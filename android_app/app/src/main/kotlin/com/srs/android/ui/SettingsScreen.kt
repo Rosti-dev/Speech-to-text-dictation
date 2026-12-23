@@ -48,6 +48,7 @@ import com.srs.android.data.LocaleHelper
 import com.srs.android.data.NotesExporter
 import com.srs.android.data.SettingsStore
 import com.srs.android.overlay.FloatingBubbleService
+import com.srs.android.ui.SrsViewModel.UpdateUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -101,6 +102,8 @@ fun SettingsScreen(
     val fillerCleanup by vm.fillerCleanup.collectAsState()
     val micTest by vm.micTest.collectAsState()
     val bubbleEnabled by vm.floatingBubble.collectAsState(false)
+    val updateUiState by vm.updateUiState.collectAsState()
+    val updateAutoCheck by vm.updateAutoCheck.collectAsState()
 
     var languageDraft by remember(language) { mutableStateOf(language) }
 
@@ -129,6 +132,9 @@ fun SettingsScreen(
     var callExemptionEnabled by remember { mutableStateOf(CallMicAccess.isEnabled(context)) }
     var overlayAllowed by remember { mutableStateOf(FloatingBubbleService.hasOverlayPermission(context)) }
     var micAllowed by remember { mutableStateOf(FloatingBubbleService.hasMicPermission(context)) }
+    var installAllowed by remember {
+        mutableStateOf(context.packageManager.canRequestPackageInstalls())
+    }
     var callLogAllowed by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) ==
@@ -184,6 +190,7 @@ fun SettingsScreen(
         contactsAllowed = ContextCompat.checkSelfPermission(
             context, Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
+        installAllowed = context.packageManager.canRequestPackageInstalls()
     }
     val callMetadataLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -231,6 +238,16 @@ fun SettingsScreen(
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
             }
+        }
+    }
+    val openUpdateInstallSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
         }
     }
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -1179,6 +1196,139 @@ fun SettingsScreen(
                         Switch(checked = sendingQuality, onCheckedChange = { vm.setSendingQuality(it) })
                     },
                 )
+            }
+
+            Section(stringResource(R.string.settings_updates_title)) {
+                ListItem(
+                    headlineContent = {
+                        Text(stringResource(R.string.settings_updates_auto_title))
+                    },
+                    supportingContent = {
+                        Text(stringResource(R.string.settings_updates_auto_desc))
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = updateAutoCheck,
+                            onCheckedChange = { vm.setUpdateAutoCheck(it) },
+                        )
+                    },
+                )
+                when (val st = updateUiState) {
+                    UpdateUiState.Idle -> Unit
+                    UpdateUiState.Checking -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            stringResource(R.string.settings_updates_checking),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    is UpdateUiState.UpToDate -> Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(stringResource(R.string.settings_updates_up_to_date))
+                        if (st.tag.isNotBlank()) {
+                            Text(
+                                st.tag,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            )
+                        }
+                    }
+                    is UpdateUiState.Available -> {
+                        Text(stringResource(R.string.settings_updates_available, st.tag))
+                        Text(
+                            stringResource(
+                                R.string.settings_updates_size,
+                                st.assetName,
+                                formatCallAudioSize(st.sizeBytes),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        )
+                        if (installAllowed) {
+                            Button(onClick = { vm.downloadAndInstallUpdate() }) {
+                                Text(stringResource(R.string.settings_updates_download_install))
+                            }
+                        } else {
+                            Text(
+                                stringResource(R.string.settings_updates_need_permission),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            OutlinedButton(onClick = openUpdateInstallSettings) {
+                                Text(stringResource(R.string.settings_updates_allow_installs))
+                            }
+                        }
+                    }
+                    is UpdateUiState.Downloading -> {
+                        if (st.totalBytes > 0) {
+                            val progress =
+                                (st.doneBytes.toFloat() / st.totalBytes.toFloat())
+                                    .coerceIn(0f, 1f)
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        val totalText =
+                            if (st.totalBytes > 0) formatCallAudioSize(st.totalBytes) else "?"
+                        Text(
+                            stringResource(
+                                R.string.settings_updates_downloading,
+                                formatCallAudioSize(st.doneBytes),
+                                totalText,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    UpdateUiState.Installing -> Text(
+                        stringResource(R.string.settings_updates_installing),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    UpdateUiState.NeedPermission -> {
+                        if (installAllowed) {
+                            Button(onClick = { vm.downloadAndInstallUpdate() }) {
+                                Text(stringResource(R.string.settings_updates_download_install))
+                            }
+                        } else {
+                            Text(
+                                stringResource(R.string.settings_updates_need_permission),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            OutlinedButton(onClick = openUpdateInstallSettings) {
+                                Text(stringResource(R.string.settings_updates_allow_installs))
+                            }
+                        }
+                    }
+                    UpdateUiState.Installed -> Text(
+                        stringResource(R.string.settings_updates_installed),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    is UpdateUiState.Error -> Text(
+                        stringResource(R.string.settings_updates_error, st.message),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Row {
+                    TextButton(
+                        onClick = { vm.checkForUpdates(manual = true) },
+                        enabled = updateUiState !is UpdateUiState.Checking &&
+                            updateUiState !is UpdateUiState.Downloading &&
+                            updateUiState !is UpdateUiState.Installing,
+                    ) {
+                        Text(stringResource(R.string.settings_updates_check_now))
+                    }
+                }
             }
 
             // The build number, so a bug report says which APK is installed.

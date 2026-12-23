@@ -28,6 +28,7 @@ import com.srs.android.data.SrsApi
 import com.srs.android.data.SettingsStore
 import com.srs.android.data.TranscriptStore
 import com.srs.android.data.defaultHttpClient
+import com.srs.android.update.UpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +47,9 @@ class SrsApplication : Application() {
     lateinit var client: OkHttpClient
         private set
     lateinit var api: SrsApi
+        private set
+    /** In-app updater backed by GitHub Releases. */
+    lateinit var updates: UpdateManager
         private set
     lateinit var settings: SettingsStore
         private set
@@ -134,6 +138,8 @@ class SrsApplication : Application() {
             clientLazy = lazy { client },
             pinProvider = { settings.loadHostPin() },
         )
+        updates = UpdateManager(this, settings, debugLog)
+        appScope.launch { runCatching { updates.cleanupCache() } }
         // Fail-closed startup reconciliation for legacy/partial pairing state:
         // unpinned tokens, orphan pins and http:// hosts are cleared/migrated.
         appScope.launch { runCatching { settings.discardLegacyPairing() } }

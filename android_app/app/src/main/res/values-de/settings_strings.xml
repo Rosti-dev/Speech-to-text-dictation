@@ -90,4 +90,22 @@
     <string name="settings_scope_transcribe">Transkription</string>
     <string name="settings_scope_remote_output">PC-Ausgabe</string>
     <string name="settings_host_invalid">Gib die Host-Adresse ein, zum Beispiel https://192.168.1.50 oder 192.168.1.50</string>
+
+    <!-- Einstellungen: In-App-Updates (GitHub Releases) -->
+    <string name="settings_updates_title">Updates</string>
+    <string name="settings_updates_auto_title">Automatisch nach Updates suchen</string>
+    <string name="settings_updates_auto_desc">Prüft GitHub-Releases einmal pro Tag, während die App geöffnet ist. VoxNote kontaktiert dafür github.com und lädt darüber ein neueres signiertes APK herunter.</string>
+    <string name="settings_updates_check_now">Jetzt prüfen</string>
+    <string name="settings_updates_checking">Suche nach Updates...</string>
+    <string name="settings_updates_up_to_date">Aktuell</string>
+    <string name="settings_updates_available">Update verfügbar: %1$s</string>
+    <string name="settings_updates_size">%1$s, %2$s</string>
+    <string name="settings_updates_download_install">Herunterladen und installieren</string>
+    <string name="settings_updates_downloading">Wird heruntergeladen... %1$s von %2$s</string>
+    <string name="settings_updates_installing">Installer wird geöffnet...</string>
+    <string name="settings_updates_allow_installs">App-Installationen erlauben</string>
+    <string name="settings_updates_need_permission">Erlaube VoxNote im nächsten Bildschirm, Apps zu installieren, und versuche es dann erneut.</string>
+    <string name="settings_updates_installed">Update installiert.</string>
+    <string name="settings_updates_error">Update fehlgeschlagen: %1$s</string>
+    <string name="settings_updates_install_failed">Update-Installation fehlgeschlagen.</string>
 </resources>
