@@ -46,7 +46,7 @@ Notes and limitations:
 
 - The Android client is self-hosted/sideloaded. It uses an accessibility service (call-time microphone capture, floating-bubble text insertion and call-screen caller labels) and "display over other apps", so it is not intended for Google Play distribution.
 - Call capture requires the VoxNote accessibility service enabled and the app process alive; if the app is force-stopped or the service is off, calls are not recorded.
-- **iOS status:** the Swift source under `ios/` is complete but has not yet been compiled; the first macOS/Xcode build is pending. The V1 release is held as a pre-release until the iOS IPA is built. See [ios/README.md](ios/README.md).
+- **iOS status:** an experimental iOS client (source only, not yet built) lives in `ios/`; its Swift source is complete but has not yet been compiled, and the first macOS/Xcode build is pending. The V1 release is held as a pre-release until the iOS IPA is built. See [ios/README.md](ios/README.md).
 
 ## Requirements
 

@@ -9,12 +9,17 @@ struct HealthResponse: Codable {
     var modelReady: Bool?
     var addresses: [String]?
     var availableModels: [String]?
-    /// Per-device answer to "may this device paste on the host PC". Older
-    /// hosts omit it; those hosts use the host-wide default (allowed).
+    /// SHA-256 of the host certificate SPKI in lowercase hex. The client
+    /// requires it to match the pinned host identity.
+    var hostId: String?
+    /// Per-device answer to "may this device paste on the host PC".
+    /// Pairing v3 hosts always send it; missing is treated as false
+    /// (fail closed).
     var remoteOutputAllowed: Bool?
 
     enum CodingKeys: String, CodingKey {
         case status, model, addresses
+        case hostId = "host_id"
         case modelLoaded = "model_loaded"
         case modelReady = "model_ready"
         case availableModels = "available_models"
@@ -39,39 +44,156 @@ struct ASRResponse: Codable {
     }
 }
 
-struct PairCompleteRequest: Codable {
-    var pin: String
+// MARK: - Pairing v3 wire models
+
+struct PairBeginRequest: Codable {
     var deviceName: String
+    var platform: String
+    var phoneNonce: String
+    var phoneEphPub: String
 
     enum CodingKeys: String, CodingKey {
-        case pin
+        case platform
         case deviceName = "device_name"
+        case phoneNonce = "phone_nonce"
+        case phoneEphPub = "phone_eph_pub"
     }
 }
 
-struct PairCompleteResponse: Codable {
-    var deviceID: String
-    var token: String
-    var name: String
+struct PairBeginResponse: Codable {
+    var sessionId: String
+    var claimToken: String
+    var role: String
+    var hostId: String
+    var hostNonce: String
+    var hostEphPub: String
 
     enum CodingKeys: String, CodingKey {
-        case token, name
-        case deviceID = "device_id"
+        case role
+        case sessionId = "session_id"
+        case claimToken = "claim_token"
+        case hostId = "host_id"
+        case hostNonce = "host_nonce"
+        case hostEphPub = "host_eph_pub"
+    }
+}
+
+struct PairCompleteSasRequest: Codable {
+    var sessionId: String
+    var claimToken: String
+
+    enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case claimToken = "claim_token"
+    }
+}
+
+struct PairCompletePollResponse: Codable {
+    var status: String
+    var sessionId: String?
+    var role: String?
+    var deviceId: String?
+    var token: String?
+    var name: String?
+    var hostId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, role, token, name
+        case sessionId = "session_id"
+        case deviceId = "device_id"
+        case hostId = "host_id"
+    }
+}
+
+struct PairMeResponse: Codable {
+    var deviceId: String
+    var name: String
+    var role: String
+    var scopes: [String]
+    var hostId: String
+    var spkiSha256: String
+    var remoteOutputAllowed: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case name, role, scopes
+        case deviceId = "device_id"
+        case hostId = "host_id"
+        case spkiSha256 = "spki_sha256"
+        case remoteOutputAllowed = "remote_output_allowed"
+    }
+}
+
+/// Validates pairing results before anything is persisted: the approved poll
+/// response and `/pair/me` must agree on the device, the role and the pinned
+/// host identity.
+enum PairingApproval {
+    private static let identityMismatch = "Host identity did not match. Forget the host and pair again."
+    private static let invalidResponse = "Invalid pairing response"
+
+    static func validate(
+        approved: PairCompletePollResponse,
+        me: PairMeResponse,
+        pin: HostPin,
+        expectedRole: String
+    ) throws -> PairMeResponse {
+        guard approved.status == "approved" else {
+            throw APIError(kind: .malformed, message: invalidResponse)
+        }
+        guard let token = approved.token, !token.isEmpty,
+              let deviceId = approved.deviceId, !deviceId.isEmpty else {
+            throw APIError(kind: .malformed, message: invalidResponse)
+        }
+        if let role = approved.role, role != expectedRole {
+            throw APIError(kind: .malformed, message: invalidResponse)
+        }
+        if me.role != expectedRole {
+            throw APIError(kind: .malformed, message: invalidResponse)
+        }
+        guard approved.hostId == pin.hostId else {
+            throw APIError(kind: .identity, message: identityMismatch)
+        }
+        guard me.deviceId == deviceId else {
+            throw APIError(kind: .identity, message: identityMismatch)
+        }
+        guard me.hostId == pin.hostId else {
+            throw APIError(kind: .identity, message: identityMismatch)
+        }
+        guard me.spkiSha256 == pin.hostId else {
+            throw APIError(kind: .identity, message: identityMismatch)
+        }
+        return me
     }
 }
 
 struct APIError: Error, LocalizedError {
-    enum Kind {
+    enum Kind: Equatable {
         case unreachable
         case unauthorized
         case server(Int)
         case malformed
         case noSpeech
+        case identity
     }
 
     let kind: Kind
     let message: String
     var retryAfterSeconds: Double?
+    var code: String?
+    var statusCode: Int?
+
+    init(
+        kind: Kind,
+        message: String,
+        retryAfterSeconds: Double? = nil,
+        code: String? = nil,
+        statusCode: Int? = nil
+    ) {
+        self.kind = kind
+        self.message = message
+        self.retryAfterSeconds = retryAfterSeconds
+        self.code = code
+        self.statusCode = statusCode
+    }
 
     var errorDescription: String? { message }
 
@@ -203,4 +325,13 @@ struct HostProfile: Codable, Identifiable, Equatable {
     var deviceName: String
     /// The pairing identity this profile uses in `JobTarget`.
     var identity: String
+    /// Pinned host identity: lowercase hex SHA-256 of the host certificate
+    /// SPKI (64 chars). Missing on legacy profiles, which are discarded.
+    var hostID: String? = nil
+    /// The pinned host certificate (DER) as standard base64.
+    var certBase64: String? = nil
+    /// Role granted by the host: "guest" or "owner".
+    var role: String? = nil
+    /// Scopes the host returned for this device.
+    var scopes: [String]? = nil
 }

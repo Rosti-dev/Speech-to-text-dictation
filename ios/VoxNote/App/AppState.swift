@@ -23,6 +23,7 @@ final class AppState: ObservableObject {
         case ready(model: String)
         case loading
         case offline(String)
+        case identityProblem(String)
     }
 
     enum NoteState: Equatable {
@@ -31,6 +32,28 @@ final class AppState: ObservableObject {
         case uploading
     }
 
+    enum PairingState: Equatable {
+        case idle
+        case beginning
+        case codes(code: String, role: String)
+        case waiting(code: String, role: String)
+        case done(deviceName: String, role: String)
+        case failed(message: String, detail: String?)
+    }
+
+    private struct PendingPairing {
+        let host: String
+        let port: Int
+        let deviceName: String
+        let pin: HostPin
+        let sessionId: String
+        let claimToken: String
+        let role: String
+        let code: String
+        let startedAt: Date
+    }
+
+    @Published var pairingState: PairingState = .idle
     @Published var dictationState: DictationState = .idle
     @Published var noteState: NoteState = .idle
     @Published var noteStatus: String?
@@ -62,10 +85,15 @@ final class AppState: ObservableObject {
     private var currentNoteItem: PendingItem?
     private var uploadTask: Task<Void, Never>?
     private var healthTask: Task<Void, Never>?
+    private var pendingPairing: PendingPairing?
+    private var pairingTask: Task<Void, Never>?
 
     init(settings: SettingsStore = SettingsStore()) {
+        // Drop pre-pairing-v3 profiles (no pinned certificate or http host)
+        // before reading any profile-scoped preference.
+        settings.discardLegacyProfiles()
         self.settings = settings
-        self.api = APIClient()
+        self.api = APIClient(pinProvider: { [settings] in settings.activeHostPin() })
         self.store = DurableJobStore.defaultStore()
         self.transcripts = TranscriptStore.defaultStore()
         self.notesStore = NotesStore.defaultStore()
@@ -450,33 +478,411 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Pairing
+    // MARK: - Pairing (v3 method 3: matching code + host Allow)
 
-    func pair(pin: String, host: String, port: Int, name: String) async -> Result<Void, Error> {
-        do {
-            let response = try await api.pair(
-                pin: pin,
-                deviceName: name,
-                host: host,
-                port: port
-            )
-            settings.addProfile(
-                name: name.isEmpty ? host : name,
-                host: host,
-                port: port,
-                deviceName: name,
-                token: response.token
-            )
-            await refreshHealth()
-            return .success(())
-        } catch {
-            return .failure(error)
+    /// Start a pairing session: POST /pair/begin on the observing bootstrap
+    /// connection, then derive the SAS code locally from the observed host
+    /// certificate and the handshake values.
+    func beginPairing(host: String, port: Int?, deviceName: String) {
+        let rawHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawHost.lowercased().hasPrefix("http://") {
+            pairingState = .failed(message: L10n.t("pair.error.http"), detail: nil)
+            return
+        }
+        guard let entry = HostUrl.parseEntry(raw: rawHost) else {
+            pairingState = .failed(message: L10n.t("pair.error.host"), detail: nil)
+            return
+        }
+        let effectivePort: Int
+        if let port = port, port >= 1, port <= 65_535 {
+            effectivePort = port
+        } else if let inlinePort = entry.port, inlinePort >= 1, inlinePort <= 65_535 {
+            effectivePort = inlinePort
+        } else {
+            effectivePort = 9000
+        }
+        let trimmedName = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = String((trimmedName.isEmpty ? "iPhone" : trimmedName).prefix(64))
+        let hostValue = entry.host
+
+        pairingTask?.cancel()
+        pairingTask = nil
+        pendingPairing = nil
+        pairingState = .beginning
+        pairingTask = Task { @MainActor in
+            do {
+                let key = HostTLS.PairingKey()
+                let nonce = HostTLS.base64url(HostTLS.randomNonce16())
+                let observed = try await api.pairBegin(
+                    host: hostValue,
+                    port: effectivePort,
+                    deviceName: name,
+                    nonceB64: nonce,
+                    ephPubB64: key.spkiBase64Url
+                )
+                try Task.checkCancellation()
+                let r = observed.response
+                guard HostTLS.isSessionId(r.sessionId),
+                      let claimBytes = HostTLS.base64urlDecodeCanonical(r.claimToken),
+                      claimBytes.count == 32,
+                      r.role == "guest" || r.role == "owner",
+                      let hostNonceBytes = HostTLS.base64urlDecodeCanonical(r.hostNonce),
+                      hostNonceBytes.count == 16,
+                      let hostEphBytes = HostTLS.base64urlDecodeCanonical(r.hostEphPub),
+                      HostTLS.isValidP256SpkiDer(hostEphBytes),
+                      HostTLS.isHex64(r.hostId) else {
+                    pendingPairing = nil
+                    pairingState = .failed(message: L10n.t("pair.error.invalid"), detail: nil)
+                    return
+                }
+                let code = PairingSas.compute(
+                    sessionId: r.sessionId,
+                    role: r.role,
+                    phoneNonceB64: nonce,
+                    hostNonceB64: r.hostNonce,
+                    phoneEphPubB64: key.spkiBase64Url,
+                    hostEphPubB64: r.hostEphPub,
+                    hostSpkiB64: observed.hostSpkiB64
+                )
+                pendingPairing = PendingPairing(
+                    host: hostValue,
+                    port: effectivePort,
+                    deviceName: name,
+                    pin: observed.pin,
+                    sessionId: r.sessionId,
+                    claimToken: r.claimToken,
+                    role: r.role,
+                    code: code,
+                    startedAt: Date()
+                )
+                pairingState = .codes(code: code, role: r.role)
+            } catch is CancellationError {
+                return
+            } catch {
+                if Task.isCancelled { return }
+                let failure = mapPairingBeginError(error)
+                pendingPairing = nil
+                pairingState = .failed(message: failure.0, detail: failure.1)
+            }
         }
     }
 
+    /// The user tapped "Codes match": poll /pair/complete until the host
+    /// operator clicks Allow, then confirm via /pair/me before persisting.
+    func confirmPairing() {
+        guard case .codes(let code, let role) = pairingState,
+              let p = pendingPairing else { return }
+        pairingState = .waiting(code: code, role: role)
+        pairingTask?.cancel()
+        pairingTask = nil
+        pairingTask = Task { @MainActor in
+            let deadline = p.startedAt.addingTimeInterval(135)
+            var approved: PairCompletePollResponse?
+            var lastPollIssue: String?
+            while approved == nil {
+                if Task.isCancelled { return }
+                if Date() >= deadline {
+                    pendingPairing = nil
+                    pairingState = .failed(
+                        message: L10n.t("pair.error.expired"),
+                        detail: lastPollIssue
+                    )
+                    return
+                }
+                do {
+                    let poll = try await api.pairCompleteSas(
+                        host: p.host,
+                        port: p.port,
+                        pin: p.pin,
+                        sessionId: p.sessionId,
+                        claimToken: p.claimToken
+                    )
+                    try Task.checkCancellation()
+                    switch poll.status {
+                    case "pending":
+                        break
+                    case "approved":
+                        guard poll.hostId == p.pin.hostId,
+                              let token = poll.token, !token.isEmpty,
+                              let deviceId = poll.deviceId, !deviceId.isEmpty,
+                              poll.role == nil || poll.role == p.role else {
+                            pendingPairing = nil
+                            pairingState = .failed(
+                                message: L10n.t("pair.error.invalid"),
+                                detail: nil
+                            )
+                            return
+                        }
+                        approved = poll
+                    default:
+                        pendingPairing = nil
+                        pairingState = .failed(
+                            message: L10n.t("pair.error.invalid"),
+                            detail: nil
+                        )
+                        return
+                    }
+                } catch is CancellationError {
+                    return
+                } catch let error as APIError {
+                    if error.kind == .unreachable {
+                        lastPollIssue = error.message
+                    } else if let status = error.statusCode, (500...599).contains(status) {
+                        lastPollIssue = error.message
+                    } else {
+                        let failure = mapPairingPollError(error)
+                        pendingPairing = nil
+                        pairingState = .failed(message: failure.0, detail: failure.1)
+                        return
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    let failure = pairingFailure(
+                        L10n.t("pair.error.generic"),
+                        error.localizedDescription
+                    )
+                    pendingPairing = nil
+                    pairingState = .failed(message: failure.0, detail: failure.1)
+                    return
+                }
+                if approved == nil {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { return }
+                }
+            }
+            guard let approvedResp = approved, let token = approvedResp.token else { return }
+
+            var me: PairMeResponse?
+            var lastMeIssue: String?
+            while me == nil {
+                if Task.isCancelled { return }
+                if Date() >= deadline {
+                    pendingPairing = nil
+                    pairingState = .failed(
+                        message: L10n.t("pair.error.expired"),
+                        detail: lastMeIssue ?? lastPollIssue
+                    )
+                    return
+                }
+                do {
+                    let candidate = try await api.pairMe(
+                        token: token,
+                        host: p.host,
+                        port: p.port,
+                        pin: p.pin
+                    )
+                    try Task.checkCancellation()
+                    if candidate.role != p.role {
+                        pendingPairing = nil
+                        pairingState = .failed(
+                            message: L10n.t("pair.error.invalid"),
+                            detail: nil
+                        )
+                        return
+                    }
+                    let validated = try PairingApproval.validate(
+                        approved: approvedResp,
+                        me: candidate,
+                        pin: p.pin,
+                        expectedRole: p.role
+                    )
+                    me = validated
+                } catch is CancellationError {
+                    return
+                } catch let error as APIError {
+                    if error.kind == .unreachable {
+                        lastMeIssue = error.message
+                    } else if let status = error.statusCode, (500...599).contains(status) {
+                        lastMeIssue = error.message
+                    } else {
+                        let failure = mapPairingMeError(error)
+                        pendingPairing = nil
+                        pairingState = .failed(message: failure.0, detail: failure.1)
+                        return
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    let failure = pairingFailure(
+                        L10n.t("pair.error.generic"),
+                        error.localizedDescription
+                    )
+                    pendingPairing = nil
+                    pairingState = .failed(message: failure.0, detail: failure.1)
+                    return
+                }
+                if me == nil {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { return }
+                }
+            }
+            guard let meResp = me else { return }
+
+            let resolvedName = meResp.name.isEmpty ? p.deviceName : meResp.name
+            settings.addProfile(
+                name: resolvedName,
+                host: p.host,
+                port: p.port,
+                deviceName: p.deviceName,
+                token: token,
+                hostID: p.pin.hostId,
+                certBase64: p.pin.certDER.base64EncodedString(),
+                role: meResp.role,
+                scopes: meResp.scopes
+            )
+            settings.deviceName = p.deviceName
+            pendingPairing = nil
+            pairingTask = nil
+            pairingState = .done(deviceName: resolvedName, role: meResp.role)
+            await refreshHealth()
+        }
+    }
+
+    func cancelPairing() {
+        resetPairingState()
+    }
+
+    func resetPairingState() {
+        pairingTask?.cancel()
+        pairingTask = nil
+        pendingPairing = nil
+        pairingState = .idle
+    }
+
     func disconnect() {
+        pairingTask?.cancel()
+        pairingTask = nil
+        pendingPairing = nil
+        pairingState = .idle
         guard let profile = settings.activeProfile else { return }
-        settings.clearToken(for: profile.id)
+        settings.clearRemoteOutputGrant(for: profile.identity)
+        settings.removeProfile(profile.id)
+        remoteOutputAllowed = false
+        outputDestination = settings.outputDestination
+        Task { @MainActor in
+            await refreshHealth()
+        }
+    }
+
+    // MARK: - Pairing error mapping
+
+    private func pairingFailure(_ message: String, _ detail: String?) -> (String, String?) {
+        guard let detail, !detail.isEmpty, detail != message else {
+            return (message, nil)
+        }
+        return (message, detail)
+    }
+
+    private func identityPairingFailure(_ error: APIError) -> (String, String?) {
+        let lower = error.message.lowercased()
+        let isCertificate = lower.contains("expired") || lower.contains("not yet valid")
+        let message = isCertificate
+            ? L10n.t("pair.error.certInvalid")
+            : L10n.t("pair.error.hostChanged")
+        return pairingFailure(message, error.localizedDescription)
+    }
+
+    private func mapPairingBeginError(_ error: Error) -> (String, String?) {
+        guard let apiError = error as? APIError else {
+            return pairingFailure(L10n.t("pair.error.generic"), error.localizedDescription)
+        }
+        if apiError.kind == .identity {
+            return identityPairingFailure(apiError)
+        }
+        if apiError.kind == .unreachable {
+            return pairingFailure(L10n.t("pair.error.reach"), apiError.message)
+        }
+        if let code = apiError.code {
+            switch code {
+            case "pair_expired":
+                return pairingFailure(L10n.t("pair.error.expired"), apiError.message)
+            case "pair_no_session":
+                return pairingFailure(L10n.t("pair.error.noSession"), apiError.message)
+            case "pair_session_claimed":
+                return pairingFailure(L10n.t("pair.error.claimed"), apiError.message)
+            case "pair_invalid_claim":
+                return pairingFailure(L10n.t("pair.error.invalid"), apiError.message)
+            default:
+                break
+            }
+        }
+        if let status = apiError.statusCode {
+            if status == 410 {
+                return pairingFailure(L10n.t("pair.error.expired"), apiError.message)
+            }
+            if status == 429 {
+                return pairingFailure(L10n.t("pair.error.rate"), apiError.message)
+            }
+            if status == 403 || status == 409 {
+                return pairingFailure(L10n.t("pair.error.invalid"), apiError.message)
+            }
+            return pairingFailure(
+                String(format: L10n.t("pair.error.httpStatus"), status),
+                apiError.message
+            )
+        }
+        if apiError.kind == .malformed {
+            return pairingFailure(L10n.t("pair.error.invalid"), apiError.message)
+        }
+        return pairingFailure(L10n.t("pair.error.generic"), apiError.message)
+    }
+
+    private func mapPairingPollError(_ apiError: APIError) -> (String, String?) {
+        if apiError.kind == .identity {
+            return identityPairingFailure(apiError)
+        }
+        if let code = apiError.code {
+            switch code {
+            case "pair_expired":
+                return pairingFailure(L10n.t("pair.error.expired"), apiError.message)
+            case "pair_denied":
+                return pairingFailure(L10n.t("pair.error.denied"), apiError.message)
+            case "pair_cancelled":
+                return pairingFailure(L10n.t("pair.error.cancelled"), apiError.message)
+            case "pair_invalid_claim":
+                return pairingFailure(L10n.t("pair.error.invalid"), apiError.message)
+            case "pair_no_session":
+                return pairingFailure(L10n.t("pair.error.noSession"), apiError.message)
+            case "pair_session_claimed":
+                return pairingFailure(L10n.t("pair.error.claimed"), apiError.message)
+            default:
+                break
+            }
+        }
+        if let status = apiError.statusCode {
+            if status == 410 {
+                return pairingFailure(L10n.t("pair.error.expired"), apiError.message)
+            }
+            if status == 429 {
+                return pairingFailure(L10n.t("pair.error.rate"), apiError.message)
+            }
+            if status == 403 || status == 409 {
+                return pairingFailure(L10n.t("pair.error.invalid"), apiError.message)
+            }
+            return pairingFailure(
+                String(format: L10n.t("pair.error.httpStatus"), status),
+                apiError.message
+            )
+        }
+        if apiError.kind == .malformed {
+            return pairingFailure(L10n.t("pair.error.invalid"), apiError.message)
+        }
+        return pairingFailure(L10n.t("pair.error.generic"), apiError.message)
+    }
+
+    private func mapPairingMeError(_ apiError: APIError) -> (String, String?) {
+        if apiError.kind == .identity {
+            return identityPairingFailure(apiError)
+        }
+        if let status = apiError.statusCode {
+            if status == 401 || status == 403 {
+                return pairingFailure(L10n.t("pair.error.me"), apiError.message)
+            }
+            return pairingFailure(
+                String(format: L10n.t("pair.error.httpStatus"), status),
+                apiError.message
+            )
+        }
+        return pairingFailure(L10n.t("pair.error.me"), apiError.message)
     }
 
     // MARK: - Health
@@ -494,6 +900,7 @@ final class AppState: ObservableObject {
     func refreshHealth() async {
         guard let profile = settings.activeProfile else {
             health = .unknown
+            remoteOutputAllowed = false
             return
         }
         health = .checking
@@ -504,7 +911,7 @@ final class AppState: ObservableObject {
                 token: settings.token(for: profile.id)
             )
             health = response.ready ? .ready(model: response.model) : .loading
-            let allowed = response.remoteOutputAllowed ?? true
+            let allowed = response.remoteOutputAllowed == true
             remoteOutputAllowed = allowed
             settings.remoteOutputGranted = allowed
             if !allowed && settings.outputDestination == "host" {
@@ -512,12 +919,20 @@ final class AppState: ObservableObject {
                 outputDestination = "phone"
             }
         } catch {
-            health = .offline(error.localizedDescription)
-            // Keep this profile's last remembered grant while unreachable.
-            remoteOutputAllowed = settings.remoteOutputGranted
-            if !remoteOutputAllowed && settings.outputDestination == "host" {
-                settings.outputDestination = "phone"
-                outputDestination = "phone"
+            if let apiError = error as? APIError,
+               apiError.kind == .identity || apiError.kind == .unauthorized {
+                settings.clearRemoteOutputGrant(for: profile.identity)
+                remoteOutputAllowed = false
+                outputDestination = settings.outputDestination
+                health = .identityProblem(apiError.message)
+            } else {
+                health = .offline(error.localizedDescription)
+                // Keep this profile's last remembered grant while unreachable.
+                remoteOutputAllowed = settings.remoteOutputGranted
+                if !remoteOutputAllowed && settings.outputDestination == "host" {
+                    settings.outputDestination = "phone"
+                    outputDestination = "phone"
+                }
             }
         }
     }

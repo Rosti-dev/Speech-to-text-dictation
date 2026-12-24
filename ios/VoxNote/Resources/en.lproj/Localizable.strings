@@ -13,19 +13,41 @@
 
 /* Pairing */
 "pair.title" = "Pair with your host";
-"pair.intro" = "Open VoxNote on the computer, choose \"Pair new device\" and enter the PIN it shows.";
+"pair.intro" = "Open VoxNote on the computer, choose \"Pair New Device\", compare the code shown on both screens and tap \"Codes match\".";
 "pair.host" = "Host address";
-"pair.host.placeholder" = "192.168.1.50";
+"pair.host.placeholder" = "https://192.168.1.50";
 "pair.port" = "Port";
 "pair.device" = "Device name";
 "pair.device.placeholder" = "iPhone";
-"pair.pin" = "PIN";
 "pair.action" = "Pair";
 "pair.working" = "Pairing…";
 "pair.success" = "Paired as %@.";
 "pair.error.unreachable" = "Cannot reach the host - check the address and Wi-Fi";
-"pair.error.unauthorized" = "Wrong PIN or the host rejected the request";
+"pair.error.unauthorized" = "The host rejected the request";
 "pair.error.detail" = "Details";
+"pair.code.title" = "Matching code";
+"pair.code.hint" = "Check that the computer shows the same code, then tap Codes match. The host operator must also click Allow.";
+"pair.codesMatch" = "Codes match";
+"pair.waiting" = "Waiting for the host to allow this device…";
+"pair.cancel" = "Cancel";
+"pair.role.label" = "Role: %@";
+"pair.role.guest" = "Guest";
+"pair.role.owner" = "Owner";
+"pair.error.host" = "Enter a valid https:// host address";
+"pair.error.http" = "Plain http:// is not allowed. Use an https:// address.";
+"pair.error.denied" = "The host operator denied the pairing request";
+"pair.error.cancelled" = "The pairing session was cancelled. Start a new one on the host.";
+"pair.error.expired" = "The pairing session expired. Start a new one on the host.";
+"pair.error.invalid" = "Invalid pairing response. Start pairing again.";
+"pair.error.noSession" = "No pairing session is active on the host. Start Pair New Device there first.";
+"pair.error.claimed" = "Another device already claimed this pairing session. Start a new one on the host.";
+"pair.error.rate" = "Too many attempts. Wait a moment and try again.";
+"pair.error.hostChanged" = "Host identity changed. Forget the host and pair again.";
+"pair.error.certInvalid" = "The host certificate is not valid. Check the phone date and time and try again.";
+"pair.error.me" = "The host did not confirm this device. Pair again.";
+"pair.error.reach" = "Cannot reach the host. Check the address and Wi-Fi.";
+"pair.error.generic" = "Pairing failed";
+"pair.error.httpStatus" = "Host error %d";
 
 /* Dictation */
 "dictation.title" = "Dictation";
@@ -90,6 +112,8 @@
 "settings.hosts.paired" = "Paired";
 "settings.hosts.notPaired" = "Not paired";
 "settings.hosts.remove" = "Remove";
+"settings.host.role" = "%@ (%@)";
+"settings.host.identityProblem" = "Host identity changed. Forget the host and pair again.";
 "settings.keyboard" = "Keyboard";
 "settings.language" = "App language";
 "settings.language.hint" = "The language of the app. Dictation still transcribes the language you speak.";
@@ -114,6 +138,7 @@
 "ui.status.ready" = "Host ready";
 "ui.status.loading" = "The host is loading its model";
 "ui.status.unknown" = "Not paired";
+"ui.status.identityProblem" = "Host identity changed - re-pair";
 "ui.error.copy" = "Could not write to the clipboard";
 "ui.close" = "Close";
 "ui.back" = "Back";

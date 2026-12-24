@@ -17,7 +17,7 @@ behaviour.
 
 | Feature | State |
 | --- | --- |
-| Pair with a host over the LAN (PIN) | implemented |
+| Pair with a host (HTTPS, matching code + host Allow, pairing v3) | implemented in source (needs Mac build) |
 | Dictation, transcript copied to the clipboard | implemented |
 | Destination choice: This phone / Host computer (gated by host remote-typing approval) / Notes | implemented |
 | Parked recordings: send to Phone, Computer or Notes, per item or multi-select | implemented |
@@ -28,9 +28,9 @@ behaviour.
 | History with meeting grouping | implemented |
 | Named host profiles (add, switch, remove) | implemented |
 | App language: English, Deutsch, Русский, Українська | implemented |
-| Call recording, call notes, call audio and call diagnostics | **not possible on iOS**, see section 6 |
-| Floating microphone bubble over other apps | **not available on iOS**, see section 6 |
-| Custom keyboard extension | **not implemented**, see section 6 |
+| Call recording, call notes, call audio and call diagnostics | **not possible on iOS**, see section 7 |
+| Floating microphone bubble over other apps | **not available on iOS**, see section 7 |
+| Custom keyboard extension | **not implemented**, see section 7 |
 
 ---
 
@@ -109,16 +109,77 @@ first build. Treat it as a smoke test, not as a substitute for `xcodebuild`.
 
 ---
 
-## 3. The host contract
+## 3. Installing on an iPhone (process)
 
-Base URL `http://<host>:9000`. Every call except pairing carries
-`Authorization: Bearer <token>`.
+An unsigned IPA cannot be installed like an Android APK. iOS only installs
+apps that are signed by Apple for the specific device (or distributed
+through TestFlight/App Store review), so a Mac with Xcode is required at least
+once to build and sign the app.
+
+Steps on macOS:
+
+1. Install Xcode 15 or later and XcodeGen: `brew install xcodegen`.
+2. In `ios/`, generate the project: `xcodegen generate`, then
+   `open VoxNote.xcodeproj`.
+3. Select the **VoxNote** target, open Signing & Capabilities and pick your
+   Team (a free Apple ID personal team or a paid developer team). Change the
+   bundle identifier if the default `com.voxnote.app` is taken by your team.
+4. Connect the iPhone, select it as the run destination and press Run. On a
+   first install with a free account, enable **Developer Mode** on the phone
+   (Settings > Privacy & Security > Developer Mode, iOS 16+) and trust the
+   developer certificate (Settings > General > VPN & Device Management).
+5. To produce an IPA for another install method, archive the app
+   (Product > Archive or `xcodebuild archive` as in section 2) and use
+   Organizer > Distribute App or `xcodebuild -exportArchive` to export it.
+
+Distribution options:
+
+- **Free Apple ID personal team:** install directly from Xcode or re-sign an
+  exported IPA. The signature expires after 7 days, so the app must be
+  reinstalled weekly; Developer Mode and the developer trust step are
+  required.
+- **Paid Apple Developer Program ($99/year):** Ad Hoc distribution (register
+  each device's UDID, installs last 1 year), TestFlight (90-day builds,
+  invite testers; external beta testers need a short Apple beta review), or
+  App Store submission and review.
+- **Third-party sideloading tools (AltStore, Sideloadly, and similar):**
+  these still need an IPA that was built and signed on a Mac first; they
+  only re-sign it with an Apple ID on the user's computer. A free Apple ID
+  still expires after 7 days, a paid one lasts 1 year.
+
+Networking and pairing: the iPhone must be able to reach the host on the LAN
+or a VPN such as Tailscale, and the host operator pairs each device from the
+tray with **Pair New Device...** (pick Guest or Owner, start, compare the
+matching code on both screens, tap **Codes match** on the phone, click
+**Allow** on the host). There is no PIN entry on the phone.
+
+---
+
+## 4. The host contract
+
+Base URL `https://<host>:9000` (pairing v3: HTTPS only, never plain HTTP).
+The host keeps a persistent self-signed ECDSA P-256 certificate; the client
+pins it by the lowercase hex SHA-256 of its DER SubjectPublicKeyInfo
+(`host_id`, 64 chars, also returned as `spki_sha256` by `/pair/me`) and
+enforces its validity window. A changed or expired certificate fails closed
+with a forget-and-re-pair error. Every call except `/pair/begin` and the
+`/pair/complete` poll carries `Authorization: Bearer <token>`.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /health` | `{status, model, model_loaded, model_ready, addresses[], queue{...}, remote_output_allowed}` (send the device bearer to get this device's answer) |
-| `POST /pair/complete` | `{pin, device_name}` -> `{device_id, token, name}` |
+| `GET /health` | `{status, model, model_loaded, model_ready, addresses[], queue{...}, host_id, remote_output_allowed}`. Send the device bearer to get this device's answer; no bearer returns `remote_output_allowed: false`, an invalid or revoked bearer returns 401. `host_id` must match the pinned identity. |
+| `POST /pair/begin` | `{device_name, platform: "ios", phone_nonce, phone_eph_pub}` -> `{session_id, claim_token, role, host_id, host_nonce, host_eph_pub}`. Bootstrap TLS accepts the self-signed certificate once while recording it; no credentials are sent. The matching code is derived locally from the observed certificate, never trusted from the server. |
+| `POST /pair/complete` | SAS mode: `{session_id, claim_token}` polled once per second -> `{status: "pending"}` or `{status: "approved", device_id, token, name, role, host_id}` after the host operator clicks Allow. |
+| `GET /pair/me` | Confirms the new device and returns `{device_id, name, role, scopes, host_id, spki_sha256, remote_output_allowed}`. Called before anything is saved; if it fails, the token and pin are not persisted. |
 | `POST /asr` | multipart `file` -> `{text, language, model, duration, processing_time, duplicate}` |
+
+Pairing v3 (matching code + host Allow): both sides compute the 12-character
+code `XXXX-XXXX-XXXX` from the session id, role, nonces, ephemeral P-256 SPKI
+keys and the host certificate SPKI. The phone user taps **Codes match**, then
+the host operator clicks **Allow**. Roles are `guest` (transcribe only) and
+`owner` (transcribe plus remote host output by default). The iOS client has
+no PIN field and no QR scanner; legacy profiles from the old HTTP/PIN era
+(no pinned certificate or an `http://` host) are discarded on upgrade.
 
 Headers on `/asr`:
 
@@ -135,16 +196,17 @@ root from here.
 
 ---
 
-## 4. How the parts fit together
+## 5. How the parts fit together
 
 ```
 App/AppState.swift        the single observable state the screens read
 App/VoxNoteApp.swift      entry point
-Core/APIClient.swift      every network call, two timeout profiles
+Core/APIClient.swift      every network call, HTTPS pinning, timeout profiles
+Core/HostTLS.swift        DER/X.509 pinning, SAS code, host URL parsing
 Core/DurableJobStore.swift    audio + sidecar queue, retries, upload lock
 Core/TranscriptStore.swift    history JSONL + dedupe receipts
 Core/NotesStore.swift         local notes JSONL + Markdown export
-Core/SettingsStore.swift      host profiles, preferences, Keychain tokens
+Core/SettingsStore.swift      host profiles, pinned certificates, Keychain tokens
 Core/RetryPolicy.swift        backoff and Retry-After handling
 Core/L10n.swift               runtime language switching
 Audio/AudioRecorder.swift     AVAudioRecorder wrapper, mono 16 kHz AAC
@@ -172,10 +234,11 @@ The rules that make it reliable, and that the Android client also follows:
 
 ---
 
-## 5. What is different from Android, and why
+## 6. What is different from Android, and why
 
 | Topic | Android | iOS | Why |
 | --- | --- | --- | --- |
+| Pairing | pairing v3: HTTPS, pinned host certificate, matching code + host Allow | same pairing v3 flow, no PIN UI | same host contract |
 | Container | OGG/Opus | m4a/AAC | AVFoundation cannot write OGG. The host decodes by content and already accepts m4a. |
 | Timeout choice | by `source` | by `source` | same rule |
 | Foreground anchor | microphone foreground service | `audio` background mode + active `AVAudioSession` | iOS has no foreground service |
@@ -188,7 +251,13 @@ The rules that make it reliable, and that the Android client also follows:
 
 ---
 
-## 6. Deliberately not implemented
+## 7. Deliberately not implemented
+
+### Legacy PIN pairing
+
+The iOS client has no PIN entry field and no hidden PIN fallback. Pairing v3
+(matching code + host Allow over pinned HTTPS) is the only pairing flow here;
+the host's hidden PIN fallback exists only for headless setups.
 
 ### Call recording and call notes
 
@@ -215,7 +284,7 @@ extension is unreliable across iOS versions. The recommended design:
 4. The user pastes.
 
 That is one extra app switch, but it is dependable. Before building it, run
-the spike in section 7 and only skip the app switch if the extension can
+the spike in section 8 and only skip the app switch if the extension can
 record reliably on the oldest iOS version you support.
 
 Note that iOS keyboards cannot switch to another keyboard programmatically,
@@ -230,7 +299,7 @@ client shows one flat transcript.
 
 ---
 
-## 7. The spike to run first
+## 8. The spike to run first
 
 Before building anything else, on a real device:
 
@@ -246,7 +315,7 @@ else is blocked on it.
 
 ---
 
-## 8. Working agreements
+## 9. Working agreements
 
 - Keep the iOS project in `ios/`. Never mix it with `android_app/`.
 - The host API lives in `src/` at the repository root; keep changes to the

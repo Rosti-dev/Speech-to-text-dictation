@@ -103,6 +103,8 @@ struct HealthBadge: View {
             return L10n.t("ui.status.loading")
         case .offline:
             return L10n.t("ui.status.offline")
+        case .identityProblem(_):
+            return L10n.t("ui.status.identityProblem")
         }
     }
 
@@ -112,7 +114,7 @@ struct HealthBadge: View {
             return .green
         case .loading, .checking:
             return .orange
-        case .offline:
+        case .offline, .identityProblem(_):
             return .red
         case .unknown:
             return .secondary

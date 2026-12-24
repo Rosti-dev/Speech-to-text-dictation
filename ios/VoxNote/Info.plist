@@ -38,18 +38,12 @@
 	<!-- The microphone is used for dictation and for meeting recordings. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>VoxNote records your voice to turn it into text, and to record meetings.</string>
-	<!-- The host is a computer on the same network. -->
+	<!--
+	  The host is a computer on the same network, reached over HTTPS with a
+	  pinned self-signed certificate.
+	-->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>VoxNote connects to your own computer on the local network to send recordings for transcription.</string>
-	<!--
-	  The host is a self-hosted server on the LAN, reached over plain HTTP.
-	  Local networking is allowed; arbitrary insecure loads are not.
-	-->
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
 	<!--
 	  Recording must keep running while the app is in the background and the
 	  screen is locked. This is the only background mode the app uses.

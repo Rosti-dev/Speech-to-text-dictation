@@ -13,19 +13,41 @@
 
 /* Kopplung */
 "pair.title" = "Mit dem Host koppeln";
-"pair.intro" = "Öffne VoxNote auf dem Computer, wähle „Neues Gerät koppeln“ und gib die angezeigte PIN ein.";
+"pair.intro" = "Öffne VoxNote auf dem Computer, wähle „Pair New Device“ (Neues Gerät koppeln), vergleiche den Code auf beiden Bildschirmen und tippe auf „Codes stimmen überein“.";
 "pair.host" = "Host-Adresse";
-"pair.host.placeholder" = "192.168.1.50";
+"pair.host.placeholder" = "https://192.168.1.50";
 "pair.port" = "Port";
 "pair.device" = "Gerätename";
 "pair.device.placeholder" = "iPhone";
-"pair.pin" = "PIN";
 "pair.action" = "Koppeln";
 "pair.working" = "Kopplung läuft…";
 "pair.success" = "Gekoppelt als %@.";
 "pair.error.unreachable" = "Host nicht erreichbar - prüfe Adresse und WLAN";
-"pair.error.unauthorized" = "Falsche PIN oder der Host hat die Anfrage abgelehnt";
+"pair.error.unauthorized" = "Der Host hat die Anfrage abgelehnt";
 "pair.error.detail" = "Details";
+"pair.code.title" = "Abgleichcode";
+"pair.code.hint" = "Prüfe, ob der Computer denselben Code zeigt, und tippe dann auf „Codes stimmen überein“. Die Person am Host muss außerdem auf „Allow“ klicken.";
+"pair.codesMatch" = "Codes stimmen überein";
+"pair.waiting" = "Warte, bis der Host dieses Gerät freigibt…";
+"pair.cancel" = "Abbrechen";
+"pair.role.label" = "Rolle: %@";
+"pair.role.guest" = "Gast";
+"pair.role.owner" = "Besitzer";
+"pair.error.host" = "Gib eine gültige https:// Host-Adresse ein";
+"pair.error.http" = "Einfaches http:// ist nicht erlaubt. Verwende eine https:// Adresse.";
+"pair.error.denied" = "Der Host-Bediener hat die Kopplung abgelehnt";
+"pair.error.cancelled" = "Die Kopplungssitzung wurde abgebrochen. Starte am Host eine neue.";
+"pair.error.expired" = "Die Kopplungssitzung ist abgelaufen. Starte am Host eine neue.";
+"pair.error.invalid" = "Ungültige Kopplungsantwort. Starte die Kopplung erneut.";
+"pair.error.noSession" = "Am Host ist keine Kopplungssitzung aktiv. Starte dort zuerst „Neues Gerät koppeln“.";
+"pair.error.claimed" = "Ein anderes Gerät hat diese Kopplungssitzung bereits beansprucht. Starte am Host eine neue.";
+"pair.error.rate" = "Zu viele Versuche. Warte kurz und versuche es erneut.";
+"pair.error.hostChanged" = "Die Host-Identität hat sich geändert. Host vergessen und erneut koppeln.";
+"pair.error.certInvalid" = "Das Host-Zertifikat ist ungültig. Prüfe Datum und Uhrzeit des iPhones und versuche es erneut.";
+"pair.error.me" = "Der Host hat dieses Gerät nicht bestätigt. Kopple erneut.";
+"pair.error.reach" = "Host nicht erreichbar. Prüfe Adresse und WLAN.";
+"pair.error.generic" = "Kopplung fehlgeschlagen";
+"pair.error.httpStatus" = "Host-Fehler %d";
 
 /* Diktat */
 "dictation.title" = "Diktat";
@@ -90,6 +112,8 @@
 "settings.hosts.paired" = "Gekoppelt";
 "settings.hosts.notPaired" = "Nicht gekoppelt";
 "settings.hosts.remove" = "Entfernen";
+"settings.host.role" = "%@ (%@)";
+"settings.host.identityProblem" = "Host-Identität hat sich geändert. Host vergessen und erneut koppeln.";
 "settings.keyboard" = "Tastatur";
 "settings.language" = "App-Sprache";
 "settings.language.hint" = "Die Sprache der App. Das Diktat erkennt weiterhin die Sprache, die du sprichst.";
@@ -114,6 +138,7 @@
 "ui.status.ready" = "Host bereit";
 "ui.status.loading" = "Der Host lädt sein Modell";
 "ui.status.unknown" = "Nicht gekoppelt";
+"ui.status.identityProblem" = "Host-Identität geändert - neu koppeln";
 "ui.error.copy" = "Kopieren in die Zwischenablage fehlgeschlagen";
 "ui.close" = "Schließen";
 "ui.back" = "Zurück";

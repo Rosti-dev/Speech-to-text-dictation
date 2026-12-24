@@ -13,19 +13,41 @@
 
 /* Сопряжение */
 "pair.title" = "Сопряжение с host";
-"pair.intro" = "Откройте VoxNote на компьютере, выберите «Сопрячь новое устройство» и введите показанный PIN.";
+"pair.intro" = "Откройте VoxNote на компьютере, выберите «Сопрячь новое устройство», сравните код на обоих экранах и нажмите «Коды совпадают».";
 "pair.host" = "Адрес host";
-"pair.host.placeholder" = "192.168.1.50";
+"pair.host.placeholder" = "https://192.168.1.50";
 "pair.port" = "Порт";
 "pair.device" = "Имя устройства";
 "pair.device.placeholder" = "iPhone";
-"pair.pin" = "PIN";
 "pair.action" = "Сопрячьте";
 "pair.working" = "Сопряжение…";
 "pair.success" = "Сопряжено как %@.";
 "pair.error.unreachable" = "Host недоступен - проверьте адрес и сеть Wi-Fi";
-"pair.error.unauthorized" = "Неверный PIN или host отклонил запрос";
+"pair.error.unauthorized" = "Host отклонил запрос";
 "pair.error.detail" = "Подробности";
+"pair.code.title" = "Код сверки";
+"pair.code.hint" = "Проверьте, что на компьютере показан тот же код, и нажмите «Коды совпадают». Оператор host также должен нажать «Allow».";
+"pair.codesMatch" = "Коды совпадают";
+"pair.waiting" = "Ожидание разрешения от host…";
+"pair.cancel" = "Отмена";
+"pair.role.label" = "Роль: %@";
+"pair.role.guest" = "Гость";
+"pair.role.owner" = "Владелец";
+"pair.error.host" = "Введите корректный адрес host с https://";
+"pair.error.http" = "Обычный http:// запрещён. Используйте адрес https://.";
+"pair.error.denied" = "Оператор host отклонил запрос на сопряжение";
+"pair.error.cancelled" = "Сессия сопряжения отменена. Начните новую на host.";
+"pair.error.expired" = "Сессия сопряжения истекла. Начните новую на host.";
+"pair.error.invalid" = "Некорректный ответ сопряжения. Начните сопряжение заново.";
+"pair.error.noSession" = "На host нет активной сессии сопряжения. Сначала запустите «Сопрячь новое устройство».";
+"pair.error.claimed" = "Другое устройство уже заняло сессию сопряжения. Начните новую на host.";
+"pair.error.rate" = "Слишком много попыток. Подождите немного и повторите.";
+"pair.error.hostChanged" = "Идентичность host изменилась. Забудьте host и сопрягите заново.";
+"pair.error.certInvalid" = "Сертификат host недействителен. Проверьте дату и время на iPhone и повторите.";
+"pair.error.me" = "Host не подтвердил это устройство. Сопрягите заново.";
+"pair.error.reach" = "Host недоступен. Проверьте адрес и Wi-Fi.";
+"pair.error.generic" = "Не удалось выполнить сопряжение";
+"pair.error.httpStatus" = "Ошибка host %d";
 
 /* Диктовка */
 "dictation.title" = "Диктовка";
@@ -90,6 +112,8 @@
 "settings.hosts.paired" = "Сопряжено";
 "settings.hosts.notPaired" = "Не сопряжено";
 "settings.hosts.remove" = "Удалить";
+"settings.host.role" = "%@ (%@)";
+"settings.host.identityProblem" = "Идентичность host изменилась. Забудьте host и сопрягите заново.";
 "settings.keyboard" = "Клавиатура";
 "settings.language" = "Язык приложения";
 "settings.language.hint" = "Язык интерфейса. Диктовка по-прежнему распознаёт язык, на котором вы говорите.";
@@ -114,6 +138,7 @@
 "ui.status.ready" = "Host готов";
 "ui.status.loading" = "Host загружает модель";
 "ui.status.unknown" = "Не сопряжено";
+"ui.status.identityProblem" = "Идентичность host изменилась - сопрягите заново";
 "ui.error.copy" = "Не удалось записать в буфер обмена";
 "ui.close" = "Закрыть";
 "ui.back" = "Назад";

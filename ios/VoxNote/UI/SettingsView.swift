@@ -24,6 +24,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             hostsSection
+            identityProblemSection
             languageSection
             retentionSection
             destinationSection
@@ -36,7 +37,14 @@ struct SettingsView: View {
         .onChange(of: addingHost) { presented in
             if !presented { load() }
         }
-        .sheet(isPresented: $addingHost) {
+        .sheet(
+            isPresented: $addingHost,
+            onDismiss: {
+                if case .done(_, _) = state.pairingState {
+                    state.resetPairingState()
+                }
+            }
+        ) {
             NavigationStack {
                 PairingView(isSheet: true)
                     .environmentObject(state)
@@ -100,6 +108,22 @@ struct SettingsView: View {
             Text(L10n.t("settings.hosts"))
         } footer: {
             Text(L10n.t("settings.hosts.hint"))
+        }
+    }
+
+    @ViewBuilder
+    private var identityProblemSection: some View {
+        if case .identityProblem(let message) = state.health {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L10n.t("settings.host.identityProblem"))
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -286,18 +310,23 @@ struct SettingsView: View {
     private func select(_ profile: HostProfile) {
         state.settings.activeProfileID = profile.id
         activeID = profile.id
-        paired = !state.settings.activeToken().isEmpty
+        paired = state.settings.isPaired
         Task { @MainActor in
             await state.refreshHealth()
         }
     }
 
     private func hostStatus(_ profile: HostProfile) -> String {
-        let hasToken = !state.settings.token(for: profile.id).isEmpty
-        if activeID == profile.id && hasToken {
-            return L10n.t("settings.hosts.active")
+        let complete = state.settings.profileIsComplete(profile)
+        let base: String
+        if activeID == profile.id && complete {
+            base = L10n.t("settings.hosts.active")
+        } else {
+            base = complete ? L10n.t("settings.hosts.paired") : L10n.t("settings.hosts.notPaired")
         }
-        return hasToken ? L10n.t("settings.hosts.paired") : L10n.t("settings.hosts.notPaired")
+        guard let role = profile.role else { return base }
+        let roleName = role == "owner" ? L10n.t("pair.role.owner") : L10n.t("pair.role.guest")
+        return String(format: L10n.t("settings.host.role"), base, roleName)
     }
 
     private func appVersion() -> String {

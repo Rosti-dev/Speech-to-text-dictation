@@ -13,19 +13,41 @@
 
 /* Сполучення */
 "pair.title" = "Сполучення з хостом";
-"pair.intro" = "Відкрийте VoxNote на комп’ютері, виберіть «Сполучити новий пристрій» і введіть показаний PIN.";
+"pair.intro" = "Відкрийте VoxNote на комп’ютері, виберіть «Сполучити новий пристрій», порівняйте код на обох екранах і натисніть «Коди збігаються».";
 "pair.host" = "Адреса хоста";
-"pair.host.placeholder" = "192.168.1.50";
+"pair.host.placeholder" = "https://192.168.1.50";
 "pair.port" = "Порт";
 "pair.device" = "Назва пристрою";
 "pair.device.placeholder" = "iPhone";
-"pair.pin" = "PIN";
 "pair.action" = "Сполучити";
 "pair.working" = "Сполучення…";
 "pair.success" = "Сполучено як %@.";
 "pair.error.unreachable" = "Хост недоступний - перевірте адресу та мережу Wi-Fi";
-"pair.error.unauthorized" = "Неправильний PIN або хост відхилив запит";
+"pair.error.unauthorized" = "Хост відхилив запит";
 "pair.error.detail" = "Подробиці";
+"pair.code.title" = "Код звірки";
+"pair.code.hint" = "Перевірте, що на комп’ютері показано той самий код, і натисніть «Коди збігаються». Оператор хоста також має натиснути «Allow».";
+"pair.codesMatch" = "Коди збігаються";
+"pair.waiting" = "Очікування дозволу від хоста…";
+"pair.cancel" = "Скасувати";
+"pair.role.label" = "Роль: %@";
+"pair.role.guest" = "Гість";
+"pair.role.owner" = "Власник";
+"pair.error.host" = "Введіть коректну адресу хоста з https://";
+"pair.error.http" = "Звичайний http:// заборонено. Використовуйте адресу https://.";
+"pair.error.denied" = "Оператор хоста відхилив запит на сполучення";
+"pair.error.cancelled" = "Сесію сполучення скасовано. Почніть нову на хості.";
+"pair.error.expired" = "Сесія сполучення закінчилася. Почніть нову на хості.";
+"pair.error.invalid" = "Некоректна відповідь сполучення. Почніть сполучення знову.";
+"pair.error.noSession" = "На хості немає активної сесії сполучення. Спершу запустіть «Сполучити новий пристрій».";
+"pair.error.claimed" = "Інший пристрій уже зайняв цю сесію сполучення. Почніть нову на хості.";
+"pair.error.rate" = "Забагато спроб. Зачекайте мить і повторіть.";
+"pair.error.hostChanged" = "Ідентичність хоста змінилася. Забудьте хост і сполучіть знову.";
+"pair.error.certInvalid" = "Сертифікат хоста недійсний. Перевірте дату й час на iPhone і повторіть.";
+"pair.error.me" = "Хост не підтвердив цей пристрій. Сполучіть знову.";
+"pair.error.reach" = "Хост недоступний. Перевірте адресу та Wi-Fi.";
+"pair.error.generic" = "Не вдалося виконати сполучення";
+"pair.error.httpStatus" = "Помилка хоста %d";
 
 /* Диктовка */
 "dictation.title" = "Диктовка";
@@ -90,6 +112,8 @@
 "settings.hosts.paired" = "Сполучено";
 "settings.hosts.notPaired" = "Не сполучено";
 "settings.hosts.remove" = "Видалити";
+"settings.host.role" = "%@ (%@)";
+"settings.host.identityProblem" = "Ідентичність хоста змінилася. Забудьте хост і сполучіть знову.";
 "settings.keyboard" = "Клавіатура";
 "settings.language" = "Мова застосунку";
 "settings.language.hint" = "Мова інтерфейсу. Диктовка й далі розпізнає мову, якою ви говорите.";
@@ -114,6 +138,7 @@
 "ui.status.ready" = "Хост готовий";
 "ui.status.loading" = "Хост завантажує модель";
 "ui.status.unknown" = "Не сполучено";
+"ui.status.identityProblem" = "Ідентичність хоста змінилася - сполучіть знову";
 "ui.error.copy" = "Не вдалося записати до буфера обміну";
 "ui.close" = "Закрити";
 "ui.back" = "Назад";

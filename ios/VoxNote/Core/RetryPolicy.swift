@@ -31,7 +31,7 @@ enum RetryPolicy {
         case .server(let code):
             // 408 (timeout), 429 (too many requests) and 5xx are transient.
             return code == 408 || code == 429 || (500...599).contains(code)
-        case .unauthorized, .malformed, .noSpeech:
+        case .unauthorized, .malformed, .noSpeech, .identity:
             return false
         }
     }

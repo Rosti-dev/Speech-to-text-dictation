@@ -129,4 +129,134 @@ final class SettingsStoreTests: XCTestCase {
         settings.outputDestination = "host"
         XCTAssertEqual(settings.effectiveOutputDestination, "phone")
     }
+
+    func testClearRemoteOutputGrantPreservesNotesAndFallsBackFromHost() throws {
+        let name = "voxnote-settings-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        let settings = SettingsStore(defaults: defaults)
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let profile = HostProfile(
+            id: "p",
+            name: "P",
+            host: "192.0.2.1",
+            port: 9000,
+            deviceName: "",
+            identity: "id-grant"
+        )
+        defaults.set(try JSONEncoder().encode([profile]), forKey: "host_profiles")
+        defaults.set("p", forKey: "active_host_profile")
+
+        settings.outputDestination = "notes"
+        settings.remoteOutputGranted = true
+        XCTAssertTrue(settings.remoteOutputGranted)
+        XCTAssertNotNil(defaults.object(forKey: "remote_output_granted_id-grant"))
+        settings.clearRemoteOutputGrant(for: "id-grant")
+        XCTAssertEqual(settings.outputDestination, "notes")
+        XCTAssertFalse(settings.remoteOutputGranted)
+        XCTAssertNil(defaults.object(forKey: "remote_output_granted_id-grant"))
+
+        settings.outputDestination = "host"
+        settings.remoteOutputGranted = true
+        XCTAssertTrue(settings.remoteOutputGranted)
+        settings.clearRemoteOutputGrant(for: "id-grant")
+        XCTAssertEqual(settings.outputDestination, "phone")
+        XCTAssertFalse(settings.remoteOutputGranted)
+        XCTAssertNil(defaults.object(forKey: "remote_output_granted_id-grant"))
+    }
+
+    func testDiscardLegacyProfilesKeepsOnlyCompletePairingV3Profiles() throws {
+        let name = "voxnote-settings-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        let settings = SettingsStore(defaults: defaults)
+
+        let validID = "valid-\(UUID().uuidString.lowercased())"
+        let httpID = "http-\(UUID().uuidString.lowercased())"
+        let legacyID = "legacy-\(UUID().uuidString.lowercased())"
+        let ipv6ID = "ipv6-\(UUID().uuidString.lowercased())"
+        let certBase64 = "MIIBUzCB+aADAgECAhASNFZ4kKvN7xI0VniQq83vMAoGCCqGSM49BAMCMB0xGzAZBgNVBAMMEnZveG5vdGUtdGVzdC12YWxpZDAeFw0yMDAxMDEwMDAwMDBaFw0zNjAxMDEwMDAwMDBaMB0xGzAZBgNVBAMMEnZveG5vdGUtdGVzdC12YWxpZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABKIqGuNkGjJcxg6AfsSw3u4taZtKJ3X4/ukZifslFhHx3Y7UtDSe2aLP/0sTnAFVyHXALqdxN8FDYIjvIiV4iimjGzAZMBcGA1UdEQQQMA6CDHZveG5vdGUtaG9zdDAKBggqhkjOPQQDAgNJADBGAiEAzzew0LeTGod9uTAZAnErgPKxBnb5MN9q81h9pKQye7sCIQCHn3tRI0ulRCQDnzh1w2E/EXxddsOaNuGgx88i5ioMhw=="
+        let hostID = "030d4b528688e2d1fe314114736130e9287273ff69a8a61b3c8a38542f24a426"
+        defer {
+            settings.clearToken(for: validID)
+            settings.clearToken(for: httpID)
+            settings.clearToken(for: legacyID)
+            settings.clearToken(for: ipv6ID)
+            defaults.removePersistentDomain(forName: name)
+        }
+
+        let valid = HostProfile(
+            id: validID,
+            name: "Valid",
+            host: "192.168.1.50",
+            port: 9000,
+            deviceName: "iPhone",
+            identity: "id-valid",
+            hostID: hostID,
+            certBase64: certBase64,
+            role: "guest",
+            scopes: ["transcribe"]
+        )
+        let http = HostProfile(
+            id: httpID,
+            name: "Old HTTP",
+            host: "http://192.168.1.60",
+            port: 9000,
+            deviceName: "iPhone",
+            identity: "id-http",
+            hostID: hostID,
+            certBase64: certBase64,
+            role: "guest",
+            scopes: ["transcribe"]
+        )
+        let legacy = HostProfile(
+            id: legacyID,
+            name: "Legacy",
+            host: "192.168.1.70",
+            port: 9000,
+            deviceName: "iPhone",
+            identity: "id-legacy"
+        )
+        let ipv6 = HostProfile(
+            id: ipv6ID,
+            name: "IPv6",
+            host: "[::1]",
+            port: 9443,
+            deviceName: "iPhone",
+            identity: "id-ipv6",
+            hostID: hostID,
+            certBase64: certBase64,
+            role: "owner",
+            scopes: ["transcribe", "remote_output"]
+        )
+        settings.profiles = [legacy, valid, http, ipv6]
+        settings.activeProfileID = httpID
+        settings.saveToken("token-valid", for: validID)
+        settings.saveToken("token-http", for: httpID)
+        // Legacy token-only profile: no pinned certificate.
+        settings.saveToken("token-legacy", for: legacyID)
+        settings.saveToken("token-ipv6", for: ipv6ID)
+        defaults.set(true, forKey: "remote_output_granted_id-http")
+        defaults.set(true, forKey: "remote_output_granted_id-legacy")
+        defaults.set("http://192.168.1.70", forKey: "host_url")
+        defaults.set(9000, forKey: "host_port")
+
+        // Constructing the store must not discard anything by itself.
+        XCTAssertEqual(SettingsStore(defaults: defaults).profiles.count, 4)
+
+        settings.discardLegacyProfiles()
+
+        XCTAssertEqual(settings.profiles.map { $0.id }, [validID, ipv6ID])
+        XCTAssertEqual(settings.activeProfileID, validID)
+        XCTAssertEqual(settings.token(for: validID), "token-valid")
+        XCTAssertEqual(settings.token(for: ipv6ID), "token-ipv6")
+        XCTAssertTrue(settings.token(for: httpID).isEmpty)
+        XCTAssertTrue(settings.token(for: legacyID).isEmpty)
+        XCTAssertNil(defaults.object(forKey: "remote_output_granted_id-http"))
+        XCTAssertNil(defaults.object(forKey: "remote_output_granted_id-legacy"))
+        XCTAssertNil(defaults.object(forKey: "host_url"))
+        XCTAssertNil(defaults.object(forKey: "host_port"))
+        XCTAssertTrue(settings.isPaired)
+        XCTAssertTrue(settings.profileIsComplete(valid))
+        XCTAssertTrue(settings.profileIsComplete(ipv6))
+    }
 }

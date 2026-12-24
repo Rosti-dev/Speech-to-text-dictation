@@ -122,20 +122,61 @@ final class SettingsStore {
         return token(for: profile.id)
     }
 
+    /// The pinned certificate for a profile, validated against its `hostID`.
+    func hostPin(for profile: HostProfile) -> HostPin? {
+        guard let hostID = profile.hostID,
+              let certBase64 = profile.certBase64,
+              let certDER = HostTLS.dataFromBase64(certBase64) else { return nil }
+        return HostTLS.validatePin(certDER: certDER, expectedHostID: hostID)
+    }
+
+    func activeHostPin() -> HostPin? {
+        guard let profile = activeProfile else { return nil }
+        return hostPin(for: profile)
+    }
+
+    /// Pairing v3 requires an https host, a valid port, a token and a
+    /// validated pinned certificate. Legacy token-only profiles fail closed.
+    func isCompleteProfile(_ profile: HostProfile, token: String) -> Bool {
+        guard HostUrl.normalizeHost(raw: profile.host) != nil else { return false }
+        guard profile.port >= 1, profile.port <= 65_535 else { return false }
+        guard !token.isEmpty else { return false }
+        return hostPin(for: profile) != nil
+    }
+
+    func profileIsComplete(_ profile: HostProfile) -> Bool {
+        isCompleteProfile(profile, token: token(for: profile.id))
+    }
+
     var isPaired: Bool {
         guard let profile = activeProfile else { return false }
-        return !token(for: profile.id).isEmpty
+        return isCompleteProfile(profile, token: token(for: profile.id))
     }
 
     @discardableResult
-    func addProfile(name: String, host: String, port: Int, deviceName: String, token: String) -> HostProfile {
+    func addProfile(
+        name: String,
+        host: String,
+        port: Int,
+        deviceName: String,
+        token: String,
+        hostID: String,
+        certBase64: String,
+        role: String? = nil,
+        scopes: [String]? = nil
+    ) -> HostProfile {
+        let normalizedHost = HostUrl.normalizeHost(raw: host) ?? host
         let profile = HostProfile(
             id: UUID().uuidString.lowercased(),
-            name: name.isEmpty ? host : name,
-            host: host,
+            name: name.isEmpty ? normalizedHost : name,
+            host: normalizedHost,
             port: port,
             deviceName: deviceName,
-            identity: UUID().uuidString.lowercased()
+            identity: UUID().uuidString.lowercased(),
+            hostID: hostID,
+            certBase64: certBase64,
+            role: role,
+            scopes: scopes
         )
         profiles.append(profile)
         saveToken(token, for: profile.id)
@@ -144,11 +185,48 @@ final class SettingsStore {
     }
 
     func removeProfile(_ id: String) {
+        if let removed = profiles.first(where: { $0.id == id }) {
+            defaults.removeObject(
+                forKey: "\(Key.remoteOutputGrantedPrefix)\(removed.identity)"
+            )
+        }
         profiles.removeAll { $0.id == id }
         clearToken(for: id)
         if activeProfileID == id {
             activeProfileID = profiles.first?.id
         }
+    }
+
+    /// Remove profiles left over from the pre-pairing-v3 era (token-only,
+    /// no pinned certificate, or a non-https host). Explicit, called by
+    /// AppState at startup, never from `init` so unit tests stay isolated.
+    func discardLegacyProfiles() {
+        let current = profiles
+        var kept: [HostProfile] = []
+        var removed: [HostProfile] = []
+        for profile in current {
+            let hasToken = !token(for: profile.id).isEmpty
+            let hasHttpsHost = HostUrl.normalizeHost(raw: profile.host) != nil
+            if hasToken && hasHttpsHost && hostPin(for: profile) != nil {
+                kept.append(profile)
+            } else {
+                removed.append(profile)
+            }
+        }
+        for profile in removed {
+            clearToken(for: profile.id)
+            defaults.removeObject(
+                forKey: "\(Key.remoteOutputGrantedPrefix)\(profile.identity)"
+            )
+        }
+        profiles = kept
+        if let active = activeProfileID, kept.contains(where: { $0.id == active }) {
+            activeProfileID = active
+        } else {
+            activeProfileID = kept.first?.id
+        }
+        defaults.removeObject(forKey: Key.legacyHost)
+        defaults.removeObject(forKey: Key.legacyPort)
     }
 
     /// Turn a single-host setup into the first profile. Reusing the identity
@@ -204,6 +282,15 @@ final class SettingsStore {
     var remoteOutputGranted: Bool {
         get { defaults.object(forKey: remoteOutputGrantedKey) as? Bool ?? false }
         set { defaults.set(newValue, forKey: remoteOutputGrantedKey) }
+    }
+
+    /// Forget one profile's remembered PC paste grant. Only a "host"
+    /// destination falls back to "phone"; "notes" and "phone" are untouched.
+    func clearRemoteOutputGrant(for identity: String) {
+        defaults.removeObject(forKey: "\(Key.remoteOutputGrantedPrefix)\(identity)")
+        if outputDestination == "host" {
+            outputDestination = "phone"
+        }
     }
 
     /// Pause other apps' audio while recording (default on). Turning it off

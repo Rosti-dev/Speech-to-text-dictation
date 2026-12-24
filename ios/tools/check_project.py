@@ -262,7 +262,11 @@ def check_referenced_types_exist() -> None:
         "LevelMeter", "PendingItem", "TranscriptEntry", "HostProfile",
         "MeetingRecorder", "AudioJob", "JobTarget", "JobState", "JobSource",
         "UploadPlan", "ASRResponse", "HealthResponse", "APIError",
-        "PairCompleteRequest", "PairCompleteResponse", "TranscriptionOutcome",
+        "PairBeginRequest", "PairBeginResponse", "PairCompleteSasRequest",
+        "PairCompletePollResponse", "PairMeResponse", "PairingApproval",
+        "HostPin", "CertInfo", "HostTLS", "HostUrl", "PairingSas",
+        "PairingKey", "HostEntry", "PairBeginObserved", "PinnedSessionDelegate",
+        "PairingState", "PendingPairing", "TranscriptionOutcome",
         "HistoryGrouping", "DurableJobStore", "TranscriptStore",
         "SettingsStore", "APIClient", "RetryPolicy", "AudioRecorder",
         "L10n", "Keychain", "AVAudioRecorder", "AVAudioSession",
@@ -280,7 +284,7 @@ def check_referenced_types_exist() -> None:
         "Timer", "DispatchQueue", "OperationQueue", "NumberFormatter",
         "Calendar", "IndexPath", "NSRange", "Process", "Thread",
         # More framework names that show up in a type position.
-        "Self", "UInt64", "UInt32", "Int32", "Int16", "UInt", "URLComponents",
+        "Self", "UInt8", "UInt64", "UInt32", "Int32", "Int16", "UInt", "URLComponents",
         "URLSessionConfiguration", "UIPasteboard", "UIApplication",
         "UIViewController", "UIWindow", "SecItemAdd", "SecItemDelete",
         "SecItemCopyMatching", "SecItemUpdate", "WindowGroup",
@@ -295,6 +299,17 @@ def check_referenced_types_exist() -> None:
         # Module names that appear in import statements.
         "AVFoundation", "XCTest", "VoxNote", "CoreAudio", "CoreGraphics",
         "Combine", "os", "Dispatch", "UniformTypeIdentifiers",
+        # CryptoKit and Security (pairing v3 TLS pinning).
+        "CryptoKit", "SHA256", "SymmetricKey", "P256", "KeyAgreement",
+        "PrivateKey", "PublicKey", "SecCertificate", "SecKey", "SecTrust",
+        "SecCertificateCopyData", "SecTrustCopyCertificateChain",
+        "SecTrustGetCertificateCount", "SecTrustGetCertificateAtIndex",
+        "URLSessionDelegate", "URLSessionTaskDelegate", "URLSessionTask",
+        "URLAuthenticationChallenge", "URLCredential", "URLError",
+        "AuthChallengeDisposition", "URLSessionAuthChallengeDisposition",
+        # Foundation helpers used by the DER parser and pairing flow.
+        "DateComponents", "UTF8", "CancellationError", "CFArray",
+        "Substring",
     }
 
     # Type positions: after a colon, after an arrow, or a constructor call.
