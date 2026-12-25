@@ -28,7 +28,8 @@ android {
         minSdk = 29
         targetSdk = 34
         // First public release: VoxNote 1.0.
-        versionCode = 3
+        // versionCode increases with every published build (sideload update).
+        versionCode = 4
         versionName = "1.0"
         vectorDrawables { useSupportLibrary = true }
     }
@@ -40,6 +41,13 @@ android {
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
+                // Maximum sideload compatibility: some OEM package installers
+                // reject APKs that only carry one signature scheme, so include
+                // the JAR (v1), full-APK (v2) and v3 schemes. The old v1.0
+                // build was v2-only.
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -72,6 +80,14 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Legacy JNI packaging (extractNativeLibs=true per manifest): the
+        // release APK bundles tiny DataStore native libs, and some installers
+        // reject or mishandle APKs that map the .so files straight from the
+        // archive. Extracting them at install time is the most compatible
+        // option (and shrinks the APK).
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 
