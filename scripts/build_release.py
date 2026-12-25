@@ -5,7 +5,8 @@ Subcommands:
     portable  dist/VoxNote-<version>-portable.zip
     deb       dist/voxnote_<version>_all.deb
     exe       dist/VoxNote-Setup-<version>.exe (PyInstaller one-file installer)
-    all       portable + deb + exe (+ optional APK) + dist/SHA256SUMS.txt
+    macos     dist/VoxNote-<version>-macos-source.zip (Apple Silicon source zip)
+    all       portable + deb + exe + macos (+ optional APK) + dist/SHA256SUMS.txt
 
 Only tracked files at HEAD are packaged; the working tree must be clean.
 Outputs go to dist/ and temporary files to build/ (both gitignored).
@@ -51,6 +52,9 @@ ALLOWED_TOP_LEVEL_FILES = frozenset({
     "start.sh",
     "install.ps1",
     "install.sh",
+    "install_macos.sh",
+    "start.command",
+    "requirements-macos.txt",
     "install.bat",
     "uninstall.ps1",
     "fix-shortcut.ps1",
@@ -299,6 +303,16 @@ def read_payload_entries(payload_zip: Path) -> list[tuple[str, bytes, int]]:
     return entries
 
 
+EXECUTABLE_SUFFIXES = (".sh", ".command")
+
+
+def _posix_zip_mode(rel: str, mode: int) -> int:
+    """Force 0755 for shell scripts (.sh/.command) and preserved exec bits."""
+    if rel.endswith(EXECUTABLE_SUFFIXES) or (mode & 0o111):
+        return 0o755
+    return 0o644
+
+
 def portable_top_name(version: str) -> str:
     return f"VoxNote-{version}-portable"
 
@@ -374,7 +388,7 @@ def write_portable_zip(
             info = zipfile.ZipInfo(f"{top}/{rel}")
             info.date_time = fixed_date
             info.compress_type = zipfile.ZIP_DEFLATED
-            unix_mode = 0o755 if (rel.endswith(".sh") or (mode & 0o111)) else 0o644
+            unix_mode = _posix_zip_mode(rel, mode)
             info.external_attr = (0o100000 | unix_mode) << 16
             zf.writestr(info, data)
 
@@ -424,6 +438,157 @@ def build_portable_artifact(
     out = Path(dist_dir) / portable_zip_name(version)
     write_portable_zip(payload_zip, out, version)
     validate_portable_zip(out, version)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# macOS (Apple Silicon) source zip
+# ---------------------------------------------------------------------------
+def macos_top_name(version: str) -> str:
+    return f"VoxNote-{version}-macos"
+
+
+def macos_zip_name(version: str) -> str:
+    return f"VoxNote-{version}-macos-source.zip"
+
+
+def macos_readme_text(version: str) -> str:
+    return f"""VoxNote {version} - macOS (Apple Silicon) Source Package
+=========================================================
+
+Apple Silicon (arm64) only. macOS 12 or newer is required. Intel Macs are
+not supported: torch>=2.6 has no macOS x86_64 wheels.
+
+Quick start
+-----------
+1. Unzip this folder anywhere you like (for example your home folder).
+2. Open Terminal in the extracted VoxNote-{version}-macos folder and run:
+       chmod +x install_macos.sh start.command
+       ./install_macos.sh
+   Optional experimental Parakeet/NeMo stack:
+       ./install_macos.sh --with-parakeet
+   Qwen (transformers, CPU) is the default working model on macOS; if
+   NeMo fails to install, setup continues with Qwen.
+3. Start the app with:
+       open ~/Applications/VoxNote.app
+   Or, without the app wrapper (from this source folder):
+       ./start.command
+
+What install_macos.sh does
+--------------------------
+- Checks for Apple Silicon (arm64), macOS, Python 3.10-3.12 and Tkinter.
+  With Homebrew: brew install python@3.12 python-tk@3.12
+  ffmpeg is optional (brew install ffmpeg) for media-file transcription.
+- Creates venv/ and installs requirements-macos.txt and requirements-api.txt.
+- Downloads the Qwen model (it downloads on first use if this fails).
+- Creates ~/Applications/VoxNote.app (Info.plist + executable stub).
+
+First run and permissions
+-------------------------
+- Grant Microphone access when prompted (dictation).
+- Grant Accessibility and Input Monitoring in System Settings >
+  Privacy & Security so global hotkeys and paste work.
+- Allow the Local Network / firewall prompt if macOS asks.
+
+Using the app
+-------------
+- Default hotkey is ctrl+alt+f9; Command and Option combinations are
+  supported, and the Hotkeys dialog captures keys you press.
+- System audio capture needs a virtual loopback device such as BlackHole
+  (or Loopback) installed; select it as the system-audio input in the menu.
+- Default model: Qwen (transformers, CPU). Parakeet needs the optional
+  NeMo install (experimental on macOS).
+- The app lives at ~/Applications/VoxNote.app.
+
+LAN / Tailscale host
+--------------------
+- Start VoxNote, enable Host API Server in the menu, choose
+  Pair New Device..., and enter the Mac's LAN address or Tailscale
+  100.x address on the phone.
+- Headless host from this source folder (non-loopback hosts require API_KEY):
+      API_KEY=your-strong-token venv/bin/python run.py --api --host 0.0.0.0 --port 9000
+
+Status
+------
+- Source install path; needs first-run verification on a real Mac.
+- No signed/notarized .app is provided.
+"""
+
+
+def write_macos_zip(
+    payload_zip: Path, out_zip: Path, version: str
+) -> Path:
+    """Wrap payload.zip contents in a top-level VoxNote-<v>-macos/ folder."""
+    top = macos_top_name(version)
+    out_zip = Path(out_zip)
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    payload_entries = read_payload_entries(payload_zip)
+    fixed_date = (2020, 1, 1, 0, 0, 0)
+
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        dir_info = zipfile.ZipInfo(top + "/")
+        dir_info.date_time = fixed_date
+        dir_info.external_attr = (0o40755 << 16) | 0x10
+        zf.writestr(dir_info, b"")
+
+        for rel, data, mode in payload_entries:
+            if rel == "README-MACOS.txt":
+                continue
+            info = zipfile.ZipInfo(f"{top}/{rel}")
+            info.date_time = fixed_date
+            info.compress_type = zipfile.ZIP_DEFLATED
+            unix_mode = _posix_zip_mode(rel, mode)
+            info.external_attr = (0o100000 | unix_mode) << 16
+            zf.writestr(info, data)
+
+        readme_info = zipfile.ZipInfo(f"{top}/README-MACOS.txt")
+        readme_info.date_time = fixed_date
+        readme_info.compress_type = zipfile.ZIP_DEFLATED
+        readme_info.external_attr = 0o100644 << 16
+        zf.writestr(readme_info, macos_readme_text(version).encode("utf-8"))
+
+    return out_zip
+
+
+def validate_macos_zip(zip_path: Path, version: str) -> list[str]:
+    """Verify macOS source zip top-level layout and required files."""
+    top = macos_top_name(version)
+    required = (
+        "README-MACOS.txt",
+        "install_macos.sh",
+        "start.command",
+        "requirements-macos.txt",
+        "launch.pyw",
+    )
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = zf.namelist()
+        files = [name for name in names if not name.endswith("/")]
+        if not files:
+            raise PackagingError("macOS zip is empty")
+        for name in files:
+            if not name.startswith(top + "/"):
+                raise PackagingError(
+                    f"macOS zip entry outside top-level folder: {name}"
+                )
+        for rel in required:
+            if f"{top}/{rel}" not in files:
+                raise PackagingError(f"macOS zip is missing {rel}")
+        for rel in ("install_macos.sh", "start.command"):
+            info = zf.getinfo(f"{top}/{rel}")
+            mode = (info.external_attr >> 16) & 0o777
+            if (mode & 0o111) != 0o111:
+                raise PackagingError(
+                    f"macOS zip entry {rel} must be executable (mode 0755)"
+                )
+    return files
+
+
+def build_macos_artifact(
+    payload_zip: Path, version: str, dist_dir: Path
+) -> Path:
+    out = Path(dist_dir) / macos_zip_name(version)
+    write_macos_zip(payload_zip, out, version)
+    validate_macos_zip(out, version)
     return out
 
 
@@ -1077,13 +1242,14 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "Examples:\n"
             "  venv\\Scripts\\python.exe scripts\\build_release.py all\n"
+            "  venv\\Scripts\\python.exe scripts\\build_release.py macos\n"
             "  venv\\Scripts\\python.exe scripts\\build_release.py all "
             "--include-apk path\\to\\VoxNote-1.0.apk\n"
         ),
     )
     parser.add_argument(
         "command",
-        choices=["portable", "deb", "exe", "all"],
+        choices=["portable", "deb", "exe", "macos", "all"],
         help="artifact(s) to build",
     )
     parser.add_argument(
@@ -1138,6 +1304,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             built.append(out)
         if args.command in ("exe", "all"):
             out = build_exe_artifact(payload_zip, version, repo_root)
+            print(f"[build_release] Built {out.name} ({out.stat().st_size} bytes)")
+            built.append(out)
+        if args.command in ("macos", "all"):
+            out = build_macos_artifact(payload_zip, version, dist_dir)
             print(f"[build_release] Built {out.name} ({out.stat().st_size} bytes)")
             built.append(out)
 

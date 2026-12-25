@@ -15,7 +15,52 @@ Warning-only by design: it never skips or fails anything.
 
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
+import sys
+import tempfile
+
 import pytest
+
+_DARWIN_TEST_HOME: str | None = None
+
+
+def _isolate_darwin_home() -> None:
+    """On macOS, redirect HOME and XDG dirs to a throwaway folder.
+
+    Runs at conftest import time (before any test module or src.main import)
+    so settings, history, logs and caches never touch the real user profile.
+    Windows and Linux are left alone; the Windows APPDATA isolation stays in
+    the autouse fixture below.
+    """
+    global _DARWIN_TEST_HOME
+    if sys.platform != "darwin" or _DARWIN_TEST_HOME is not None:
+        return
+    home = tempfile.mkdtemp(prefix="voxnote-test-home-")
+    _DARWIN_TEST_HOME = home
+    try:
+        os.environ["HOME"] = home
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(home, ".config")
+        os.environ["XDG_DATA_HOME"] = os.path.join(home, ".local", "share")
+        os.environ["XDG_STATE_HOME"] = os.path.join(home, ".local", "state")
+        os.environ["XDG_CACHE_HOME"] = os.path.join(home, ".cache")
+        for sub in (
+            ".config",
+            ".local/share",
+            ".local/state",
+            ".cache",
+            "Library/Application Support",
+            "Library/Caches",
+            "Library/Logs",
+            "Library/Preferences",
+        ):
+            os.makedirs(os.path.join(home, *sub.split("/")), exist_ok=True)
+    finally:
+        atexit.register(shutil.rmtree, home, True)
+
+
+_isolate_darwin_home()
 
 
 def _live_app_running() -> bool:

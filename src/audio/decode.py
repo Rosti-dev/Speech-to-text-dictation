@@ -30,11 +30,12 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess
 from typing import Iterator, Optional
 
 import numpy as np
+
+from src import platform_support
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +81,12 @@ class MediaTooLongError(MediaDecodeError):
 
 def ffmpeg_path() -> Optional[str]:
     """Absolute path of the ``ffmpeg`` executable, or ``None``."""
-    return shutil.which("ffmpeg")
+    return platform_support.ffmpeg_path()
 
 
 def ffprobe_path() -> Optional[str]:
     """Absolute path of the ``ffprobe`` executable, or ``None``."""
-    return shutil.which("ffprobe")
+    return platform_support.ffprobe_path()
 
 
 def _creation_flags() -> int:

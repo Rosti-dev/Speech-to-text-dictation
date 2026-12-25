@@ -32,6 +32,12 @@ _SYSTEM_AUDIO_KEYWORDS = (
     "voicemeeter",
     "virtual cable",
     "monitor",
+    # macOS virtual loopback devices (BlackHole, Soundflower, Aggregate /
+    # Multi-Output devices created in Audio MIDI Setup).
+    "blackhole",
+    "soundflower",
+    "aggregate",
+    "multi-output",
 )
 _SYSTEM_BLOCK_SIZE = 1024
 # Mic + system mode: at most 0.5 s (8000 samples at 16 kHz) of system audio
@@ -59,6 +65,111 @@ def _extract_portaudio_error(exc: Exception) -> int | None:
     if m:
         return int(m.group("code"))
     return None
+
+
+def _is_permission_denied_error(exc: Exception) -> bool:
+    """True if a PortAudio error looks like a microphone permission denial.
+
+    Conservative check: only matches explicit "permission" text or the
+    PortAudio code (-9986) macOS can surface when TCC blocks microphone
+    access.
+    """
+    text = str(exc)
+    return "permission" in text.lower() or "-9986" in text
+
+
+def format_capture_error(
+    exc: Exception, platform: Optional[str] = None
+) -> str:
+    """Return the user-facing message for an audio capture exception.
+
+    Pure helper (no I/O): on macOS, microphone permission denials are mapped
+    to instructions for enabling the app in System Settings. All other
+    platforms and errors return the original message unchanged.
+    """
+    if platform is None:
+        platform = sys.platform
+    text = str(exc)
+    if platform == "darwin" and _is_permission_denied_error(exc):
+        return (
+            "Microphone access was denied. Enable VoxNote (or Terminal when "
+            "running from source) in System Settings > Privacy & Security > "
+            "Microphone, then try again. "
+            f"(PortAudio error: {text})"
+        )
+    return text
+
+
+def system_audio_missing_message(platform: Optional[str] = None) -> str:
+    """Return the OS-appropriate error when no loopback device is found."""
+    if platform is None:
+        platform = sys.platform
+    if platform == "darwin":
+        return (
+            "No system audio loopback input device found. Install a virtual "
+            "loopback audio device such as BlackHole or Loopback, or create "
+            "an Aggregate / Multi-Output loopback device in Audio MIDI Setup, "
+            "then configure a system audio device."
+        )
+    return (
+        "No system audio loopback input device found (e.g. Stereo Mix, "
+        "VB-Audio Virtual Cable). Enable a loopback input or configure "
+        "a system audio device."
+    )
+
+
+def _downmix_to_mono(indata: np.ndarray) -> np.ndarray:
+    """Convert arbitrary channel layout to a flat float32 mono array."""
+    data = np.asarray(indata, dtype=np.float32)
+    if data.ndim == 2:
+        if data.shape[1] == 1:
+            mono = data[:, 0]
+        else:
+            mono = data.mean(axis=1, dtype=np.float32)
+    elif data.ndim == 1:
+        mono = data
+    else:
+        mono = data.reshape(-1)
+    return np.asarray(mono, dtype=np.float32).reshape(-1)
+
+
+def _device_native_format(device_id, fallback_rate: int) -> Tuple[float, int]:
+    """Return (default_samplerate, max_input_channels) for a device."""
+    info = None
+    try:
+        if device_id is None:
+            # sounddevice needs kind="input" to return the default input
+            # device info when device is unnamed.
+            try:
+                info = sd.query_devices(kind="input")
+            except TypeError:
+                info = sd.query_devices(device_id)
+        else:
+            info = sd.query_devices(device_id)
+    except Exception:
+        info = None
+    # Simple test fakes may return the full device list for device=None.
+    if not hasattr(info, "get"):
+        info = {}
+    try:
+        in_rate = float(info.get("default_samplerate") or fallback_rate)
+    except Exception:
+        in_rate = float(fallback_rate)
+    try:
+        max_channels = int(info.get("max_input_channels") or 1)
+    except Exception:
+        max_channels = 1
+    return in_rate, max_channels
+
+
+def _make_stream_resampler(in_rate: float, out_rate: int):
+    """Return a soxr resample stream if rates differ, else None."""
+    if int(round(in_rate)) == out_rate:
+        return None
+    soxr_mod = _load_soxr()
+    return soxr_mod.ResampleStream(
+        in_rate, out_rate, 1, dtype="float32"
+    )
 
 
 def list_input_devices() -> List[Tuple[int, str]]:
@@ -189,6 +300,8 @@ class AudioCapture:
         self._system_queue = np.zeros(0, dtype=np.float32)
         self._system_pending = np.zeros(0, dtype=np.float32)
         self._system_resampler = None
+        # Microphone resampler when the mic opened at a native rate/channels.
+        self._mic_resampler = None
 
     @property
     def source_mode(self) -> str:
@@ -229,9 +342,14 @@ class AudioCapture:
             logger.warning("Audio capture status: %s", status)
         if not self._recording:
             return
+        mic = np.asarray(indata).copy().flatten()
+        self._handle_mic_block(mic)
+
+    def _handle_mic_block(self, mic: np.ndarray) -> None:
+        """Process one 16 kHz mono microphone block (shared by mic callbacks)."""
         if self._active_source_mode == SOURCE_MIC_SYSTEM:
-            mic = indata.copy().astype(np.float32, copy=False).flatten()
-            sys_block = self._pop_system_samples(frames)
+            mic = np.asarray(mic, dtype=np.float32).flatten()
+            sys_block = self._pop_system_samples(mic.size)
             mixed = mic + sys_block
             if mixed.size:
                 peak = float(np.max(np.abs(mixed)))
@@ -242,23 +360,35 @@ class AudioCapture:
                 self._current_level = 0.0
             self._frames.append(mixed.astype(np.float32, copy=False))
             return
-        self._frames.append(indata.copy().flatten())
+        self._frames.append(mic)
         # Update level meter
-        self._current_level = float(np.max(np.abs(indata)))
+        self._current_level = float(np.max(np.abs(mic))) if mic.size else 0.0
+
+    def _native_mic_callback(
+        self, indata: np.ndarray, frames: int, time_info, status
+    ) -> None:
+        """Callback for a mic opened at native rate/channels (resampled)."""
+        if status:
+            logger.warning("Audio capture status: %s", status)
+        if not self._recording:
+            return
+        mono = self._convert_mic_indata(indata)
+        if mono.size == 0:
+            return
+        self._handle_mic_block(mono)
+
+    def _convert_mic_indata(self, indata: np.ndarray) -> np.ndarray:
+        """Downmix mic input to mono and statefully resample to 16 kHz."""
+        mono = _downmix_to_mono(indata)
+        resampler = self._mic_resampler
+        if resampler is not None and mono.size:
+            out = resampler.resample_chunk(mono, last=False)
+            mono = np.asarray(out, dtype=np.float32).reshape(-1)
+        return mono
 
     def _convert_system_indata(self, indata: np.ndarray) -> np.ndarray:
         """Downmix to mono and statefully resample if needed (16 kHz output)."""
-        data = np.asarray(indata, dtype=np.float32)
-        if data.ndim == 2:
-            if data.shape[1] == 1:
-                mono = data[:, 0]
-            else:
-                mono = data.mean(axis=1, dtype=np.float32)
-        elif data.ndim == 1:
-            mono = data
-        else:
-            mono = data.reshape(-1)
-        mono = np.asarray(mono, dtype=np.float32).reshape(-1)
+        mono = _downmix_to_mono(indata)
         resampler = self._system_resampler
         if resampler is not None and mono.size:
             out = resampler.resample_chunk(mono, last=False)
@@ -410,6 +540,7 @@ class AudioCapture:
             stream = self._stream
             self._stream = None
             self._stop_and_close(stream, "stream")
+        self._mic_resampler = None
 
     def _close_system_stream(self) -> None:
         """Stop and close the secondary system stream, if any."""
@@ -418,8 +549,25 @@ class AudioCapture:
             self._system_stream = None
             self._stop_and_close(stream, "system audio stream")
 
+    @staticmethod
+    def _should_try_mic_native_fallback(exc: Exception) -> bool:
+        """True when a failed 16 kHz mono mic open may succeed natively.
+
+        Device busy/unavailable, permission denials and invalid-device errors
+        keep their existing handling (retry exhausted, mapped message, or
+        stale-device fallback in the caller).
+        """
+        if _extract_portaudio_error(exc) == -2005401480:
+            return False
+        if _is_permission_denied_error(exc):
+            return False
+        msg = str(exc).lower()
+        if "unavailable" in msg or "busy" in msg or "in use" in msg:
+            return False
+        return True
+
     def _open_stream_inner(self) -> None:
-        """Inner open with DirectSound busy retry (no fallback)."""
+        """Inner open with busy retry and native-rate/channels fallback."""
         import time
 
         last_exc: Exception | None = None
@@ -427,8 +575,9 @@ class AudioCapture:
         for attempt, delay in enumerate(delays):
             if delay > 0:
                 time.sleep(delay)
+            stream = None
             try:
-                self._stream = sd.InputStream(
+                stream = sd.InputStream(
                     samplerate=self.sample_rate,
                     channels=1,
                     dtype="float32",
@@ -436,19 +585,11 @@ class AudioCapture:
                     blocksize=1024,
                     callback=self._callback,
                 )
-                self._stream.start()
-                logger.info(
-                    "Audio capture started (rate=%d, device=%s, attempt=%d)",
-                    self.sample_rate,
-                    self.device_id if self.device_id is not None else "default",
-                    attempt + 1,
-                )
-                return
             except Exception as exc:
                 last_exc = exc
                 err_code = _extract_portaudio_error(exc)
                 if err_code != -2005401480:
-                    # Non-retriable error — fail immediately
+                    # Non-retriable error — may be unsupported rate/channels.
                     break
                 logger.warning(
                     "Audio device busy (error %s, attempt %d/%d, will retry in %.1fs)",
@@ -457,9 +598,102 @@ class AudioCapture:
                     len(delays),
                     delays[attempt + 1] if attempt + 1 < len(delays) else 0,
                 )
+                continue
+            try:
+                stream.start()
+            except Exception as exc:
+                last_exc = exc
+                self._stop_and_close(stream, "stream")
+                self._stream = None
+                raise
+            self._stream = stream
+            self._mic_resampler = None
+            logger.info(
+                "Audio capture started (rate=%d, device=%s, attempt=%d)",
+                self.sample_rate,
+                self.device_id if self.device_id is not None else "default",
+                attempt + 1,
+            )
+            return
 
         assert last_exc is not None
         self._stream = None
+        if self._should_try_mic_native_fallback(last_exc):
+            self._open_mic_native_fallback(last_exc)
+            return
+        raise last_exc
+
+    def _open_mic_native_fallback(self, original_exc: Exception) -> None:
+        """Retry the mic at its native rate/channels and resample to 16 kHz."""
+        in_rate, max_channels = _device_native_format(
+            self.device_id, self.sample_rate
+        )
+        channel_plans: List[int] = [1]
+        if max_channels > 1:
+            channel_plans.append(min(max_channels, 2))
+        plans: List[Tuple[float, int]] = []
+        for channels in channel_plans:
+            if int(round(in_rate)) == self.sample_rate and channels == 1:
+                # Same format that just failed; nothing new to try.
+                continue
+            plans.append((in_rate, channels))
+
+        if not plans:
+            self._mic_resampler = None
+            raise original_exc
+
+        last_exc = original_exc
+        for in_rate, channels in plans:
+            resampler = _make_stream_resampler(in_rate, self.sample_rate)
+            callback: Callable = (
+                self._native_mic_callback
+                if resampler is not None or channels != 1
+                else self._callback
+            )
+            blocksize = 1024
+            if int(round(in_rate)) != self.sample_rate:
+                blocksize = max(
+                    1, int(round(1024 * in_rate / self.sample_rate))
+                )
+            stream = None
+            try:
+                stream = sd.InputStream(
+                    samplerate=in_rate,
+                    channels=channels,
+                    dtype="float32",
+                    device=self.device_id,
+                    blocksize=blocksize,
+                    callback=callback,
+                )
+                stream.start()
+            except Exception as exc:
+                last_exc = exc
+                if stream is not None:
+                    self._stop_and_close(stream, "stream")
+                self._mic_resampler = None
+                logger.info(
+                    "Mic fallback format (rate=%s, channels=%d) failed for "
+                    "device %s (%s)",
+                    in_rate,
+                    channels,
+                    self.device_id if self.device_id is not None else "default",
+                    exc,
+                )
+                continue
+            self._stream = stream
+            self._mic_resampler = resampler
+            logger.info(
+                "Audio capture started (native rate=%s, channels=%d, "
+                "device=%s, resampled=%s)",
+                in_rate,
+                channels,
+                self.device_id if self.device_id is not None else "default",
+                resampler is not None,
+            )
+            return
+
+        self._stream = None
+        self._mic_resampler = None
         raise last_exc
 
     def _resolve_system_device(self) -> int:
@@ -489,11 +723,7 @@ class AudioCapture:
             hostapis = []
         candidates = _match_system_audio_devices(devices, hostapis)
         if not candidates:
-            raise RuntimeError(
-                "No system audio loopback input device found (e.g. Stereo Mix, "
-                "VB-Audio Virtual Cable). Enable a loopback input or configure "
-                "a system audio device."
-            )
+            raise RuntimeError(system_audio_missing_message())
         selected = int(candidates[0][0])
         logger.info(
             "Auto-selected system audio device %d: %s", selected, candidates[0][1]
@@ -547,25 +777,11 @@ class AudioCapture:
                 self._stop_and_close(stream, "system audio stream")
 
         # Attempt 2: device native samplerate and up to 2 channels; resample.
-        try:
-            info = sd.query_devices(system_id)
-        except Exception:
-            info = {}
-        try:
-            in_rate = float(info.get("default_samplerate") or self.sample_rate)
-        except Exception:
-            in_rate = float(self.sample_rate)
-        try:
-            max_channels = int(info.get("max_input_channels") or 1)
-        except Exception:
-            max_channels = 1
+        in_rate, max_channels = _device_native_format(
+            system_id, self.sample_rate
+        )
         channels = max(1, min(max_channels, 2))
-        resampler = None
-        if int(round(in_rate)) != self.sample_rate:
-            soxr_mod = _load_soxr()
-            resampler = soxr_mod.ResampleStream(
-                in_rate, self.sample_rate, 1, dtype="float32"
-            )
+        resampler = _make_stream_resampler(in_rate, self.sample_rate)
 
         stream = None
         try:
@@ -630,12 +846,16 @@ class AudioCapture:
                 self._open_mic_plus_system(self._open_stream_with_fallback)
             else:
                 self._open_stream_with_fallback()
-        except Exception:
+        except Exception as exc:
             self._recording = False
             self._close_system_stream()
             self._close_stream()
             self._reset_system_state()
             logger.exception("Failed to start audio capture after retries")
+            formatted = format_capture_error(exc)
+            if formatted != str(exc):
+                logger.error("Audio capture permission denied: %s", exc)
+                raise RuntimeError(formatted) from exc
             raise
 
     def switch_device(self, device_id: Optional[int]) -> None:
@@ -697,7 +917,7 @@ class AudioCapture:
                 self._close_stream()
                 self._close_system_stream()
                 _open_active()
-            except Exception:
+            except Exception as exc:
                 self._recording = False
                 self._close_system_stream()
                 self._close_stream()
@@ -705,6 +925,10 @@ class AudioCapture:
                     "Failed to restore device %d after mic switch; recording stopped",
                     previous_id,
                 )
+                formatted = format_capture_error(exc)
+                if formatted != str(exc):
+                    logger.error("Audio capture permission denied: %s", exc)
+                    raise RuntimeError(formatted) from exc
                 raise
 
     def snapshot_range(self, start: int, max_samples: int) -> np.ndarray:

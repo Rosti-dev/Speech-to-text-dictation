@@ -2,6 +2,7 @@
 
 import ctypes
 import logging
+import sys
 import threading
 import time
 
@@ -62,28 +63,90 @@ def get_clipboard() -> str:
         return ""
 
 
-def simulate_paste() -> None:
-    """Simulate Ctrl+V paste using keybd_event (bypasses hook conflict).
+def _darwin_accessibility_trusted() -> bool:
+    """Check macOS Accessibility permission (best-effort).
+
+    Imports ApplicationServices lazily so Windows/Linux never touch PyObjC.
+    When the framework is unavailable, returns True (cannot check).
+    """
+    try:
+        from ApplicationServices import AXIsProcessTrusted
+    except Exception:
+        logger.debug(
+            "ApplicationServices unavailable; cannot check Accessibility permission",
+            exc_info=True,
+        )
+        return True
+    try:
+        return bool(AXIsProcessTrusted())
+    except Exception:
+        logger.debug("Failed to check Accessibility permission", exc_info=True)
+        return False
+
+
+def _simulate_paste_windows() -> bool:
+    """Simulate Ctrl+V on Windows via keybd_event (bypasses hook conflict).
 
     Correct sequence: Ctrl down, V down, V up, Ctrl up
     WARNING: Wrong sequence (Ctrl up before V up) causes stuck Ctrl key!
     """
     VK_CONTROL = 0x11
-    VK_V = ord('V')
+    VK_V = ord("V")
     KEYEVENTF_KEYUP = 0x0002
 
     try:
+        user32 = ctypes.windll.user32
         # Key down: Ctrl
-        ctypes.windll.user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
         # Key down: V
-        ctypes.windll.user32.keybd_event(VK_V, 0, 0, 0)
+        user32.keybd_event(VK_V, 0, 0, 0)
         # Key up: V
-        ctypes.windll.user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
         # Key up: Ctrl (MUST be after V up, not before!)
-        ctypes.windll.user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
         logger.debug("Paste keystroke simulated via keybd_event")
+        return True
     except Exception:
         logger.exception("Failed to simulate paste")
+        return False
+
+
+def _simulate_paste_darwin() -> bool:
+    """Simulate Cmd+V on macOS via pynput (lazy import)."""
+    if not _darwin_accessibility_trusted():
+        logger.warning(
+            "macOS Accessibility permission not granted; cannot simulate paste"
+        )
+        return False
+    try:
+        from pynput.keyboard import Controller, Key
+    except Exception:
+        logger.exception("pynput unavailable; cannot simulate paste on macOS")
+        return False
+    try:
+        controller = Controller()
+        controller.press(Key.cmd)
+        controller.press("v")
+        controller.release("v")
+        controller.release(Key.cmd)
+        logger.debug("Paste keystroke simulated via pynput")
+        return True
+    except Exception:
+        logger.exception("Failed to simulate paste on macOS")
+        return False
+
+
+def simulate_paste() -> bool:
+    """Simulate Ctrl+V (Windows) or Cmd+V (macOS) paste.
+
+    Returns ``True`` when the synthetic keystroke was sent, ``False`` on
+    failure or on unsupported platforms.
+    """
+    if sys.platform == "darwin":
+        return _simulate_paste_darwin()
+    if sys.platform.startswith("win"):
+        return _simulate_paste_windows()
+    return False
 
 
 def paste_text(
@@ -109,7 +172,9 @@ def paste_text(
         logger.warning("Skipping paste because clipboard did not contain dictation text")
         return False
 
-    simulate_paste()
+    if not simulate_paste():
+        logger.warning("Paste simulation failed; leaving clipboard untouched")
+        return False
 
     if not retain_clipboard and restore_delay > 0 and previous:
 

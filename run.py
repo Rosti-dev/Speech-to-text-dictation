@@ -29,6 +29,7 @@ from src.autoupdate import check_and_update
 from src.config import load_config
 from src.user_prefs import (
     UserPrefs,
+    get_user_prefs_path,
     load_user_prefs,
     save_user_prefs,
     update_pref,
@@ -514,13 +515,10 @@ def _switch_to_moonshine() -> None:
         )
 
     # 2. user_prefs.json (best-effort; only if the file exists so we
-    # never create a stray empty prefs file)
-    import os as _os
-    if sys.platform == "win32":
-        base = Path(_os.environ.get("APPDATA", str(Path.home())))
-    else:
-        base = Path(_os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
-    prefs_path = base / "speechrecognition" / "user_prefs.json"
+    # never create a stray empty prefs file). Use the same path helper as
+    # the rest of the app so macOS's ~/Library/Application Support location
+    # is honoured while Windows/Linux stay unchanged.
+    prefs_path = get_user_prefs_path()
     if prefs_path.exists():
         try:
             with open(prefs_path, "r", encoding="utf-8") as f:

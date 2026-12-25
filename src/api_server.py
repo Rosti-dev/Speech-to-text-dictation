@@ -73,7 +73,6 @@ import io
 import json
 import logging
 import os
-import shutil
 import tempfile
 import threading
 import time
@@ -104,6 +103,7 @@ from pydantic import BaseModel
 from src.output.clipboard import paste_text
 from src.output.history import HistoryManager
 from src import __version__
+from src import platform_support
 from src import recording_archive
 from src.asr_budget import host_wait_seconds
 from src.asr_queue import AsrJobQueue, AsrQueueFull, AsrQueueStopped
@@ -1371,10 +1371,9 @@ def _decode_with_ffmpeg(audio_bytes: bytes) -> tuple[np.ndarray, int]:
     user's desktop -- observed as "a terminal pops up constantly while
     streaming".
     """
-    import shutil
     import subprocess
 
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = platform_support.ffmpeg_path()
     if ffmpeg is None:
         raise RuntimeError("ffmpeg not available for fallback decode")
     creationflags = 0
@@ -1574,7 +1573,7 @@ def _to_16k_mono(audio: np.ndarray, sample_rate: int) -> np.ndarray:
 
 
 def _audio_bytes_to_numpy(audio_bytes: bytes, filename: str = "audio") -> np.ndarray:
-    if _looks_like_mp3(audio_bytes, filename) and shutil.which("ffmpeg"):
+    if _looks_like_mp3(audio_bytes, filename) and platform_support.ffmpeg_path():
         try:
             audio, sr = _decode_with_ffmpeg(audio_bytes)
             return _to_16k_mono(audio, sr)
@@ -1653,10 +1652,9 @@ def _decode_file_segments(audio_path: Path) -> list[np.ndarray]:
     the 6 h default). Keeping the parts on disk means the raw upload
     never adds to that. Returns the parts in order.
     """
-    import shutil
     import subprocess
 
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = platform_support.ffmpeg_path()
     if ffmpeg is None:
         return _decode_path_blocks(audio_path)
 

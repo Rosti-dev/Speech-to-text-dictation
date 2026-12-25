@@ -188,6 +188,12 @@ def check_cpu_only_parakeet_compatible(
     if model_name != "parakeet":
         return True, None
 
+    if sys.platform != "win32":
+        # The CPU-only Parakeet crash (NeMo #15423 / #15757) is a
+        # Windows/MSVC ACCESS_VIOLATION. On macOS/Linux CPU-only torch
+        # (every Mac) is supported, so never block Parakeet there.
+        return True, None
+
     has_gpu = False
     try:
         has_gpu = _has_nvidia_gpu()

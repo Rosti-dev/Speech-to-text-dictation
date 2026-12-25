@@ -70,9 +70,12 @@ def test_select_payload_paths_filters_to_allowlist():
         "run.py",
         "install.ps1",
         "install.sh",
+        "install_macos.sh",
+        "start.command",
         "install.bat",
         "uninstall.ps1",
         "requirements.txt",
+        "requirements-macos.txt",
         "requirements-api.txt",
         "requirements-dev.txt",
         "config.example.yaml",
@@ -101,9 +104,12 @@ def test_select_payload_paths_filters_to_allowlist():
         "run.py",
         "install.ps1",
         "install.sh",
+        "install_macos.sh",
+        "start.command",
         "install.bat",
         "uninstall.ps1",
         "requirements.txt",
+        "requirements-macos.txt",
         "requirements-api.txt",
         "config.example.yaml",
         "README.md",
@@ -161,6 +167,9 @@ def test_write_portable_zip_layout_and_modes(tmp_path):
         # Missing external_attr must still become executable for .sh.
         zf.writestr(zipfile.ZipInfo("start.sh"), "#!/usr/bin/env bash\n")
 
+        # .command files are forced executable too (macOS double-click launcher).
+        zf.writestr(zipfile.ZipInfo("start.command"), "#!/bin/bash\n")
+
     out_zip = tmp_path / "VoxNote-1.0.0-portable.zip"
     build_release.write_portable_zip(payload, out_zip, "1.0.0")
     top = "VoxNote-1.0.0-portable"
@@ -173,6 +182,7 @@ def test_write_portable_zip_layout_and_modes(tmp_path):
         assert f"{top}/install-portable.bat" in files
         assert f"{top}/launch.pyw" in files
         assert f"{top}/install.sh" in files
+        assert f"{top}/start.command" in files
         assert f"{top}/scripts/download_models.py" in files
         assert zf.read(f"{top}/launch.pyw") == b"print('launch')\n"
 
@@ -192,6 +202,7 @@ def test_write_portable_zip_layout_and_modes(tmp_path):
         }
         assert modes[f"{top}/install.sh"] & 0o111 == 0o111
         assert modes[f"{top}/start.sh"] & 0o111 == 0o111
+        assert modes[f"{top}/start.command"] & 0o111 == 0o111
         assert modes[f"{top}/launch.pyw"] & 0o111 == 0
         assert modes[f"{top}/README-PORTABLE.txt"] & 0o111 == 0
         assert modes[f"{top}/install-portable.bat"] & 0o111 == 0
@@ -200,6 +211,144 @@ def test_write_portable_zip_layout_and_modes(tmp_path):
     assert f"{top}/README-PORTABLE.txt" in file_list
     assert f"{top}/install-portable.bat" in file_list
     assert f"{top}/launch.pyw" in file_list
+
+
+# ---------------------------------------------------------------------------
+# macOS source zip
+# ---------------------------------------------------------------------------
+def test_write_macos_zip_layout_modes_and_readme(tmp_path):
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as zf:
+        info = zipfile.ZipInfo("launch.pyw")
+        info.external_attr = 0o100644 << 16
+        zf.writestr(info, "print('launch')\n")
+
+        # Missing external_attr must still become executable for .sh/.command.
+        zf.writestr(zipfile.ZipInfo("install_macos.sh"), "#!/bin/bash\necho install\n")
+        zf.writestr(zipfile.ZipInfo("start.command"), "#!/bin/bash\necho start\n")
+
+        info = zipfile.ZipInfo("requirements-macos.txt")
+        info.external_attr = 0o100644 << 16
+        zf.writestr(info, "torch>=2.6.0,<3.0\n")
+
+        info = zipfile.ZipInfo("scripts/download_models.py")
+        info.external_attr = 0o100644 << 16
+        zf.writestr(info, "# downloader\n")
+
+    out_zip = tmp_path / "VoxNote-1.0.0-macos-source.zip"
+    build_release.write_macos_zip(payload, out_zip, "1.0.0")
+    top = "VoxNote-1.0.0-macos"
+
+    with zipfile.ZipFile(out_zip, "r") as zf:
+        names = zf.namelist()
+        files = [name for name in names if not name.endswith("/")]
+        assert all(name == top + "/" or name.startswith(top + "/") for name in names)
+        assert f"{top}/README-MACOS.txt" in files
+        assert f"{top}/install_macos.sh" in files
+        assert f"{top}/start.command" in files
+        assert f"{top}/requirements-macos.txt" in files
+        assert f"{top}/launch.pyw" in files
+        assert f"{top}/scripts/download_models.py" in files
+        assert zf.read(f"{top}/launch.pyw") == b"print('launch')\n"
+
+        readme = zf.read(f"{top}/README-MACOS.txt").decode("utf-8")
+        assert "Apple Silicon" in readme
+        assert "Intel" in readme
+        assert "./install_macos.sh" in readme
+        assert "--with-parakeet" in readme
+        assert "./start.command" in readme
+        assert "Qwen" in readme
+        assert "BlackHole" in readme
+        assert "Tailscale" in readme
+        assert "~/Applications/VoxNote.app" in readme
+        assert "Accessibility" in readme
+        assert "Input Monitoring" in readme
+
+        modes = {
+            info.filename: (info.external_attr >> 16) & 0o777
+            for info in zf.infolist()
+            if not info.filename.endswith("/")
+        }
+        assert modes[f"{top}/install_macos.sh"] & 0o111 == 0o111
+        assert modes[f"{top}/start.command"] & 0o111 == 0o111
+        assert modes[f"{top}/launch.pyw"] & 0o111 == 0
+        assert modes[f"{top}/requirements-macos.txt"] & 0o111 == 0
+        assert modes[f"{top}/README-MACOS.txt"] & 0o111 == 0
+
+    file_list = build_release.validate_macos_zip(out_zip, "1.0.0")
+    assert f"{top}/README-MACOS.txt" in file_list
+    assert f"{top}/install_macos.sh" in file_list
+    assert f"{top}/start.command" in file_list
+    assert f"{top}/requirements-macos.txt" in file_list
+
+
+def test_validate_macos_zip_rejects_bad_layout(tmp_path):
+    top = "VoxNote-1.0.0-macos"
+
+    missing = tmp_path / "missing.zip"
+    with zipfile.ZipFile(missing, "w") as zf:
+        zf.writestr(f"{top}/README-MACOS.txt", "readme\n")
+        zf.writestr(f"{top}/install_macos.sh", "#!/bin/bash\n")
+        zf.writestr(f"{top}/requirements-macos.txt", "torch\n")
+        zf.writestr(f"{top}/launch.pyw", "print('x')\n")
+    with pytest.raises(build_release.PackagingError):
+        build_release.validate_macos_zip(missing, "1.0.0")
+
+    non_exec = tmp_path / "non-exec.zip"
+    with zipfile.ZipFile(non_exec, "w") as zf:
+        zf.writestr(f"{top}/README-MACOS.txt", "readme\n")
+        info = zipfile.ZipInfo(f"{top}/install_macos.sh")
+        info.external_attr = 0o100644 << 16
+        zf.writestr(info, "#!/bin/bash\n")
+        info = zipfile.ZipInfo(f"{top}/start.command")
+        info.external_attr = 0o100644 << 16
+        zf.writestr(info, "#!/bin/bash\n")
+        zf.writestr(f"{top}/requirements-macos.txt", "torch\n")
+        zf.writestr(f"{top}/launch.pyw", "print('x')\n")
+    with pytest.raises(build_release.PackagingError):
+        build_release.validate_macos_zip(non_exec, "1.0.0")
+
+    outside = tmp_path / "outside.zip"
+    with zipfile.ZipFile(outside, "w") as zf:
+        zf.writestr("elsewhere/README-MACOS.txt", "readme\n")
+        zf.writestr("elsewhere/install_macos.sh", "#!/bin/bash\n")
+        zf.writestr("elsewhere/start.command", "#!/bin/bash\n")
+        zf.writestr("elsewhere/requirements-macos.txt", "torch\n")
+        zf.writestr("elsewhere/launch.pyw", "print('x')\n")
+    with pytest.raises(build_release.PackagingError):
+        build_release.validate_macos_zip(outside, "1.0.0")
+
+
+def test_build_macos_artifact_and_sha256sums(tmp_path):
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as zf:
+        zf.writestr("launch.pyw", "print('launch')\n")
+        zf.writestr("install_macos.sh", "#!/bin/bash\necho install\n")
+        zf.writestr("start.command", "#!/bin/bash\necho start\n")
+        zf.writestr("requirements-macos.txt", "torch>=2.6.0,<3.0\n")
+
+    dist = tmp_path / "dist"
+    out = build_release.build_macos_artifact(payload, "1.0.0", dist)
+    assert out.name == "VoxNote-1.0.0-macos-source.zip"
+    assert out.is_file()
+
+    portable = dist / "VoxNote-1.0.0-portable.zip"
+    portable.write_bytes(b"portable-placeholder")
+    names = [out.name, portable.name]
+    sums = build_release.write_sha256sums(dist, names)
+    lines = sums.read_text(encoding="utf-8").splitlines()
+    assert lines == [
+        f"{build_release.sha256_file(out)}  {out.name}",
+        f"{hashlib.sha256(portable.read_bytes()).hexdigest()}  {portable.name}",
+    ]
+
+
+def test_build_parser_accepts_macos():
+    args = build_release.build_parser().parse_args(["macos"])
+    assert args.command == "macos"
+    assert "macos" in build_release.build_parser().format_help()
+    all_args = build_release.build_parser().parse_args(["all"])
+    assert all_args.command == "all"
 
 
 # ---------------------------------------------------------------------------

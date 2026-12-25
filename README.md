@@ -50,7 +50,7 @@ Notes and limitations:
 
 ## Requirements
 
-- **Windows** is the tested target. Linux packages/scripts provide headless API/server mode; the desktop tray UI is Windows-first and less tested.
+- **Windows** is the tested target. macOS 12+ on Apple Silicon has a native desktop source install path (`install_macos.sh`, see [macOS (Apple Silicon)](#macos-apple-silicon)); it needs first-run verification on a real Mac, ships no signed/notarized `.app`, and Intel Macs are not supported. Linux packages/scripts provide headless API/server mode; the Linux desktop tray UI is Windows-first and less tested.
 - Python 3.10–3.12 (Python 3.12 recommended; `install.ps1` installs 3.12 if needed, and `install.sh` validates 3.10–3.12).
 - NVIDIA GPU with CUDA recommended; CPU fallback is available for smaller models.
 - About **8 GB free disk** for the default install (app, dependencies and core models); downloading **all optional models adds ~12 GB**.
@@ -89,6 +89,43 @@ voxnote --host 127.0.0.1 --port 9000
 
 `voxnote-setup` runs once: it copies the app to `~/.local/share/voxnote/app`, creates a virtual environment and installs dependencies. `voxnote` then runs `run.py --api` with the arguments you pass (for example `--host 127.0.0.1 --port 9000`). The Linux desktop tray UI is Windows-first and less tested; the `.deb` is intended for a headless API host.
 
+### macOS (Apple Silicon)
+
+Native macOS desktop support is available from source for **Apple Silicon (arm64) Macs on macOS 12 or newer**. Intel Macs are not supported: `torch>=2.6` has no macOS x86_64 wheels. This path needs first-run verification on a real Mac and ships **no signed or notarized `.app`**.
+
+Requirements:
+
+- macOS 12+ on Apple Silicon.
+- Python 3.10-3.12 with Tkinter (for example `brew install python@3.12 python-tk@3.12`, or Xcode Command Line Tools).
+- `ffmpeg` is optional and only needed for transcribing media files (`brew install ffmpeg`).
+- A virtual loopback audio device such as BlackHole or Loopback is optional and only needed for system-audio capture.
+
+Install from the `VoxNote-<version>-macos-source.zip` release asset (extract it first) or from a git checkout:
+
+```bash
+chmod +x install_macos.sh start.command
+./install_macos.sh
+# or, to also install the experimental NeMo/Parakeet stack:
+./install_macos.sh --with-parakeet
+```
+
+`install_macos.sh` checks for Apple Silicon and Python 3.10-3.12 with Tkinter, creates `venv/`, installs `requirements-macos.txt` plus `requirements-api.txt`, downloads the default Qwen model, and creates `~/Applications/VoxNote.app`. Start it with `open ~/Applications/VoxNote.app`, or run `./start.command` from the source folder as an alternative without the app wrapper.
+
+- **First-run permissions:** grant **Microphone** access when prompted (dictation), **Accessibility** and **Input Monitoring** under System Settings > Privacy & Security (global hotkeys and paste), and allow the **Local Network**/firewall prompt if macOS asks.
+- **Models:** the default working model on macOS is **Qwen** (`transformers`, CPU). **Parakeet** needs the optional NeMo stack (`./install_macos.sh --with-parakeet`); it is experimental on macOS and currently guarded to Windows, so Qwen is the default working model. If NeMo fails to install, setup continues with Qwen.
+- **Hotkeys:** the default is `ctrl+alt+f9`; Command and Option combinations are supported, while the AltGr tap workaround is Windows-only. Use the **Hotkeys** dialog to capture the keys you press.
+- **System audio:** capture needs a virtual loopback device such as BlackHole or Loopback; install it and select it as the system-audio input in the menu.
+- **LAN / Tailscale host:** start the app, enable **Host API Server**, choose **Pair New Device...**, and enter the Mac's LAN address or Tailscale `100.x` address on the phone.
+- **Headless host:** from the source folder run:
+
+```bash
+API_KEY=your-strong-token venv/bin/python run.py --api --host 0.0.0.0 --port 9000
+```
+
+`API_KEY` is required when binding `--api` to a non-loopback host such as `0.0.0.0` (`127.0.0.1` stays local-only without it).
+
+Status: source install path only; needs first-run verification on a real Mac; no signed/notarized `.app`; Intel Macs are not supported.
+
 ### From source
 
 **One-command setup (Windows):**
@@ -99,17 +136,19 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 Options: `-Cpu` (force CPU PyTorch), `-SkipModels`, `-SkipDeps`, `-SkipShortcut`, `-StartMenu` (also create a per-user Start Menu shortcut), `-Portable`, `-NoPause`.
 
-**One-command setup (Linux/macOS):**
+**One-command setup (Linux):**
 
 ```bash
 ./install.sh
 ```
 
-`install.sh` validates Python 3.10–3.12 and creates the project `venv/`. To run the headless API on a server after setup:
+`install.sh` validates Python 3.10-3.12 and creates the project `venv/`. To run the headless API on a server after setup:
 
 ```bash
 venv/bin/python run.py --api --host 127.0.0.1 --port 9000
 ```
+
+On macOS use the [macOS (Apple Silicon)](#macos-apple-silicon) install path (`./install_macos.sh`) instead; `install.sh` remains the Linux headless setup helper.
 
 **Manual setup:**
 
@@ -144,6 +183,7 @@ Outputs:
 - `dist/VoxNote-Setup-1.0.0.exe` - Windows installer
 - `dist/VoxNote-1.0.0-portable.zip` - Windows portable zip
 - `dist/voxnote_1.0.0_all.deb` - Linux `.deb` (headless API/server)
+- `dist/VoxNote-1.0.0-macos-source.zip` - macOS (Apple Silicon) source zip
 - `dist/SHA256SUMS.txt` - checksums
 
 The script requires a clean committed git tree and builds the PyInstaller executable in `build/pyinstaller-venv`.

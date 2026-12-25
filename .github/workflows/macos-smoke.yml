@@ -1,0 +1,33 @@
+name: macos-smoke
+
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Tkinter
+        run: python -c "import tkinter, sys; print(sys.version)"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-macos.txt -r requirements-api.txt -r requirements-dev.txt
+
+      - name: Import smoke
+        run: python -c "import pystray, AppKit, Quartz, pynput, src.main"
+
+      - name: Curated macOS tests
+        run: >
+          python -m pytest -q
+          tests/test_hotkey_darwin.py
+          tests/test_tray_darwin.py
+          tests/test_platform_macos.py
+          tests/test_capture_macos.py
+          tests/test_native_deps_macos.py
+          tests/test_main_macos.py

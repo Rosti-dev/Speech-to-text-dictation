@@ -182,6 +182,17 @@ def _unavailable_optional_models(find_spec=None) -> frozenset[str]:
     except Exception:
         # A half-installed package (import machinery error) is not usable.
         unavailable.add("parakeet_redux")
+    # NeMo-backed adapters: parakeet.py and canary.py import nemo at load
+    # time (parakeet_speakers builds on parakeet).  qwen/granite/cohere use
+    # transformers and stay available.  macOS installs exclude NeMo
+    # (requirements-macos.txt), so hide these instead of offering choices
+    # that cannot load.
+    try:
+        nemo_available = probe("nemo") is not None
+    except Exception:
+        nemo_available = False
+    if not nemo_available:
+        unavailable.update(("parakeet", "parakeet_speakers", "canary"))
     return frozenset(unavailable)
 
 
@@ -220,6 +231,57 @@ for _optional_name in _UNAVAILABLE_MODELS:
     # Hide, don't just grey out: selecting it would enter the endless
     # local-load retry loop with no way for the user to fix it in-app.
     MODEL_LABELS.pop(_optional_name, None)
+
+_MODEL_FALLBACK_ORDER = ("parakeet", "qwen", "canary", "granite", "cohere")
+
+
+def _first_selectable_model(registry=None) -> Optional[str]:
+    """First selectable local model in startup/tray priority order."""
+    reg = MODEL_REGISTRY if registry is None else registry
+    blocked = _BROKEN_MODELS | _UNAVAILABLE_MODELS
+    return next(
+        (m for m in _MODEL_FALLBACK_ORDER if m in reg and m not in blocked),
+        None,
+    )
+
+
+def _system_audio_loopback_hint() -> str:
+    """Short loopback-device examples for warning text (OS-aware)."""
+    if sys.platform == "darwin":
+        return "BlackHole / Loopback"
+    return "Stereo Mix / VB-Cable"
+
+
+def _is_valid_system_audio_device_id(system_id, system_devices) -> bool:
+    """True when ``system_id`` is a live loopback or input device id.
+
+    A persisted/explicit system audio id can be an ordinary input device
+    (for example a Loopback/Aggregate device the name heuristic does not
+    match), so accept ids present in either ``list_system_audio_devices()``
+    or ``list_input_devices()``. Truly stale ids are still rejected.
+    """
+    try:
+        sid = int(system_id)
+    except (TypeError, ValueError):
+        return False
+
+    def _contains(devices) -> bool:
+        for entry in devices or ():
+            try:
+                if int(entry[0]) == sid:
+                    return True
+            except Exception:
+                continue
+        return False
+
+    if _contains(system_devices):
+        return True
+    try:
+        input_devices = list_input_devices()
+    except Exception:
+        return False
+    return _contains(input_devices)
+
 
 MIN_TRANSCRIPTION_DURATION_SECONDS = 0.1
 
@@ -442,11 +504,7 @@ class Application:
             # *working* local model so the user lands on *something*
             # usable, and log the choice loudly.  The priority order
             # matches the tray menu's "Model" submenu.
-            fallback = next(
-                (m for m in ("parakeet", "qwen", "canary", "granite", "cohere")
-                 if m in MODEL_REGISTRY and m not in _NOT_SELECTABLE),
-                None,
-            )
+            fallback = _first_selectable_model()
             if fallback is None:
                 # Absolute last resort -- no local models are
                 # registered, which would mean an import-time
@@ -3611,8 +3669,7 @@ class Application:
                 devices = list_system_audio_devices()
             except Exception:
                 devices = []
-            valid_ids = {dev_id for dev_id, _ in devices}
-            if system_id not in valid_ids:
+            if not _is_valid_system_audio_device_id(system_id, devices):
                 self.logger.warning(
                     "Persisted system audio device %s no longer available; "
                     "falling back to default",
@@ -3648,8 +3705,9 @@ class Application:
         if source_mode not in INPUT_SOURCES:
             source_mode = SOURCE_MIC
         system_id = getattr(self.audio, "system_device_id", None)
-        valid_system_ids = {dev_id for dev_id, _ in system_devices}
-        if system_id is not None and system_id not in valid_system_ids:
+        if system_id is not None and not _is_valid_system_audio_device_id(
+            system_id, system_devices
+        ):
             self.logger.warning(
                 "Persisted system audio device %s no longer available; "
                 "falling back to default",
@@ -3670,8 +3728,9 @@ class Application:
         if source_mode in (SOURCE_SYSTEM, SOURCE_MIC_SYSTEM) and not system_devices:
             self.logger.warning(
                 "Audio input source %r requires a system-audio loopback "
-                "input (Stereo Mix / VB-Cable) but none was detected",
+                "input (%s) but none was detected",
                 source_mode,
+                _system_audio_loopback_hint(),
             )
         self._last_system_audio_devices = system_devices
 
@@ -3713,8 +3772,9 @@ class Application:
             if not devices:
                 self.logger.warning(
                     "Audio input source %r requires a system-audio loopback "
-                    "device (e.g. Stereo Mix / VB-Cable), but none was detected",
+                    "device (e.g. %s), but none was detected",
                     source,
+                    _system_audio_loopback_hint(),
                 )
         try:
             self.tray.update_menu()
@@ -3979,6 +4039,24 @@ class Application:
         if self.state.state == AppState.RECORDING:
             self.logger.warning("Cannot switch model while active")
             return
+        if model_name in _UNAVAILABLE_MODELS or model_name in _BROKEN_MODELS:
+            fallback = _first_selectable_model()
+            if fallback is None:
+                self.logger.warning(
+                    "Model %s is not selectable in this environment "
+                    "and no fallback model is available; ignoring",
+                    model_name,
+                )
+                return
+            self.logger.warning(
+                "Model %s is not selectable in this environment "
+                "(unavailable=%s, broken=%s); switching to fallback %s",
+                model_name,
+                sorted(_UNAVAILABLE_MODELS),
+                sorted(_BROKEN_MODELS),
+                fallback,
+            )
+            model_name = fallback
 
         # Unload current model
         self.transcription.unload_model()
@@ -5166,10 +5244,12 @@ class Application:
         ).pack(anchor=tk.W, pady=(0, 4))
 
         code_var = tk.StringVar(value="")
+        from src.platform_support import default_monospace_font
+
         ttk.Label(
             frame,
             textvariable=code_var,
-            font=("Consolas", 24, "bold"),
+            font=(default_monospace_font(), 24, "bold"),
             justify=tk.CENTER,
         ).pack(fill=tk.X, pady=(6, 4))
 
@@ -5671,10 +5751,12 @@ class Application:
             font=("", 11, "bold"),
         ).pack(anchor=tk.W, pady=(4, 4))
         code_var = tk.StringVar(value="")
+        from src.platform_support import default_monospace_font
+
         ttk.Label(
             code_frame,
             textvariable=code_var,
-            font=("Consolas", 24, "bold"),
+            font=(default_monospace_font(), 24, "bold"),
             justify=tk.CENTER,
         ).pack(fill=tk.X, pady=(2, 8))
         role_var = tk.StringVar(value="")
@@ -6157,7 +6239,11 @@ class Application:
             "granite",
             "cohere",
         ):
-            if candidate in _REG and candidate != previous:
+            if (
+                candidate in _REG
+                and candidate not in _NOT_SELECTABLE
+                and candidate != previous
+            ):
                 target_name = candidate
                 break
         if target_name is None:
@@ -7710,11 +7796,21 @@ class Application:
                     self._set_audio_system_device,
                     self._get_system_audio_options(),
                     note=(
-                        "System audio requires Windows Stereo Mix or a "
-                        "virtual loopback input (e.g. Realtek Stereomix, "
-                        "VB-Cable). VAD/silence auto-stop behavior is "
-                        "unchanged; manual stop may be needed for "
-                        "system-inclusive sources."
+                        (
+                            "System audio requires a virtual loopback input "
+                            "(e.g. BlackHole or Loopback) on macOS. "
+                            "VAD/silence auto-stop behavior is unchanged; "
+                            "manual stop may be needed for system-inclusive "
+                            "sources."
+                        )
+                        if sys.platform == "darwin"
+                        else (
+                            "System audio requires Windows Stereo Mix or a "
+                            "virtual loopback input (e.g. Realtek Stereomix, "
+                            "VB-Cable). VAD/silence auto-stop behavior is "
+                            "unchanged; manual stop may be needed for "
+                            "system-inclusive sources."
+                        )
                     ),
                 ),
             )
@@ -7834,12 +7930,9 @@ class Application:
                 try:
                     path = Path(recording_archive.get_archive_dir())
                     path.mkdir(parents=True, exist_ok=True)
-                    if os.name == "nt":
-                        os.startfile(str(path))  # type: ignore[attr-defined]
-                    else:
-                        import subprocess
+                    from src.platform_support import open_path
 
-                        subprocess.Popen(["xdg-open", str(path)])
+                    open_path(path)
                 except Exception:
                     self.logger.exception(
                         "Could not open the recordings folder"
@@ -8978,8 +9071,9 @@ class Application:
 
         if includes_system:
             system_id = getattr(self.audio, "system_device_id", None)
-            valid_system_ids = {dev_id for dev_id, _ in system_devices}
-            if system_id is not None and system_id not in valid_system_ids:
+            if system_id is not None and not _is_valid_system_audio_device_id(
+                system_id, system_devices
+            ):
                 self.logger.warning(
                     "Current system audio device %s disappeared; falling back to default",
                     system_id,
@@ -8996,10 +9090,16 @@ class Application:
                 except Exception:
                     pass
             if not system_devices and source == SOURCE_SYSTEM:
-                self.logger.warning(
-                    "Input source is system audio, but no Stereo Mix / "
-                    "loopback input device was detected"
-                )
+                if sys.platform == "darwin":
+                    self.logger.warning(
+                        "Input source is system audio, but no BlackHole / "
+                        "Loopback input device was detected"
+                    )
+                else:
+                    self.logger.warning(
+                        "Input source is system audio, but no Stereo Mix / "
+                        "loopback input device was detected"
+                    )
 
         self._last_mics = mics
         self._last_system_audio_devices = system_devices
@@ -9108,6 +9208,85 @@ class Application:
                 exc_info=True,
             )
 
+    def _register_hotkeys_or_handle_failure(self) -> bool:
+        """Register global hotkeys; return True when startup should continue.
+
+        On Windows/Linux a failed registration is fatal (legacy behavior).
+        On macOS a missing Accessibility / Input Monitoring permission can
+        make the event tap fail; prompt for the permissions, retry once,
+        and on continued failure show guidance instead of exiting so the
+        tray, floating window and host API stay usable.
+        """
+        def _try_register() -> bool:
+            try:
+                return bool(
+                    self.hotkey.register(
+                        self._on_hotkey,
+                        on_ptt_press=self._on_ptt_press,
+                        on_ptt_release=self._on_ptt_release,
+                    )
+                )
+            except Exception:
+                self.logger.exception("Hotkey registration raised")
+                return False
+
+        if _try_register():
+            return True
+
+        from src import hotkey as hotkey_mod
+
+        is_darwin = (
+            sys.platform == "darwin"
+            or bool(getattr(hotkey_mod, "IS_DARWIN", False))
+        )
+        if not is_darwin:
+            self.logger.error("Failed to register hotkey, exiting")
+            return False
+
+        hint = ""
+        try:
+            hint = hotkey_mod.permission_hint() or ""
+        except Exception:
+            hint = ""
+        self.logger.error(
+            "Failed to register global hotkeys on macOS%s",
+            f": {hint}" if hint else "",
+        )
+        newly_granted = False
+        for probe_name in ("ensure_accessibility", "ensure_input_monitoring"):
+            try:
+                probe = getattr(hotkey_mod, probe_name, None)
+                if probe is not None and probe(prompt=True):
+                    newly_granted = True
+            except Exception:
+                self.logger.debug(
+                    "macOS permission probe %s failed",
+                    probe_name,
+                    exc_info=True,
+                )
+        if (newly_granted or bool(hint)) and _try_register():
+            return True
+
+        body = (
+            "Global hotkeys are not active because macOS blocked the "
+            "keyboard event tap. Open System Settings > Privacy & Security "
+            "> Accessibility and Input Monitoring, enable VoxNote (or "
+            "Terminal when running from source), then restart the app. "
+            "The tray icon, floating window and host API remain usable "
+            "without global hotkeys."
+        )
+        try:
+            self._show_pairing_error_dialog(
+                title="Hotkeys",
+                heading="Global hotkeys are not active",
+                body=body,
+            )
+        except Exception:
+            self.logger.debug(
+                "Could not show hotkey permission dialog", exc_info=True
+            )
+        return True
+
     def run(self) -> None:
         self.logger.info("VoxNote starting...")
         self.logger.info("Model: %s", self.config.model.active)
@@ -9175,12 +9354,7 @@ class Application:
             self.logger.exception("Failed to load VAD model")
             self.logger.warning("Continuing without VAD - manual stop only")
 
-        if not self.hotkey.register(
-            self._on_hotkey,
-            on_ptt_press=self._on_ptt_press,
-            on_ptt_release=self._on_ptt_release,
-        ):
-            self.logger.error("Failed to register hotkey, exiting")
+        if not self._register_hotkeys_or_handle_failure():
             return
 
         self._running = True

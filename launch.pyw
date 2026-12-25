@@ -175,12 +175,21 @@ def _write_launch_error() -> None:
     import traceback
     from pathlib import Path
 
-    base = (
-        os.environ.get("LOCALAPPDATA")
-        or os.environ.get("XDG_DATA_HOME")
-        or str(Path.home() / ".local" / "share")
-    )
-    path = Path(base) / "speechrecognition" / "logs" / "launch_error.log"
+    if sys.platform == "darwin":
+        path = (
+            Path.home()
+            / "Library"
+            / "Logs"
+            / "speechrecognition"
+            / "launch_error.log"
+        )
+    else:
+        base = (
+            os.environ.get("LOCALAPPDATA")
+            or os.environ.get("XDG_DATA_HOME")
+            or str(Path.home() / ".local" / "share")
+        )
+        path = Path(base) / "speechrecognition" / "logs" / "launch_error.log"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:

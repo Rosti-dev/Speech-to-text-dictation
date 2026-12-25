@@ -2,16 +2,44 @@
 
 import logging
 import os
+import subprocess
+import sys
 import threading
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pystray
 from PIL import Image, ImageDraw
 
 from src.output.history import HistoryManager, StreamingHistoryManager
+from src.utils.logging import get_log_dir
 
 logger = logging.getLogger(__name__)
+
+
+def _streaming_flag_path() -> Path:
+    """Path of the persisted streaming-mode flag file.
+
+    Windows keeps the historical location
+    ``%LOCALAPPDATA%\\speechrecognition\\.selected_streaming`` (which is
+    ``get_log_dir().parent / ".selected_streaming"``).  On macOS/Linux the
+    same ``get_log_dir().parent`` based location is used instead of the old
+    relative-to-cwd path.
+    """
+    log_dir = Path(get_log_dir())
+    return log_dir.parent / ".selected_streaming"
+
+
+def _logs_open(log_dir: Any) -> None:
+    """Open the log directory in the platform's file manager."""
+    target = str(log_dir)
+    if sys.platform == "win32":
+        os.startfile(target)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", target])
+    else:
+        subprocess.Popen(["xdg-open", target])
 
 
 def _create_circle_icon(color: str, size: int = 64) -> Image.Image:
@@ -348,11 +376,7 @@ class SystemTray:
 
         # Load streaming mode from persisted state
         self._streaming_mode = False
-        streaming_file = os.path.join(
-            os.environ.get("LOCALAPPDATA", ""),
-            "speechrecognition",
-            ".selected_streaming",
-        )
+        streaming_file = self._streaming_flag_path()
         try:
             if os.path.exists(streaming_file):
                 with open(streaming_file, "r") as f:
@@ -1252,11 +1276,8 @@ class SystemTray:
 
             self._streaming_mode = not self._streaming_mode
             try:
-                state_dir = os.path.join(
-                    os.environ.get("LOCALAPPDATA", ""), "speechrecognition"
-                )
-                os.makedirs(state_dir, exist_ok=True)
-                streaming_file = os.path.join(state_dir, ".selected_streaming")
+                streaming_file = self._streaming_flag_path()
+                os.makedirs(os.path.dirname(str(streaming_file)), exist_ok=True)
                 with open(streaming_file, "w") as f:
                     f.write("1" if self._streaming_mode else "0")
             except Exception:
@@ -1582,13 +1603,17 @@ class SystemTray:
         except Exception:
             logger.exception("Failed to copy API endpoint")
 
+    def _streaming_flag_path(self) -> Path:
+        return _streaming_flag_path()
+
+    def _logs_open(self, log_dir: Any) -> None:
+        _logs_open(log_dir)
+
     def _show_logs(self, icon, item) -> None:
         try:
-            log_dir = os.path.join(
-                os.environ.get("LOCALAPPDATA", ""), "speechrecognition", "logs"
-            )
+            log_dir = Path(get_log_dir())
             if os.path.exists(log_dir):
-                os.startfile(log_dir)
+                self._logs_open(log_dir)
             else:
                 logger.warning("Log directory not found: %s", log_dir)
         except Exception:
@@ -1829,6 +1854,11 @@ class SystemTray:
         _os._exit(0)
 
     def start(self) -> None:
+        if os.environ.get("SRS_DISABLE_TRAY", "").strip() == "1":
+            logger.info("System tray disabled via SRS_DISABLE_TRAY=1")
+            self._icon = None
+            return
+
         icon_img = _create_circle_icon(STATE_COLORS["idle"])
         try:
             menu = self._build_menu()
@@ -1838,6 +1868,11 @@ class SystemTray:
                 pystray.MenuItem("Menu unavailable", None, enabled=False),
                 pystray.MenuItem("Quit", self._quit),
             )
+
+        if sys.platform == "darwin":
+            self._start_darwin_tray(icon_img, menu)
+            return
+
         self._icon = pystray.Icon(
             "speechrecognition",
             icon_img,
@@ -1867,6 +1902,47 @@ class SystemTray:
             self._thread = threading.Thread(target=_run, daemon=True)
             self._thread.start()
         logger.info("System tray started")
+
+    def _start_darwin_tray(self, icon_img: Image.Image, menu: Any) -> None:
+        """Start the macOS tray in a child process (NSApp main-thread owner).
+
+        On macOS pystray needs ``NSApplication`` on the main thread, so we
+        never create ``pystray.Icon`` in this process.  ``DarwinTrayProxy``
+        behaves like the subset of ``Icon`` that SystemTray uses and talks
+        JSON lines to ``src.tray.darwin_child``.
+        """
+        proxy = None
+        try:
+            from src.tray.darwin_tray import DarwinTrayProxy
+
+            proxy = DarwinTrayProxy(
+                "speechrecognition",
+                icon_img,
+                "VoxNote - Ready",
+                menu,
+                refresh_callback=self.update_menu,
+            )
+            available = bool(getattr(proxy, "available", True))
+            if not available:
+                logger.error(
+                    "macOS tray proxy is unavailable; continuing without tray"
+                )
+                try:
+                    proxy.stop()
+                except Exception:
+                    logger.debug("Failed to stop unavailable tray proxy", exc_info=True)
+                self._icon = None
+                return
+            self._icon = proxy
+            logger.info("System tray started (macOS child process)")
+        except Exception:
+            logger.exception("Failed to start macOS tray child; continuing without tray")
+            if proxy is not None:
+                try:
+                    proxy.stop()
+                except Exception:
+                    pass
+            self._icon = None
 
     def stop(self) -> None:
         # Stop any active pulse timers so they do not fire after the

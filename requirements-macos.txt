@@ -1,0 +1,72 @@
+# macOS dependencies for VoxNote (Apple Silicon / arm64 only).
+# Apple Silicon only: torch>=2.6 has no macOS x86_64 (Intel) wheels.
+# NeMo/Parakeet is optional via ./install_macos.sh --with-parakeet.
+# The default working model on macOS is Qwen (transformers).
+# This is requirements.txt without the NeMo toolkit, plus the PyObjC
+# frameworks used by the macOS hotkey, tray and paste helpers.
+# Core
+# Host identity (ECDSA P-256 key + self-signed X.509 cert) and TLS for the
+# public HTTPS API, plus P-256 ECDH for pairing v3 matching codes.
+cryptography>=42,<47
+sounddevice>=0.4.6,<1.0
+# Stateful resampler for system-audio loopback capture (already a transitive
+# dependency via NeMo/librosa).
+soxr>=0.3.2,<2.0
+# numpy < 2.5: required by numba 0.66.x, which is a hard dep of
+# librosa 0.11.x, which is a transitive dep of the NeMo ASR toolkit for
+# the parakeet audio preprocessor.  numpy 2.5+ makes numba refuse to
+# import, which kills parakeet loading with a long traceback deep
+# inside nemo.collections.asr.modules.audio_preprocessing.  Keep
+# this constraint tight so a future numpy auto-upgrade does not
+# silently break the entire local-transcription path the moment
+# someone runs ``pip install -U numpy``.
+numpy>=1.24,<2.5
+# Prefer the CUDA build so local transcription uses the GPU. The plain
+# PyPI wheel is CPU-only and silently falls back to CPU (parakeet then
+# loads ~10x slower and the tray never shows GPU util). Install the CUDA
+# wheel explicitly:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+# A fresh ``pip install -r requirements.txt`` without that index resolves
+# torch to the CPU wheel; that is why the host previously ran parakeet on
+# CPU despite an RTX 2070 SUPER being present.
+torch>=2.6.0,<3.0
+torchaudio>=2.6.0,<3.0
+soundfile>=0.12,<1.0
+keyboard>=0.13.5,<1.0
+pystray>=0.19.5,<1.0
+Pillow>=10.0,<12.0
+pyperclip>=1.8.2,<2.0
+pynput>=1.7.6,<2.0
+PyYAML>=6.0,<7.0
+psutil>=5.9,<8.0
+huggingface_hub>=0.21,<1.0
+
+# Model - NeMo (Parakeet, Canary): omitted on macOS by default; optional
+# via ./install_macos.sh --with-parakeet (experimental).
+
+# Model - Transformers (Granite, Qwen, Cohere)
+transformers>=4.50.0,<6.0
+accelerate>=0.30,<2.0
+sentencepiece>=0.1.99,<1.0
+
+# Native dependency notes:
+#   - NeMo transitively pulls in `datasets`, which requires
+#     `pyarrow>=21.0.0` (datasets 5.x) or `pyarrow>=15.0.0` (datasets 3.x).
+#     pyarrow < 19 had a Windows MSVC runtime conflict (apache/arrow#44855)
+#     that was fixed in pyarrow 19.0.0 via delvewheel name-mangling of
+#     msvcp140.dll (PR #35323).  Pin pyarrow >= 21 so datasets 5.x works
+#     and the MSVC fix is included.
+#   - Pin datasets < 6 to avoid future major-version breakage.
+#   - Several Parakeet / Canary checkpoints are hosted on HuggingFace Xet
+#     Storage. Without `hf_xet`, huggingface_hub falls back to an Arrow
+#     IPC streaming path that has been observed to segfault on Windows
+#     when the cache is being populated concurrently with model load.
+pyarrow>=21.0.0,<25.0.0
+datasets>=3.6.0,<6.0.0
+hf_xet>=0.1.0,<2.0.0
+
+# macOS native helpers (Cocoa, Quartz, ApplicationServices for hotkeys,
+# tray and Accessibility-based paste).
+pyobjc-framework-Cocoa>=7.0
+pyobjc-framework-Quartz>=7.0
+pyobjc-framework-ApplicationServices>=7.0

@@ -1,11 +1,23 @@
 """Global hotkey registration using the keyboard library."""
 
 import logging
+import sys
 import threading
 import time
 from typing import Any, Callable, List, Optional, Tuple
 
-import keyboard
+if sys.platform == "darwin":
+    # macOS uses pynput (Quartz) so global hotkeys work without root.
+    from src import hotkey_darwin as keyboard
+else:
+    import keyboard
+
+IS_DARWIN = sys.platform == "darwin"
+
+
+def _is_darwin() -> bool:
+    """True on macOS (also allows tests to simulate the Darwin code path)."""
+    return bool(IS_DARWIN) or sys.platform == "darwin"
 
 try:
     import win32gui
@@ -57,6 +69,9 @@ _ALTGR_TAP_IGNORABLE_KEYS = frozenset({
 _ALTGR_KEY_NAMES = frozenset({_ALTGR_CANONICAL, "altgr", "right alt"})
 # Holding AltGr longer than this is navigation/typing, not a toggle.
 _ALTGR_TAP_MAX_SECONDS = 2.0
+# AltGr clean-tap detection is Windows-only; log the Darwin skip once.
+_altgr_darwin_notice_lock = threading.Lock()
+_altgr_darwin_notice_logged = False
 
 
 # Aliases that users (and the `keyboard` package) accept for common modifiers.
@@ -75,6 +90,9 @@ _MODIFIER_ALIASES = {
     "alt": "alt",
     "left alt": "left alt",
     "right alt": "right alt",
+    "option": "alt",
+    "left option": "left alt",
+    "right option": "right alt",
     "alt gr": "alt gr",
     "altgr": "alt gr",
     "alt_gr": "alt gr",
@@ -230,6 +248,9 @@ _MODIFIER_BASE_NAMES = {
     "alt": "alt",
     "left alt": "alt",
     "right alt": "alt",
+    "option": "alt",
+    "left option": "alt",
+    "right option": "alt",
     "alt gr": "alt",
     "altgr": "alt",
     "windows": "windows",
@@ -243,8 +264,11 @@ _PRESSED_MODIFIER_KEYS = {
     "shift": ("shift", "left shift", "right shift"),
     # "right alt" is unmapped in some keyboard versions (they call it
     # "alt gr"); probing every alias is harmless because a failing name
-    # is skipped.
-    "alt": ("alt", "left alt", "right alt", "alt gr"),
+    # is skipped. macOS reports Option as "option"/"left option"/"right option".
+    "alt": (
+        "alt", "left alt", "right alt", "alt gr",
+        "option", "left option", "right option",
+    ),
     "windows": ("windows", "left windows", "right windows"),
 }
 
@@ -275,6 +299,7 @@ _CAPTURE_MODIFIER_ORDER = ("ctrl", "alt", "shift", "windows")
 _CAPTURE_MODIFIERS = frozenset({
     "ctrl", "left ctrl", "right ctrl",
     "alt", "left alt", "right alt", "alt gr", "altgr",
+    "option", "left option", "right option",
     "shift", "left shift", "right shift",
     "windows", "left windows", "right windows",
 })
@@ -282,6 +307,7 @@ _CAPTURE_MODIFIERS = frozenset({
 _CAPTURE_BASE_MODIFIER = {
     "left ctrl": "ctrl", "right ctrl": "ctrl",
     "left alt": "alt", "right alt": "alt", "alt gr": "alt", "altgr": "alt",
+    "option": "alt", "left option": "alt", "right option": "alt",
     "left shift": "shift", "right shift": "shift",
     "left windows": "windows", "right windows": "windows",
 }
@@ -755,7 +781,22 @@ class HotkeyManager:
         ``_register_combo`` contract; the removal handle unhooks the global
         listener so the existing unregister/re-register machinery keeps
         working unchanged.
+
+        On macOS the clean-tap detector is disabled (there is no Windows-style
+        AltGr emulation, and pynput reports Option directly); the caller falls
+        back to a plain backend hotkey.
         """
+        if _is_darwin():
+            global _altgr_darwin_notice_logged
+            with _altgr_darwin_notice_lock:
+                should_log = not _altgr_darwin_notice_logged
+                _altgr_darwin_notice_logged = True
+            if should_log:
+                logger.info(
+                    "AltGr clean-tap detection is Windows-only; disabled on macOS"
+                )
+            return False, "", None
+
         try:
             tap_hook = keyboard.hook(self._on_altgr_tap_event)
         except Exception as e:
@@ -896,8 +937,8 @@ class HotkeyManager:
 
     def register_session_notifications(self) -> None:
         """Register for Windows session unlock to re-register hotkeys after sleep."""
-        if not WIN32_AVAILABLE:
-            logger.debug("Win32 extensions not available, session notifications disabled")
+        if _is_darwin() or not WIN32_AVAILABLE:
+            logger.debug("Windows session notifications unavailable; session notifications disabled")
             return
 
         if self._session_thread is not None and self._session_thread.is_alive():
@@ -977,7 +1018,18 @@ class HotkeyManager:
         The keyboard library then believes a key is still held down. On Windows,
         the low-level hook can also be invalidated; ``listener.init()`` reinstalls
         that hook via the keyboard package's Windows backend.
+
+        On macOS the pynput backend clears its own pressed-key tracking.
         """
+        if _is_darwin():
+            reset = getattr(keyboard, "reset_state", None)
+            if callable(reset):
+                try:
+                    reset()
+                except Exception:
+                    logger.exception("Failed to reset keyboard internal state")
+            return
+
         try:
             lock = getattr(keyboard, "_pressed_events_lock", None)
             pressed_events = getattr(keyboard, "_pressed_events", None)
@@ -1007,6 +1059,16 @@ class HotkeyManager:
             logger.exception("Failed to reset keyboard internal state")
 
     def _keyboard_listener_alive(self) -> bool:
+        if _is_darwin():
+            alive = getattr(keyboard, "listener_alive", None)
+            if callable(alive):
+                try:
+                    return bool(alive())
+                except Exception:
+                    logger.exception("Failed to inspect keyboard listener state")
+                    return True
+            return True
+
         listener = getattr(keyboard, "_listener", None)
         if listener is None:
             return True
@@ -1028,6 +1090,19 @@ class HotkeyManager:
         method only clears stale key state and reinstalls the low-level hook,
         which is enough for the common "hook went dead after hours" failure mode.
         """
+        if _is_darwin():
+            if not self._keyboard_listener_alive():
+                logger.warning("Hotkey health: keyboard listener is not alive; restarting")
+                restart = getattr(keyboard, "restart_listener", None)
+                if callable(restart):
+                    try:
+                        restart()
+                    except Exception:
+                        logger.exception("Failed to restart macOS keyboard listener")
+                return
+            self._reset_keyboard_state()
+            return
+
         if not self._keyboard_listener_alive():
             logger.warning("Hotkey health: keyboard listener is not alive")
         self._reset_keyboard_state()
@@ -1145,3 +1220,96 @@ class HotkeyManager:
     def registered_combos(self) -> List[str]:
         with self._registration_lock:
             return list(self._registered_combos)
+
+
+# ---------------------------------------------------------------------------
+# macOS permission helpers (used by main.py; no-ops on other platforms)
+# ---------------------------------------------------------------------------
+
+
+def ensure_accessibility(prompt: bool = True) -> bool:
+    """Ensure the app is trusted for Accessibility on macOS.
+
+    Global event taps and synthetic keys need Accessibility permission on
+    macOS. Returns True on non-macOS platforms or when PyObjC is unavailable
+    (best-effort). Imports ApplicationServices lazily so Windows/Linux tests
+    never touch PyObjC.
+    """
+    if not _is_darwin():
+        return True
+    try:
+        from ApplicationServices import AXIsProcessTrustedWithOptions
+    except Exception:
+        logger.debug(
+            "ApplicationServices unavailable; cannot check Accessibility permission",
+            exc_info=True,
+        )
+        return True
+    try:
+        if not prompt:
+            try:
+                from ApplicationServices import AXIsProcessTrusted
+
+                return bool(AXIsProcessTrusted())
+            except Exception:
+                pass
+        try:
+            from ApplicationServices import kAXTrustedCheckOptionPrompt
+        except Exception:
+            kAXTrustedCheckOptionPrompt = "AXTrustedCheckOptionPrompt"
+        options = {kAXTrustedCheckOptionPrompt: bool(prompt)}
+        return bool(AXIsProcessTrustedWithOptions(options))
+    except Exception:
+        logger.debug("Failed to check Accessibility permission", exc_info=True)
+        return True
+
+
+def ensure_input_monitoring(prompt: bool = True) -> bool:
+    """Ensure the app may listen to global keyboard events on macOS.
+
+    Uses Quartz's CGPreflightListenEventAccess / CGRequestListenEventAccess
+    when available. Returns True on non-macOS platforms or when the API is
+    unavailable (best-effort).
+    """
+    if not _is_darwin():
+        return True
+    try:
+        import Quartz
+    except Exception:
+        logger.debug(
+            "Quartz unavailable; cannot check Input Monitoring permission",
+            exc_info=True,
+        )
+        return True
+    try:
+        preflight = getattr(Quartz, "CGPreflightListenEventAccess", None)
+        if callable(preflight):
+            try:
+                if preflight():
+                    return True
+            except Exception:
+                logger.debug("CGPreflightListenEventAccess failed", exc_info=True)
+            if not prompt:
+                return False
+        request = getattr(Quartz, "CGRequestListenEventAccess", None)
+        if callable(request):
+            try:
+                return bool(request())
+            except Exception:
+                logger.debug("CGRequestListenEventAccess failed", exc_info=True)
+        return True
+    except Exception:
+        logger.debug("Failed to check Input Monitoring permission", exc_info=True)
+        return True
+
+
+def permission_hint() -> str:
+    """Human-readable macOS permission hint for logs (empty elsewhere)."""
+    if not _is_darwin():
+        return ""
+    return (
+        "macOS global hotkeys require Accessibility and Input Monitoring "
+        "permission: open System Settings > Privacy & Security > Accessibility "
+        "and Input Monitoring, enable the app running SpeechRecognitionSystem, "
+        "then restart it."
+    )
