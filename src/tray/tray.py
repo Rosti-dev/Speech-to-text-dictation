@@ -1099,7 +1099,6 @@ class SystemTray:
                     pystray.MenuItem(
                         "Pair New Device...",
                         self._on_pair_new_device,
-                        enabled=hosting_on,
                     )
                 )
             if self._on_manage_paired_devices:

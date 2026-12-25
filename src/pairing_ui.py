@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hmac
 import http.client
+import ipaddress
 import json
 import logging
 import secrets
@@ -44,6 +45,7 @@ from typing import Any, Dict, Optional
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from src import host_addresses
 from src.host_pin import (
     CHANGED_PIN_MESSAGE,
     HostPinError,
@@ -67,6 +69,32 @@ logger = logging.getLogger(__name__)
 POLL_INTERVAL_SECONDS = 0.75
 PAIR_REQUEST_TIMEOUT_SECONDS = 15.0
 COMPLETE_POLL_TIMEOUT_SECONDS = 130.0
+
+CANCELABLE_SESSION_STATES = frozenset(
+    {"created", "claimed", "phone_confirmed"}
+)
+
+
+def can_cancel_session(state: str) -> bool:
+    """True when closing the host dialog may cancel a session in ``state``."""
+    return str(state or "").strip().lower() in CANCELABLE_SESSION_STATES
+
+
+def should_auto_renew_session(
+    state: str,
+    *,
+    auto_renews_used: int,
+    max_auto_renews: int = 1,
+) -> bool:
+    """True only for an expired session that still has an auto-renew left."""
+    if str(state or "").strip().lower() != "expired":
+        return False
+    try:
+        used = int(auto_renews_used)
+        limit = int(max_auto_renews)
+    except (TypeError, ValueError):
+        return False
+    return used < limit
 
 
 class PairingClientError(Exception):
@@ -107,6 +135,17 @@ class RemotePairingCandidate:
     code: str
     device_name: str
     platform: str
+
+
+@dataclass
+class HostEndpointRow:
+    """One host HTTPS endpoint offered to a phone in the pairing dialog."""
+
+    url: str
+    ip: str
+    label: str
+    reachable: bool
+    recommended: bool
 
 
 @dataclass(frozen=True)
@@ -167,6 +206,16 @@ def session_status_local(session_id: str) -> Optional[Dict[str, Any]]:
         raise _wrap_protocol_error(exc) from exc
 
 
+def current_session_local() -> Optional[Dict[str, Any]]:
+    """In-process lookup of the active live pairing session, or ``None``."""
+    from src.api_server import get_pairing
+
+    try:
+        return get_pairing().current_session()
+    except PairingProtocolError as exc:
+        raise _wrap_protocol_error(exc) from exc
+
+
 def decide_session_local(session_id: str, allow: bool) -> Dict[str, Any]:
     """In-process host operator Allow/Deny decision."""
     from src.api_server import get_pairing
@@ -178,17 +227,23 @@ def decide_session_local(session_id: str, allow: bool) -> Dict[str, Any]:
 
 
 def cancel_session_local(session_id: str) -> Optional[Dict[str, Any]]:
-    """End a local pairing session (deny/close).
+    """Cancel an in-flight local pairing session (dialog close/restart).
 
-    The pairing manager has no explicit cancel API; denying is the terminal
-    state that ends the session so a claimed phone immediately receives
-    ``pair_denied``/403 and nothing can be approved.  Terminal/already-gone
-    sessions are ignored.
+    Returns the status dict only when a live (created/claimed/phone_confirmed)
+    session actually transitioned to ``cancelled``.  An ``approved`` session
+    is deliberately left untouched (closing the host dialog must not deny a
+    phone that is about to finish), and terminal/unknown sessions return
+    ``None``.
     """
+    from src.api_server import get_pairing
+
     try:
-        return decide_session_local(session_id, False)
-    except PairingClientError:
-        return None
+        status = get_pairing().cancel_pairing(session_id)
+    except PairingProtocolError as exc:
+        raise _wrap_protocol_error(exc) from exc
+    if status is not None and status.get("state") == "cancelled":
+        return status
+    return None
 
 
 def session_view(status: Optional[Dict[str, Any]]) -> SessionView:
@@ -245,8 +300,9 @@ def session_view(status: Optional[Dict[str, Any]]) -> SessionView:
     if state == "created":
         heading = "Waiting for a device to connect..."
         detail = (
-            "On the phone: Pair with host, enter this address; compare the "
-            "code shown on both screens; tap Codes match."
+            "Waiting for a device to connect. On the phone: Pair with host "
+            "and enter the address, then compare the matching code and tap "
+            "Codes match on the phone, then click Allow here."
         )
         allow_enabled = False
         deny_enabled = True
@@ -254,7 +310,7 @@ def session_view(status: Optional[Dict[str, Any]]) -> SessionView:
         heading = "Device connected - compare the code"
         detail = (
             f"{claimed_detail} Compare the code shown on both screens. "
-            "Wait for the phone to tap 'Codes match', then click Allow."
+            "On the phone tap 'Codes match', then click Allow here."
         )
         allow_enabled = False
         deny_enabled = True
@@ -268,7 +324,10 @@ def session_view(status: Optional[Dict[str, Any]]) -> SessionView:
         deny_enabled = True
     elif state == "approved":
         heading = "Approved - waiting for the device to finish"
-        detail = f"{claimed_detail} Access granted: {role_label}."
+        detail = (
+            f"{claimed_detail} Approved - waiting for the phone to finish. "
+            "Keep this window open."
+        )
         allow_enabled = False
         deny_enabled = False
     elif state == "consumed":
@@ -344,6 +403,152 @@ def build_host_endpoint_urls(
             rows.append((f"https://{ip}:{port_int}", False))
     else:
         rows.append((f"https://{bound}:{port_int}", True))
+    return rows
+
+
+_TAILSCALE_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+_PRIVATE_NETWORKS = (
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+)
+
+
+def _parse_ipv4(ip: str) -> Optional[ipaddress.IPv4Address]:
+    try:
+        return ipaddress.IPv4Address(str(ip or "").strip())
+    except ValueError:
+        return None
+
+
+def _is_tailscale(ip: str, interface_name: str = "") -> bool:
+    if "tailscale" in str(interface_name or "").lower():
+        return True
+    addr = _parse_ipv4(ip)
+    return bool(addr is not None and addr in _TAILSCALE_NETWORK)
+
+
+def _is_private_rfc1918(ip: str) -> bool:
+    addr = _parse_ipv4(ip)
+    if addr is None:
+        return False
+    return any(addr in network for network in _PRIVATE_NETWORKS)
+
+
+def _endpoint_label(ip: str, interface_name: str = "") -> str:
+    if _is_tailscale(ip, interface_name):
+        return "Tailscale"
+    if _is_private_rfc1918(ip):
+        return "LAN"
+    name = str(interface_name or "").strip()
+    return name or "Network"
+
+
+def _endpoint_sort_key(index: int, ip: str, interface_name: str) -> tuple:
+    if _is_tailscale(ip, interface_name):
+        return (1, 0, index)
+    if _is_private_rfc1918(ip):
+        # Prefer the common 192.168.* home/office LANs before other RFC1918.
+        preferred = 0 if ip.startswith("192.168.") else 1
+        return (0, preferred, index)
+    return (2, 0, index)
+
+
+def enumerate_host_endpoint_rows(
+    bound_host: str,
+    port: int,
+    entries: Optional[list[tuple[str, str]]] = None,
+) -> list[HostEndpointRow]:
+    """Build ordered endpoint rows for the host pairing dialog.
+
+    ``entries`` is a list of ``(ip, interface_name)``; when omitted the host's
+    filtered IPv4 enumeration is used. Non-loopback private LAN addresses are
+    listed first (192.168.* preferred), then Tailscale, then everything else.
+    """
+    try:
+        port_int = int(port)
+    except (TypeError, ValueError):
+        port_int = 9000
+    bound = str(bound_host or "127.0.0.1").strip()
+    bound_is_loopback = bound in ("127.0.0.1", "localhost", "::1")
+    bound_is_any = bound in ("0.0.0.0", "::")
+
+    if entries is None:
+        try:
+            entries = host_addresses.enumerate_host_ipv4_entries()
+        except Exception:
+            logger.debug(
+                "Host endpoint enumeration failed; using no LAN endpoints",
+                exc_info=True,
+            )
+            entries = []
+
+    deduped: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for ip, interface_name in entries or []:
+        ip_text = str(ip or "").strip()
+        if not ip_text or ip_text in seen:
+            continue
+        seen.add(ip_text)
+        deduped.append((ip_text, str(interface_name or "")))
+
+    if not bound_is_any and not bound_is_loopback:
+        interface_name = next(
+            (name for ip, name in deduped if ip == bound), ""
+        )
+        return [
+            HostEndpointRow(
+                url=f"https://{bound}:{port_int}",
+                ip=bound,
+                label=_endpoint_label(bound, interface_name),
+                reachable=True,
+                recommended=True,
+            )
+        ]
+
+    ordered = sorted(
+        enumerate(deduped),
+        key=lambda pair: _endpoint_sort_key(pair[0], pair[1][0], pair[1][1]),
+    )
+    ordered_entries = [pair[1] for pair in ordered]
+
+    rows: list[HostEndpointRow] = []
+    if bound_is_loopback:
+        rows.append(
+            HostEndpointRow(
+                url=f"https://{bound}:{port_int}",
+                ip=bound,
+                label=_endpoint_label(bound),
+                reachable=False,
+                recommended=not ordered_entries,
+            )
+        )
+        for ip, interface_name in ordered_entries:
+            rows.append(
+                HostEndpointRow(
+                    url=f"https://{ip}:{port_int}",
+                    ip=ip,
+                    label=_endpoint_label(ip, interface_name),
+                    reachable=False,
+                    recommended=False,
+                )
+            )
+        if ordered_entries:
+            # The first LAN row is the useful one to show when the host is
+            # reachable; loopback itself is not recommended.
+            rows[1].recommended = True
+        return rows
+
+    for index, (ip, interface_name) in enumerate(ordered_entries):
+        rows.append(
+            HostEndpointRow(
+                url=f"https://{ip}:{port_int}",
+                ip=ip,
+                label=_endpoint_label(ip, interface_name),
+                reachable=True,
+                recommended=index == 0,
+            )
+        )
     return rows
 
 
@@ -1009,19 +1214,25 @@ def _extract_http_detail(exc: urllib.error.HTTPError) -> str:
 
 
 __all__ = [
+    "CANCELABLE_SESSION_STATES",
     "COMPLETE_POLL_TIMEOUT_SECONDS",
     "POLL_INTERVAL_SECONDS",
+    "HostEndpointRow",
     "PairingClientError",
     "RemotePairingCandidate",
     "SessionView",
     "begin_remote_pairing",
     "build_host_endpoint_urls",
+    "can_cancel_session",
     "cancel_session_local",
     "complete_pairing_remote",
     "complete_remote_pairing",
+    "current_session_local",
     "decide_session_local",
+    "enumerate_host_endpoint_rows",
     "session_status_local",
     "session_view",
+    "should_auto_renew_session",
     "start_pairing_local",
     "_build_pair_complete_url",
 ]

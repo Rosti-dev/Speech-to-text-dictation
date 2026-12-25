@@ -82,6 +82,7 @@ from src.model_languages import (
 from src.auth import AuthPrompt, has_token, prompt_and_save_token
 from src.host import HostedApiServer, HostUnavailableError
 from src.pairing_ui import (
+    CANCELABLE_SESSION_STATES,
     COMPLETE_POLL_TIMEOUT_SECONDS,
     PairingClientError,
     RemotePairingCandidate,
@@ -90,9 +91,12 @@ from src.pairing_ui import (
     cancel_session_local,
     complete_pairing_remote,
     complete_remote_pairing,
+    current_session_local,
     decide_session_local,
+    enumerate_host_endpoint_rows,
     session_status_local,
     session_view,
+    should_auto_renew_session,
     start_pairing_local,
 )
 from src.host_pin import (
@@ -4074,9 +4078,13 @@ class Application:
         )
 
     def _show_hf_token_dialog(self, icon=None, item=None) -> None:
-        if prompt_and_save_token():
+        saved = self._run_dialog_on_main(self._show_hf_token_dialog_impl)
+        if saved:
             self.tray.update_menu()
             self.logger.info("HuggingFace token configured")
+
+    def _show_hf_token_dialog_impl(self) -> bool:
+        return bool(prompt_and_save_token())
 
     def _show_hotkey_dialog(self, icon=None, item=None) -> None:
         """Delegates to the main thread so tkinter widgets accept input."""
@@ -4944,50 +4952,53 @@ class Application:
         """Host-side pairing dialog (method 3 matching code + Allow).
 
         The host UI is in-process with the API server, so it calls the
-        pairing manager directly rather than going over the network. The
-        operator picks a role (Guest default / Owner), starts a session,
-        sees the HTTPS host endpoints, and compares the big matching code
-        once a device claims the session. Allow is enabled only after the
-        phone confirms the code. The legacy PIN is never displayed or
-        logged. Delegates to the main thread so tkinter widgets accept input.
+        pairing manager directly rather than going over the network. Opening
+        the dialog auto-enables Host API Server if needed and auto-starts (or
+        adopts) a pairing session; the operator only picks a role, compares
+        the big matching code once a device claims the session, and clicks
+        Allow after the phone confirms. Closing the dialog cancels only
+        unapproved sessions; an approved session is left for the phone to
+        finish. The legacy PIN is never displayed or logged. Delegates to the
+        main thread so tkinter widgets accept input.
         """
         self._run_dialog_on_main(self._show_pair_new_device_dialog_impl)
 
     def _show_pair_new_device_dialog_impl(self) -> None:
-        import socket
         import tkinter as tk
         from tkinter import ttk
 
+        # Pair New Device must work even when Host API Server is off: turn it
+        # on automatically and persist the choice (mirrors the tray toggle).
         if not self.host.is_running:
-            self.logger.warning(
-                "Pair New Device requested while host API is not running"
+            self.logger.info(
+                "Pair New Device: auto-enabling Host API Server"
             )
-
-        # Enumerate all non-loopback IPv4 addresses so the phone/laptop user
-        # can see every LAN IP the host is reachable on, not just one.
-        lan_ips: list[str] = []
-        try:
-            _, _, ipaddrlist = socket.gethostbyname_ex(socket.gethostname())
-            for ip in ipaddrlist:
-                if ip.startswith("127."):
-                    continue
-                if ip == "0.0.0.0":
-                    continue
-                if ip.startswith("169.254."):  # link-local
-                    continue
-                lan_ips.append(ip)
-        except Exception:
-            self.logger.exception("Failed to enumerate LAN IPs")
+            self._start_api_hosting()
+            if self.host.is_running:
+                try:
+                    update_user_pref(api_host_enabled=True)
+                except Exception:
+                    self.logger.debug("Could not persist api_host_enabled=True")
 
         bound_host = self.host.host  # may be "127.0.0.1", "0.0.0.0", or a LAN IP
+        bound_is_any = bound_host in ("0.0.0.0", "::")
         bound_is_loopback = bound_host in ("127.0.0.1", "localhost", "::1")
-        endpoints_to_show = build_host_endpoint_urls(
-            bound_host, self.host.port, lan_ips
-        )
+        try:
+            endpoint_rows = enumerate_host_endpoint_rows(
+                bound_host, self.host.port
+            )
+        except Exception:
+            self.logger.exception("Failed to enumerate host endpoints")
+            endpoint_rows = []
         default_endpoint = next(
-            (url for url, reachable in endpoints_to_show if reachable),
-            endpoints_to_show[0][0] if endpoints_to_show else "",
+            (row.url for row in endpoint_rows if row.recommended),
+            endpoint_rows[0].url if endpoint_rows else "",
         )
+        host_running = bool(self.host.is_running)
+        if not host_running:
+            self.logger.warning(
+                "Pair New Device: host API is still not running"
+            )
 
         result: dict[str, bool] = {"copied": False}
         session_state: dict[str, object] = {
@@ -4996,30 +5007,42 @@ class Application:
             "closed": False,
             "terminal": False,
             "role": "guest",
+            "last_state": None,
+            "last_view": None,
+            "auto_renews": 0,
         }
 
         root = tk.Tk()
         root.title("Pair New Device")
         root.attributes("-topmost", True)
-        root.resizable(True, False)
-        root.geometry("580x620")
+        root.resizable(True, True)
+        root.geometry("600x700")
 
         frame = ttk.Frame(root, padding=20)
         frame.pack(fill=tk.BOTH, expand=True)
 
+        instructions = (
+            "1) Phone: tap Pair with host and enter the URL below.\n"
+            "2) Both screens show a 12-character code. Compare them.\n"
+            "3) Phone: tap Codes match.\n"
+            "4) Here: click Allow."
+        )
         ttk.Label(
             frame,
-            text="On the phone: Pair with host, enter this address;",
+            text=instructions,
             font=("", 10),
-        ).pack(anchor=tk.W)
-        ttk.Label(
-            frame,
-            text="compare the code shown on both screens; tap Codes match.",
-            font=("", 10),
+            justify=tk.LEFT,
         ).pack(anchor=tk.W, pady=(0, 10))
 
-        if bound_is_loopback or not endpoints_to_show or not any(
-            reachable for _, reachable in endpoints_to_show
+        if not host_running:
+            warning_text = (
+                f"WARNING: the Host API Server is not running "
+                f"(bind {bound_host}:{self.host.port}).\n"
+                "Pairing will not work until it starts. Check the logs or "
+                "the error dialog for details."
+            )
+        elif bound_is_loopback or not endpoint_rows or not any(
+            row.reachable for row in endpoint_rows
         ):
             warning_text = (
                 f"WARNING: the host API is bound to {bound_host}:{self.host.port}.\n"
@@ -5028,11 +5051,14 @@ class Application:
                 "(e.g., 192.168.1.50) or to 0.0.0.0, then restart the host.\n"
                 "After restarting, open 'Pair New Device...' again."
             )
+        else:
+            warning_text = ""
+        if warning_text:
             ttk.Label(
                 frame,
                 text=warning_text,
                 foreground="#B00020",
-                wraplength=500,
+                wraplength=520,
                 justify=tk.LEFT,
                 font=("", 9, "bold"),
             ).pack(anchor=tk.W, pady=(0, 10), fill=tk.X)
@@ -5057,23 +5083,45 @@ class Application:
             frame, text="Copy URL", command=copy_endpoint, width=12
         ).pack(anchor=tk.E, pady=(0, 8))
 
-        if len(endpoints_to_show) > 1:
+        has_tailscale_row = any(
+            row.label == "Tailscale" for row in endpoint_rows
+        )
+        if has_tailscale_row:
+            ttk.Label(
+                frame,
+                text=(
+                    "Tailscale works from anywhere when both devices are on "
+                    "your tailnet."
+                ),
+                foreground="#555555",
+                wraplength=520,
+                justify=tk.LEFT,
+            ).pack(anchor=tk.W, pady=(0, 6))
+
+        show_endpoint_rows = len(endpoint_rows) > 1 or (
+            bound_is_any and has_tailscale_row
+        )
+        if show_endpoint_rows:
             ttk.Separator(frame, orient=tk.HORIZONTAL).pack(
                 fill=tk.X, pady=(2, 6)
             )
-            for url, reachable in endpoints_to_show:
+            for endpoint_row in endpoint_rows:
                 row = ttk.Frame(frame)
                 row.pack(fill=tk.X, pady=1)
-                label_color = "#006400" if reachable else "#888888"
-                mark = "OK" if reachable else "X"
+                label_color = (
+                    "#006400" if endpoint_row.reachable else "#888888"
+                )
+                mark = "OK" if endpoint_row.reachable else "X"
                 ttk.Label(
-                    row, text=f"{mark} {url}", foreground=label_color
+                    row,
+                    text=f"{mark} {endpoint_row.label}: {endpoint_row.url}",
+                    foreground=label_color,
                 ).pack(side=tk.LEFT)
                 ttk.Button(
                     row,
                     text="Copy",
                     width=8,
-                    command=lambda u=url: self._copy_to_clipboard(u),
+                    command=lambda u=endpoint_row.url: self._copy_to_clipboard(u),
                 ).pack(side=tk.RIGHT)
 
         ttk.Separator(frame, orient=tk.HORIZONTAL).pack(
@@ -5098,7 +5146,7 @@ class Application:
         ).pack(anchor=tk.W)
 
         status_var = tk.StringVar(
-            value="Click Start to create a pairing session."
+            value="Starting pairing session..."
         )
         ttk.Label(
             frame,
@@ -5137,8 +5185,10 @@ class Application:
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(fill=tk.X, pady=(16, 0))
 
-        def _apply_view(status) -> None:
-            view = session_view(status)
+        def _apply_view(view) -> None:
+            previous_state = session_state["last_state"]
+            session_state["last_view"] = view
+            session_state["last_state"] = view.state
             status_var.set(view.heading)
             detail_var.set(view.detail)
             code_var.set(view.code if view.code_visible else "")
@@ -5151,11 +5201,23 @@ class Application:
                     if (
                         view.deny_enabled
                         and session_state["session_id"]
-                        and not session_state["terminal"]
+                        and not view.terminal
                     )
                     else "disabled"
                 )
             )
+            if view.state == "approved":
+                start_btn.configure(state="disabled", text="Restart Session")
+            else:
+                start_btn.configure(
+                    state="normal",
+                    text=(
+                        "Pair Another Device"
+                        if view.state == "consumed"
+                        else "Restart Session"
+                    ),
+                )
+            cancel_btn.configure(text="Close")
             if session_state["session_id"]:
                 role_label = (
                     "Owner (PC output)"
@@ -5173,10 +5235,16 @@ class Application:
                 expiry_var.set("")
             if view.terminal and session_state["session_id"]:
                 session_state["terminal"] = True
-                start_btn.configure(state="normal", text="Start New Session")
-                cancel_btn.configure(text="Close")
                 allow_btn.configure(state="disabled")
                 deny_btn.configure(state="disabled")
+            if (
+                view.state == "phone_confirmed"
+                and previous_state != "phone_confirmed"
+            ):
+                try:
+                    allow_btn.focus_set()
+                except Exception:
+                    pass
 
         def _schedule_tick() -> None:
             if session_state["closed"]:
@@ -5201,14 +5269,36 @@ class Application:
                 session_state["terminal"] = True
                 allow_btn.configure(state="disabled")
                 deny_btn.configure(state="disabled")
-                start_btn.configure(state="normal", text="Start New Session")
+                start_btn.configure(state="normal", text="Restart Session")
                 cancel_btn.configure(text="Close")
                 return
-            _apply_view(status)
-            if not session_state["terminal"]:
-                _schedule_tick()
+            view = session_view(status)
+            _apply_view(view)
+            if view.terminal:
+                if view.state == "consumed":
+                    try:
+                        cancel_btn.focus_set()
+                    except Exception:
+                        pass
+                elif (
+                    view.state == "expired"
+                    and not session_state["closed"]
+                    and should_auto_renew_session(
+                        view.state,
+                        auto_renews_used=int(
+                            session_state["auto_renews"] or 0
+                        ),
+                        max_auto_renews=1,
+                    )
+                ):
+                    session_state["auto_renews"] = (
+                        int(session_state["auto_renews"] or 0) + 1
+                    )
+                    start_session(auto=True)
+                return
+            _schedule_tick()
 
-        def start_session() -> None:
+        def start_session(*, auto: bool = False) -> None:
             if session_state["closed"]:
                 return
             if session_state["after_id"] is not None:
@@ -5232,10 +5322,8 @@ class Application:
             session_state["session_id"] = started.get("session_id")
             session_state["role"] = role
             session_state["terminal"] = False
-            allow_btn.configure(state="disabled")
-            deny_btn.configure(state="disabled")
-            start_btn.configure(state="disabled", text="Start")
-            cancel_btn.configure(text="Cancel")
+            if not auto:
+                session_state["auto_renews"] = 0
             initial_status = {
                 "state": "created",
                 "role": started.get("role", role),
@@ -5246,19 +5334,30 @@ class Application:
                 "phone_confirmed": False,
                 "expires_in": started.get("expires_in", 0),
             }
-            _apply_view(initial_status)
+            _apply_view(session_view(initial_status))
+            if auto:
+                detail_var.set(
+                    "Session expired - a new pairing session was started. "
+                    "Re-enter the address on the phone."
+                )
             _schedule_tick()
 
         def allow_session() -> None:
             sid = session_state["session_id"]
-            if not sid or session_state["terminal"]:
+            last_view = session_state["last_view"]
+            if (
+                not sid
+                or session_state["terminal"]
+                or last_view is None
+                or not getattr(last_view, "allow_enabled", False)
+            ):
                 return
             try:
                 updated = decide_session_local(str(sid), True)
             except PairingClientError as exc:
                 detail_var.set(f"Could not approve: {exc}")
                 return
-            _apply_view(updated)
+            _apply_view(session_view(updated))
             if not session_state["terminal"]:
                 _schedule_tick()
 
@@ -5271,9 +5370,7 @@ class Application:
             except PairingClientError:
                 cancel_session_local(str(sid))
                 updated = None
-            _apply_view(updated)
-            if not session_state["terminal"]:
-                _apply_view(None)
+            _apply_view(session_view(updated))
 
         def close_dialog() -> None:
             if session_state["closed"]:
@@ -5287,16 +5384,32 @@ class Application:
                     pass
                 session_state["after_id"] = None
             sid = session_state["session_id"]
-            if sid and not session_state["terminal"]:
-                cancel_session_local(str(sid))
+            last_state = str(session_state["last_state"] or "")
+            if sid and last_state in CANCELABLE_SESSION_STATES:
+                try:
+                    cancel_session_local(str(sid))
+                except Exception:
+                    self.logger.debug(
+                        "Could not cancel pairing session", exc_info=True
+                    )
+            # Approved or terminal sessions are left untouched: closing this
+            # window must never deny an approved phone, and terminal sessions
+            # cannot be completed anyway.
             session_state["session_id"] = None
             try:
                 root.destroy()
             except Exception:
                 pass
 
+        def on_return(event=None) -> None:
+            last_view = session_state["last_view"]
+            if last_view is not None and getattr(
+                last_view, "allow_enabled", False
+            ):
+                allow_session()
+
         start_btn = ttk.Button(
-            btn_frame, text="Start", command=start_session, width=12
+            btn_frame, text="Restart Session", command=start_session, width=16
         )
         start_btn.pack(side=tk.LEFT)
         allow_btn = ttk.Button(
@@ -5322,11 +5435,44 @@ class Application:
 
         root.protocol("WM_DELETE_WINDOW", close_dialog)
         root.bind("<Escape>", lambda e: close_dialog())
+        root.bind("<Return>", on_return)
         try:
             endpoint_entry.focus_set()
             endpoint_entry.select_range(0, tk.END)
         except Exception:
             pass
+
+        def _auto_start_or_adopt() -> None:
+            try:
+                live = current_session_local()
+            except PairingClientError as exc:
+                self.logger.debug(
+                    "Could not query live pairing session: %s", exc
+                )
+                live = None
+            except Exception:
+                self.logger.exception(
+                    "Could not query live pairing session"
+                )
+                live = None
+            if live and live.get("state") in (
+                "created",
+                "claimed",
+                "phone_confirmed",
+                "approved",
+            ):
+                session_state["session_id"] = live.get("session_id")
+                role = str(live.get("role") or role_var.get() or "guest")
+                session_state["role"] = role
+                if role in ("guest", "owner"):
+                    role_var.set(role)
+                session_state["terminal"] = False
+                _apply_view(session_view(live))
+                _schedule_tick()
+                return
+            start_session()
+
+        _auto_start_or_adopt()
         root.mainloop()
 
         if result["copied"]:
@@ -7779,9 +7925,11 @@ class Application:
             except Exception:
                 self.logger.exception("Settings window update failed")
                 self._close_settings_dialog()
+                self._collect_tk_garbage()
                 return
             if not dialog.is_open:
                 self._settings_dialog = None
+                self._collect_tk_garbage()
 
     def _close_settings_dialog(self) -> None:
         dialog = getattr(self, "_settings_dialog", None)
@@ -8609,6 +8757,20 @@ class Application:
         except Exception:
             pass
 
+    def _collect_tk_garbage(self) -> None:
+        """Run a deterministic GC pass for main-thread Tcl/Tk objects.
+
+        Automatic GC is disabled in :meth:`run` because Tcl objects must
+        never be finalized on a background thread. Callers must invoke this
+        only from the main thread.
+        """
+        import gc
+
+        try:
+            gc.collect()
+        except Exception:
+            self.logger.debug("Tk garbage collection failed", exc_info=True)
+
     def _run_dialog_on_main(self, dialog_fn, *args, **kwargs):
         """Schedule a dialog function to run on the main thread and wait for it.
 
@@ -8626,6 +8788,8 @@ class Application:
             except Exception:
                 self.logger.exception("Dialog %s failed", dialog_fn.__name__)
                 return None
+            finally:
+                self._collect_tk_garbage()
         result_holder: list[object] = [None]
         done = threading.Event()
 
@@ -8635,6 +8799,7 @@ class Application:
             except Exception:
                 self.logger.exception("Dialog %s failed", dialog_fn.__name__)
             finally:
+                self._collect_tk_garbage()
                 done.set()
 
         self._dialog_queue.put(_wrapper)
@@ -8643,15 +8808,19 @@ class Application:
 
     def _process_dialog_queue(self) -> None:
         """Drain and execute queued dialog callables (runs on main thread)."""
+        ran_any = False
         while True:
             try:
                 fn = self._dialog_queue.get_nowait()
             except queue.Empty:
                 break
+            ran_any = True
             try:
                 fn()
             except Exception:
                 self.logger.exception("Queued dialog callable failed")
+        if ran_any:
+            self._collect_tk_garbage()
 
     def _load_persisted(self, key: str, default: str) -> str:
         path = PROJECT_ROOT / f".selected_{key}"
@@ -9166,8 +9335,18 @@ class Application:
         except Exception:
             pass
 
+        # Tcl/Tk objects must never be finalized on a background thread;
+        # GC on a pystray/Win32 thread crashed inside tcl86t.dll after a Tk
+        # dialog closed. Disable automatic GC and collect deterministically
+        # on this (main) thread instead.
+        import gc
+
+        gc.collect()
+        gc.disable()
+
         try:
             next_housekeeping = time.monotonic() + 30.0
+            next_gc_collect = time.monotonic() + 5.0
             while self._running:
                 time.sleep(0.05 if self._floating_visible or getattr(self, "_settings_dialog", None) else 0.5)
 
@@ -9189,7 +9368,12 @@ class Application:
                     pass
 
                 # Check if auth dialog was requested by background thread
-                self._auth_prompt.check_and_prompt()
+                if self._auth_prompt.check_and_prompt():
+                    self._collect_tk_garbage()
+
+                if time.monotonic() >= next_gc_collect:
+                    next_gc_collect = time.monotonic() + 5.0
+                    self._collect_tk_garbage()
 
                 self._start_recording_monitors()
 
@@ -9207,6 +9391,7 @@ class Application:
             # Tk destruction stays on its creator thread even when Quit came
             # from a pystray callback. No timeout is needed to free the app loop.
             self._close_settings_dialog()
+            self._collect_tk_garbage()
 
     def shutdown(self) -> None:
         if not self._running:

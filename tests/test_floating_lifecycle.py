@@ -347,3 +347,80 @@ def test_destroy_on_main_cancels_the_pump_callback():
     root.after_cancel.assert_called_once_with("after#1")
     assert controller._closed
     root.destroy.assert_called_once()
+
+
+def test_dialog_cyclic_garbage_finalized_on_main_thread():
+    import gc
+
+    app = app_stub()
+    main_ident = threading.get_ident()
+
+    def _drop_cycle(recorded):
+        class _Cycle:
+            def __init__(self):
+                self.self_ref = self
+
+            def __del__(self):
+                recorded.append(threading.get_ident())
+
+        _Cycle()
+        return "done"
+
+    direct: list[int] = []
+    queued: list[int] = []
+
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        # Direct main-thread branch.
+        assert app._run_dialog_on_main(_drop_cycle, direct) == "done"
+        assert direct == [main_ident]
+
+        # Queued branch: background caller waits, main thread runs wrapper.
+        results: list[object] = []
+        worker = threading.Thread(
+            target=lambda: results.append(
+                app._run_dialog_on_main(_drop_cycle, queued)
+            )
+        )
+        worker.start()
+        wrapper = app._dialog_queue.get(timeout=2)
+        wrapper()  # executes on the main thread
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+        assert results == ["done"]
+        assert queued == [main_ident]
+    finally:
+        if was_enabled:
+            gc.enable()
+        gc.collect()
+
+
+def test_hf_token_dialog_routes_through_main_thread(monkeypatch):
+    import src.main as module
+
+    app = app_stub()
+    prompt = MagicMock(return_value=True)
+    monkeypatch.setattr(module, "prompt_and_save_token", prompt)
+    routed = MagicMock(return_value=None)
+    app._run_dialog_on_main = routed
+
+    app._show_hf_token_dialog()
+
+    routed.assert_called_once()
+    assert routed.call_args.args[0] == app._show_hf_token_dialog_impl
+    prompt.assert_not_called()
+    app.tray.update_menu.assert_not_called()
+
+    assert app._show_hf_token_dialog_impl() is True
+    prompt.assert_called_once()
+    app.tray.update_menu.assert_not_called()
+
+    # When the routed dialog saves a token, the tray refreshes.
+    prompt.reset_mock()
+    app.tray.update_menu.reset_mock()
+    routed.reset_mock()
+    routed.side_effect = lambda fn: fn()
+    app._show_hf_token_dialog()
+    prompt.assert_called_once()
+    app.tray.update_menu.assert_called_once()

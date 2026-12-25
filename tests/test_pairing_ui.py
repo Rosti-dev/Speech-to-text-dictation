@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import ssl
 import sys
 import threading
@@ -41,17 +42,23 @@ if str(_REPO_ROOT) not in sys.path:
 from src import api_server
 from src.host_identity import generate_host_identity, get_identity
 from src.pairing_ui import (
+    CANCELABLE_SESSION_STATES,
+    HostEndpointRow,
     PairingClientError,
     RemotePairingCandidate,
     _build_pair_complete_url,
     begin_remote_pairing,
     build_host_endpoint_urls,
+    can_cancel_session,
     cancel_session_local,
     complete_pairing_remote,
     complete_remote_pairing,
+    current_session_local,
     decide_session_local,
+    enumerate_host_endpoint_rows,
     session_status_local,
     session_view,
+    should_auto_renew_session,
     start_pairing_local,
 )
 
@@ -80,6 +87,26 @@ def pairing_store(tmp_path: Path) -> Path:
     api_server._pair_start_hits.clear()
     api_server._pair_begin_hits.clear()
     api_server._pairing = None
+
+
+def _claim_phone(
+    device_name: str = "Pixel", platform: str = "android"
+) -> dict:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from src.pairing import b64url_encode
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    der = key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return api_server.get_pairing().begin_pairing(
+        device_name,
+        platform,
+        b64url_encode(os.urandom(16)),
+        b64url_encode(der),
+    )
 
 
 class _ApiProxyHandler(BaseHTTPRequestHandler):
@@ -234,6 +261,273 @@ class TestLocalSessionHelpers:
         assert cancel_session_local(sid) is None
 
 
+@pytest.mark.usefixtures("pairing_store")
+class TestCancelSessionLocal:
+    def test_cancel_created_returns_cancelled_status(self) -> None:
+        started = start_pairing_local()
+        sid = started["session_id"]
+        result = cancel_session_local(sid)
+        assert result is not None
+        assert result["state"] == "cancelled"
+        assert session_status_local(sid)["state"] == "cancelled"
+        assert cancel_session_local(sid) is None
+
+    def test_cancel_approved_returns_none_and_keeps_approved(self) -> None:
+        started = start_pairing_local(role="owner")
+        sid = started["session_id"]
+        begun = _claim_phone()
+        manager = api_server.get_pairing()
+        manager.complete_pairing_sas(sid, begun["claim_token"])
+        decide_session_local(sid, True)
+        assert session_status_local(sid)["state"] == "approved"
+
+        assert cancel_session_local(sid) is None
+        assert session_status_local(sid)["state"] == "approved"
+
+        # The phone can still complete the already-approved session.
+        completed = manager.complete_pairing_sas(sid, begun["claim_token"])
+        assert completed["status"] == "approved"
+        assert completed["token"]
+        assert session_status_local(sid)["state"] == "consumed"
+
+    def test_cancel_terminal_returns_none(self) -> None:
+        started = start_pairing_local()
+        sid = started["session_id"]
+        decide_session_local(sid, False)
+        assert cancel_session_local(sid) is None
+        assert session_status_local(sid)["state"] == "denied"
+
+        started2 = start_pairing_local()
+        sid2 = started2["session_id"]
+        begun = _claim_phone()
+        manager = api_server.get_pairing()
+        manager.complete_pairing_sas(sid2, begun["claim_token"])
+        decide_session_local(sid2, True)
+        manager.complete_pairing_sas(sid2, begun["claim_token"])
+        assert session_status_local(sid2)["state"] == "consumed"
+        assert cancel_session_local(sid2) is None
+        assert session_status_local(sid2)["state"] == "consumed"
+
+
+@pytest.mark.usefixtures("pairing_store")
+class TestCurrentSessionLocal:
+    def test_current_session_tracks_live_session_until_consumed(self) -> None:
+        assert current_session_local() is None
+
+        started = start_pairing_local(role="owner")
+        sid = started["session_id"]
+        current = current_session_local()
+        assert current is not None
+        assert current["session_id"] == sid
+        assert current["state"] == "created"
+        assert current["role"] == "owner"
+
+        begun = _claim_phone()
+        assert current_session_local()["state"] == "claimed"
+
+        manager = api_server.get_pairing()
+        manager.complete_pairing_sas(sid, begun["claim_token"])
+        assert current_session_local()["state"] == "phone_confirmed"
+
+        decide_session_local(sid, True)
+        assert current_session_local()["state"] == "approved"
+
+        manager.complete_pairing_sas(sid, begun["claim_token"])
+        assert current_session_local() is None
+
+        denied = start_pairing_local()
+        decide_session_local(denied["session_id"], False)
+        assert current_session_local() is None
+
+
+class TestSessionPolicyHelpers:
+    def test_cancelable_states_constant(self) -> None:
+        assert CANCELABLE_SESSION_STATES == frozenset(
+            {"created", "claimed", "phone_confirmed"}
+        )
+
+    @pytest.mark.parametrize(
+        "state", ["created", "claimed", "phone_confirmed"]
+    )
+    def test_can_cancel_live_states(self, state: str) -> None:
+        assert can_cancel_session(state) is True
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            "approved",
+            "denied",
+            "cancelled",
+            "expired",
+            "consumed",
+            "missing",
+            "",
+        ],
+    )
+    def test_cannot_cancel_other_states(self, state: str) -> None:
+        assert can_cancel_session(state) is False
+
+    def test_auto_renew_only_expired_with_remaining_budget(self) -> None:
+        assert should_auto_renew_session("expired", auto_renews_used=0) is True
+        assert should_auto_renew_session("expired", auto_renews_used=1) is False
+        assert (
+            should_auto_renew_session(
+                "expired", auto_renews_used=1, max_auto_renews=2
+            )
+            is True
+        )
+        for state in (
+            "created",
+            "claimed",
+            "phone_confirmed",
+            "approved",
+            "denied",
+            "cancelled",
+            "consumed",
+            "missing",
+        ):
+            assert (
+                should_auto_renew_session(state, auto_renews_used=0) is False
+            )
+
+
+class TestHostEndpointRows:
+    def test_wildcard_orders_lan_before_tailscale_and_recommends_lan(
+        self,
+    ) -> None:
+        entries = [
+            ("100.83.5.81", "Tailscale"),
+            ("172.31.224.1", "vEthernet"),
+            ("192.168.1.9", "WLAN"),
+        ]
+        rows = enumerate_host_endpoint_rows(
+            "0.0.0.0", 9000, entries=entries
+        )
+        assert [row.ip for row in rows] == [
+            "192.168.1.9",
+            "172.31.224.1",
+            "100.83.5.81",
+        ]
+        assert rows[0] == HostEndpointRow(
+            url="https://192.168.1.9:9000",
+            ip="192.168.1.9",
+            label="LAN",
+            reachable=True,
+            recommended=True,
+        )
+        assert rows[1].label == "LAN"
+        assert rows[1].recommended is False
+
+        tailscale = next(
+            row for row in rows if row.ip == "100.83.5.81"
+        )
+        assert tailscale.label == "Tailscale"
+        assert tailscale.url == "https://100.83.5.81:9000"
+        assert tailscale.reachable is True
+        assert tailscale.recommended is False
+        assert all(row.reachable for row in rows)
+        assert sum(1 for row in rows if row.recommended) == 1
+
+    def test_specific_bind_returns_only_bound_row(self) -> None:
+        rows = enumerate_host_endpoint_rows(
+            "192.168.1.9",
+            9443,
+            entries=[
+                ("192.168.1.9", "WLAN"),
+                ("100.83.5.81", "Tailscale"),
+            ],
+        )
+        assert rows == [
+            HostEndpointRow(
+                url="https://192.168.1.9:9443",
+                ip="192.168.1.9",
+                label="LAN",
+                reachable=True,
+                recommended=True,
+            )
+        ]
+
+    def test_loopback_bind_marks_rows_unreachable(self) -> None:
+        entries = [
+            ("192.168.1.9", "WLAN"),
+            ("100.83.5.81", "Tailscale"),
+        ]
+        rows = enumerate_host_endpoint_rows(
+            "127.0.0.1", 9000, entries=entries
+        )
+        assert len(rows) == 3
+        assert rows[0].url == "https://127.0.0.1:9000"
+        assert rows[0].reachable is False
+        assert rows[0].recommended is False
+        assert all(row.reachable is False for row in rows)
+        assert rows[1].ip == "192.168.1.9"
+        assert rows[1].recommended is True
+        assert [row.ip for row in rows[1:]] == [
+            "192.168.1.9",
+            "100.83.5.81",
+        ]
+
+    def test_tailscale_interface_name_labels_row(self) -> None:
+        rows = enumerate_host_endpoint_rows(
+            "0.0.0.0",
+            9000,
+            entries=[("192.168.1.9", "Tailscale")],
+        )
+        assert rows[0].label == "Tailscale"
+        assert rows[0].recommended is True
+
+    def test_default_entries_use_host_addresses(self, monkeypatch) -> None:
+        from src import host_addresses
+
+        monkeypatch.setattr(
+            host_addresses,
+            "enumerate_host_ipv4_entries",
+            lambda: [("192.168.1.9", "WLAN")],
+        )
+        rows = enumerate_host_endpoint_rows("0.0.0.0", 9000)
+        assert len(rows) == 1
+        assert rows[0].url == "https://192.168.1.9:9000"
+        assert rows[0].label == "LAN"
+        assert rows[0].recommended is True
+
+
+class TestHostAddresses:
+    def test_filters_virtual_and_link_local_adapters(
+        self, monkeypatch
+    ) -> None:
+        import socket
+        from types import SimpleNamespace
+
+        import psutil
+
+        from src import host_addresses
+
+        def _addr(ip):
+            return SimpleNamespace(family=socket.AF_INET, address=ip)
+
+        monkeypatch.setattr(
+            psutil,
+            "net_if_addrs",
+            lambda: {
+                "vEthernet (Default Switch)": [_addr("172.17.128.1")],
+                "wgpia0": [_addr("10.14.7.211")],
+                "Open-VPN": [_addr("10.8.0.6")],
+                "WLAN": [_addr("192.168.1.9")],
+                "Tailscale": [_addr("100.83.5.81")],
+                "Loopback Pseudo-Interface 1": [_addr("127.0.0.1")],
+                "Ethernet": [_addr("169.254.209.107")],
+            },
+        )
+        assert host_addresses.enumerate_host_ipv4_entries() == [
+            ("192.168.1.9", "WLAN"),
+            ("100.83.5.81", "Tailscale"),
+        ]
+        assert host_addresses.host_lan_ips() == [
+            "192.168.1.9",
+            "100.83.5.81",
+        ]
+
+
 class TestSessionView:
     def test_created_hides_code_and_disables_allow(self) -> None:
         view = session_view(
@@ -252,6 +546,8 @@ class TestSessionView:
         assert view.deny_enabled is True
         assert view.terminal is False
         assert "Pair with host" in view.detail
+        assert "Codes match" in view.detail
+        assert "Allow here" in view.detail
 
     def test_claimed_shows_code_but_allow_disabled(self) -> None:
         view = session_view(
@@ -271,9 +567,29 @@ class TestSessionView:
         assert "Pixel" in view.detail
         assert "android" in view.detail
         assert "192.0.2.7" in view.detail
+        assert "On the phone tap 'Codes match'" in view.detail
+        assert "Allow here" in view.detail
         assert view.allow_enabled is False
         assert view.deny_enabled is True
         assert view.role == "owner"
+
+    def test_approved_waits_for_phone_and_stays_open(self) -> None:
+        view = session_view(
+            {
+                "state": "approved",
+                "role": "guest",
+                "device_name": "Pixel",
+                "platform": "android",
+                "code": "ABCD-EFGH-JK23",
+                "phone_confirmed": True,
+                "expires_in": 30,
+            }
+        )
+        assert view.terminal is False
+        assert view.allow_enabled is False
+        assert view.deny_enabled is False
+        assert "Keep this window open" in view.detail
+        assert "waiting for the phone to finish" in view.detail
 
     def test_phone_confirmed_enables_allow(self) -> None:
         view = session_view(

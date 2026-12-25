@@ -23,7 +23,7 @@ The public surface runs at `https://127.0.0.1:9000` with the host's persistent s
 
 For LAN access, you have two options:
 
-1. **Recommended:** run the tray app on the host PC, enable **Host API Server**, then click **Pair New Device...**, pick the role (Guest default / Owner) and click **Start**. On each phone/laptop, click **Connect to Host...** (or Android **Pair with host**), enter the `https://` host address, compare the matching code on both screens, tap **Codes match** on the client, then click **Allow** on the host. The client calls `GET /pair/me` before saving the token, pinned certificate and `host_id` (`.selected_api_endpoint_token`, `.selected_api_endpoint_cert`, `.selected_api_endpoint_host_id`). No `API_KEY` and no edits to `config.yaml` are required. See [Device pairing](#device-pairing) below.
+1. **Recommended:** run the tray app on the host PC and click **Pair New Device...** (the dialog turns on **Host API Server** automatically if needed and starts a pairing session when it opens; pick the role, Guest default / Owner, and use **Restart Session** to start over). On each phone/laptop, click **Connect to Host...** (or Android **Pair with host**), enter the `https://` host address shown in the dialog, compare the matching code on both screens, tap **Codes match** on the phone, then click **Allow** on the host. The client calls `GET /pair/me` before saving the token, pinned certificate and `host_id` (`.selected_api_endpoint_token`, `.selected_api_endpoint_cert`, `.selected_api_endpoint_host_id`). No `API_KEY` and no edits to `config.yaml` are required. See [Device pairing](#device-pairing) below.
 2. **Advanced / headless:** set `API_KEY` and bind a LAN address. Useful when there is no tray (server, CI, container).
 
 ```bash

@@ -16,6 +16,7 @@ import gc
 import logging
 import os
 import tempfile
+import threading
 import time
 from typing import Any, Optional
 
@@ -147,7 +148,10 @@ class _ArkAsrAdapter(BaseModelAdapter):
         self._processor = None
         self._tokenizer = None
         self._bad_words_ids = None
-        gc.collect()
+        # Auto GC is disabled by the app because Tcl/Tk objects must never be
+        # finalized off the main thread; only collect here when it is safe.
+        if threading.current_thread() is threading.main_thread():
+            gc.collect()
         try:
             import torch
 

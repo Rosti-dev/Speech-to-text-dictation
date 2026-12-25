@@ -2868,6 +2868,157 @@ class TestSasStateMachine:
         assert reloaded.get_device(device_id)["confirmed_at"] == confirmed_at
 
 
+class TestCancelAndCurrentSession:
+    def _begin(self, manager: PairingManager, device_name: str = "Pixel") -> dict:
+        payload, _, _ = _make_phone_claim(device_name=device_name)
+        return manager.begin_pairing(
+            payload["device_name"],
+            payload["platform"],
+            payload["phone_nonce"],
+            payload["phone_eph_pub"],
+        )
+
+    @pytest.mark.parametrize(
+        "target_state", ["created", "claimed", "phone_confirmed"]
+    )
+    def test_cancel_live_session_cancels_without_denial(
+        self, manager: PairingManager, target_state: str
+    ) -> None:
+        started = manager.start_pairing()
+        sid = started["session_id"]
+        claim = None
+        if target_state in ("claimed", "phone_confirmed"):
+            claim = self._begin(manager)["claim_token"]
+        if target_state == "phone_confirmed":
+            manager.complete_pairing_sas(sid, claim)
+            assert manager.get_session_status(sid)["state"] == "phone_confirmed"
+
+        cancelled = manager.cancel_pairing(sid)
+        assert cancelled is not None
+        assert cancelled["state"] == "cancelled"
+        session = manager._sessions[sid]
+        assert session.decision is None
+        assert session.finished_at is not None
+        assert manager.get_session_status(sid)["state"] == "cancelled"
+
+        if claim is not None:
+            with pytest.raises(PairingProtocolError) as ei:
+                manager.complete_pairing_sas(sid, claim)
+            _assert_protocol_error(ei, 403, "pair_cancelled")
+        # Cancelling an already-terminal session is a no-op.
+        assert manager.cancel_pairing(sid) is None
+
+    def test_cancel_approved_is_noop_and_phone_can_complete(
+        self, manager: PairingManager
+    ) -> None:
+        started = manager.start_pairing()
+        sid = started["session_id"]
+        claim = self._begin(manager)["claim_token"]
+        manager.complete_pairing_sas(sid, claim)
+        manager.decide_pairing(sid, True)
+
+        result = manager.cancel_pairing(sid)
+        assert result is not None
+        assert result["state"] == "approved"
+        assert manager._sessions[sid].decision is True
+        assert manager.get_session_status(sid)["state"] == "approved"
+
+        approved = manager.complete_pairing_sas(sid, claim)
+        assert approved["status"] == "approved"
+        assert approved["token"]
+        assert manager.validate_bearer(approved["token"]) == approved["device_id"]
+        assert manager.cancel_pairing(sid) is None
+
+    def test_cancel_terminal_session_unchanged(
+        self, manager: PairingManager, tmp_path: Path
+    ) -> None:
+        # Denied.
+        started = manager.start_pairing()
+        sid = started["session_id"]
+        claim = self._begin(manager)["claim_token"]
+        manager.complete_pairing_sas(sid, claim)
+        manager.decide_pairing(sid, False)
+        assert manager.get_session_status(sid)["state"] == "denied"
+        assert manager.cancel_pairing(sid) is None
+        assert manager.get_session_status(sid)["state"] == "denied"
+
+        # Consumed.
+        started2 = manager.start_pairing()
+        sid2 = started2["session_id"]
+        claim2 = self._begin(manager)["claim_token"]
+        manager.complete_pairing_sas(sid2, claim2)
+        manager.decide_pairing(sid2, True)
+        manager.complete_pairing_sas(sid2, claim2)
+        assert manager.get_session_status(sid2)["state"] == "consumed"
+        assert manager.cancel_pairing(sid2) is None
+        assert manager.get_session_status(sid2)["state"] == "consumed"
+
+        # Expired.
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=10, clock=clock)
+        started3 = m.start_pairing()
+        clock.advance(11)
+        assert m.get_session_status(started3["session_id"])["state"] == "expired"
+        assert m.cancel_pairing(started3["session_id"]) is None
+        assert m.get_session_status(started3["session_id"])["state"] == "expired"
+
+    def test_deny_after_approved_raises_409_and_keeps_approved(
+        self, manager: PairingManager
+    ) -> None:
+        started = manager.start_pairing()
+        sid = started["session_id"]
+        claim = self._begin(manager)["claim_token"]
+        manager.complete_pairing_sas(sid, claim)
+        manager.decide_pairing(sid, True)
+
+        with pytest.raises(PairingProtocolError) as ei:
+            manager.decide_pairing(sid, False)
+        _assert_protocol_error(ei, 409, "pair_invalid_state")
+        assert manager.get_session_status(sid)["state"] == "approved"
+        assert manager._sessions[sid].decision is True
+
+        approved = manager.complete_pairing_sas(sid, claim)
+        assert approved["status"] == "approved"
+        assert approved["token"]
+
+    def test_current_session_tracks_live_and_terminal_states(
+        self, manager: PairingManager
+    ) -> None:
+        assert manager.current_session() is None
+
+        started = manager.start_pairing(role="owner")
+        sid = started["session_id"]
+        current = manager.current_session()
+        assert current is not None
+        assert current["session_id"] == sid
+        assert current["state"] == "created"
+        assert current["role"] == "owner"
+
+        begun = self._begin(manager)
+        assert manager.current_session()["state"] == "claimed"
+
+        manager.complete_pairing_sas(sid, begun["claim_token"])
+        assert manager.current_session()["state"] == "phone_confirmed"
+
+        manager.decide_pairing(sid, True)
+        assert manager.current_session()["state"] == "approved"
+
+        manager.complete_pairing_sas(sid, begun["claim_token"])
+        assert manager.current_session() is None
+
+        denied = manager.start_pairing()
+        self._begin(manager)
+        manager.decide_pairing(denied["session_id"], False)
+        assert manager.current_session() is None
+
+    def test_current_session_none_when_expired(self, tmp_path: Path) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=10, clock=clock)
+        m.start_pairing()
+        clock.advance(11)
+        assert m.current_session() is None
+
+
 class TestPairingV3Http:
     def test_health_includes_host_id(self, client: TestClient) -> None:
         resp = client.get("/health")

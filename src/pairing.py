@@ -804,6 +804,52 @@ class PairingManager:
             )
             return dict(issued)
 
+    def current_session(self) -> Optional[dict]:
+        """Return the status of the active live session, or ``None``."""
+        with self._lock:
+            now = self._now()
+            self._purge_expired_sessions_locked(now)
+            session = self._live_session_locked()
+            if session is None:
+                return None
+            return self._session_status_locked(session, now)
+
+    def cancel_pairing(self, session_id: object) -> Optional[dict]:
+        """Cancel an in-flight pairing session without denying the phone.
+
+        Only ``created``/``claimed``/``phone_confirmed`` sessions are
+        transitioned to ``cancelled``. An ``approved`` session is left
+        intact so the phone can still finish and receive its token; terminal
+        or unknown sessions are left unchanged and return ``None``.
+        """
+        with self._lock:
+            now = self._now()
+            self._purge_expired_sessions_locked(now)
+            session = (
+                self._sessions.get(session_id)
+                if isinstance(session_id, str)
+                else None
+            )
+            if session is None:
+                return None
+            if session.state in ("created", "claimed", "phone_confirmed"):
+                session.state = "cancelled"
+                session.finished_at = now
+                if session.device_name:
+                    logger.info(
+                        "Pairing cancelled for device '%s'",
+                        session.device_name,
+                    )
+                else:
+                    logger.info("Pairing session cancelled")
+                return self._session_status_locked(session, now)
+            if session.state == "approved":
+                # Approval already happened: closing the host dialog must not
+                # downgrade it to denied/cancelled. The phone consumes it.
+                return self._session_status_locked(session, now)
+            # Terminal states (denied/cancelled/expired/consumed): unchanged.
+            return None
+
     def decide_pairing(self, session_id: object, allow: bool) -> dict:
         """Host operator Allow/Deny for a claimed session."""
         with self._lock:
@@ -863,6 +909,12 @@ class PairingManager:
                     session.role,
                 )
             else:
+                if session.state == "approved":
+                    raise PairingProtocolError(
+                        "pair_invalid_state",
+                        "Pairing session is already approved",
+                        409,
+                    )
                 session.decision = False
                 session.state = "denied"
                 session.finished_at = now
