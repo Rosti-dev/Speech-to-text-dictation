@@ -1419,11 +1419,12 @@ class SrsViewModel(
     /**
      * Persist the update source and return only after persistence completed.
      *
-     * Blank repo input stores "" (default repository). A null or unedited
-     * token ([tokenEdited] false) keeps the existing token; a blank edited
-     * token clears it. Changing the effective repo clears the cached releases
-     * response and the check throttle; seen fingerprints are repo-scoped.
-     * Cancels an in-flight check/download and resets the update state.
+     * Blank repo input, or the default repository typed out explicitly, stores
+     * "" (default repository). A null or unedited token ([tokenEdited] false)
+     * keeps the existing token; a blank edited token clears it. Changing the
+     * effective repo clears the cached releases response and the check
+     * throttle; seen fingerprints are repo-scoped. Cancels an in-flight
+     * check/download and resets the update state.
      */
     suspend fun saveUpdateSource(
         repoInput: String,
@@ -1436,6 +1437,8 @@ class SrsViewModel(
         } else {
             UpdatePolicy.normalizeRepo(rawRepo) ?: return SaveUpdateResult.INVALID_REPO
         }
+        // Saving the pre-filled default text must not pin the preference.
+        val storedRepo = if (normalizedRepo == UpdatePolicy.DEFAULT_REPO) "" else normalizedRepo
         val rawToken = tokenInput.orEmpty()
         val tokenToSave: String? = when {
             !tokenEdited -> null
@@ -1453,8 +1456,8 @@ class SrsViewModel(
             .getOrElse { return SaveUpdateResult.SAVE_FAILED }
         val repoChanged =
             UpdatePolicy.effectiveRepo(normalizedRepo) != UpdatePolicy.effectiveRepo(currentRaw)
-        if (repoChanged || normalizedRepo != currentRaw) {
-            val saved = runCatching { settings.setUpdateRepo(normalizedRepo) }.isSuccess
+        if (repoChanged || storedRepo != currentRaw) {
+            val saved = runCatching { settings.setUpdateRepo(storedRepo) }.isSuccess
             if (!saved) return SaveUpdateResult.SAVE_FAILED
         }
         if (repoChanged) {

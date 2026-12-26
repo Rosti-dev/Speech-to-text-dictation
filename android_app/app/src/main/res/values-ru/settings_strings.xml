@@ -30,7 +30,7 @@
     <string name="settings_clear_ignored_call_apps">Очистить список</string>
     <!-- Настройки: плавающий микрофон -->
     <string name="settings_bubble_section">Плавающая кнопка микрофона</string>
-    <string name="settings_bubble_desc">Перетаскиваемый круг поверх других приложений. Нажмите на него, чтобы диктовать обычной клавиатурой; готовый транскрипт вставляется в активное поле. Переключать клавиатуры не нужно. Пока функция включена, видно одно малоприоритетное уведомление; в простое никаких опросов нет.</string>
+    <string name="settings_bubble_desc">Перетаскиваемый круг поверх других приложений. Нажмите на него, чтобы диктовать обычной клавиатурой; готовый транскрипт вставляется в активное поле. Переключать клавиатуры не нужно. Пока функция включена, видно одно малоприоритетное уведомление; в простое никаких опросов нет. Потяните вниз, чтобы закрыть.</string>
     <string name="settings_bubble_toggle">Показывать плавающий микрофон</string>
     <string name="settings_bubble_on">Вкл. - перетаскиваемый круг остаётся поверх других приложений</string>
     <string name="settings_bubble_off">Выкл. - нет круга и лишнего уведомления</string>
@@ -40,6 +40,7 @@
     <string name="settings_bubble_needs_accessibility">Включите службу доступности VoxNote для автоматической вставки транскриптов. Без неё транскрипты сохраняются в Истории, чтобы вы могли их скопировать.</string>
     <string name="settings_bubble_open_accessibility">Открыть настройки доступности</string>
     <string name="settings_bubble_insert_on">Автоматическая вставка включена.</string>
+    <string name="settings_bubble_insert_off_short">Служба специальных возможностей выключена: расшифровки сохраняются только в истории.</string>
 
     <!-- Настройки: запись, запись звонков по приложениям, данные звонящего, диагностика -->
     <string name="settings_recording_section">Запись</string>
@@ -110,7 +111,7 @@
     <string name="settings_updates_install_failed">Не удалось установить обновление.</string>
     <string name="settings_updates_source_title">Источник обновлений</string>
     <string name="settings_updates_repo_label">Репозиторий GitHub</string>
-    <string name="settings_updates_repo_hint">owner/name или https://github.com/owner/name. Оставьте пустым для репозитория по умолчанию Rosti-dev/Speech-to-text-dictation.</string>
+    <string name="settings_updates_repo_hint">owner/name или https://github.com/owner/name. По умолчанию: Rosti-dev/Speech-to-text-dictation.</string>
     <string name="settings_updates_repo_invalid">Введите owner/name или URL репозитория на github.com, например owner/repo.</string>
     <string name="settings_updates_token_label">Токен GitHub (необязательно)</string>
     <string name="settings_updates_token_hint">Нужен только для приватных репозиториев. Оставьте пустым, чтобы удалить сохранённый токен.</string>

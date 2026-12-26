@@ -35,6 +35,7 @@ import com.srs.android.MainActivity
 import com.srs.android.R
 import com.srs.android.SrsApplication
 import com.srs.android.audio.AudioChunker
+import com.srs.android.audio.CallMicAccess
 import com.srs.android.audio.CallMicrophoneAccessibilityService
 import com.srs.android.audio.RecordingPipeline
 import kotlinx.coroutines.CoroutineScope
@@ -74,6 +75,7 @@ class FloatingBubbleService : Service() {
     private var bubbleIcon: ImageView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var uiState = Ui.IDLE
+    private var dismissArmed = false
     private var doneReset: Runnable? = null
     private var foregroundStarted = false
     private var failedStart = false
@@ -162,6 +164,8 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onDestroy() {
+        isShowing = false
+        dismissArmed = false
         cancelDoneReset()
         bubbleView?.let { view ->
             runCatching { windowManager.removeViewImmediate(view) }
@@ -407,6 +411,17 @@ class FloatingBubbleService : Service() {
     }
 
     private fun startDictation(p: RecordingPipeline) {
+        val enabled = CallMicAccess.isEnabled(this)
+        val bound = CallMicrophoneAccessibilityService.isBound()
+        if (!enabled || !bound) {
+            app.debugLog.log(
+                com.srs.android.data.DebugLog.Tag.APP,
+                "bubble dictation blocked",
+                "accessibility enabled=$enabled bound=$bound",
+            )
+            toast(R.string.settings_bubble_needs_accessibility)
+            return
+        }
         if (!hasMicPermission(this)) {
             toast(R.string.settings_bubble_needs_mic)
             return
@@ -478,6 +493,7 @@ class FloatingBubbleService : Service() {
         installTouch(root)
         return try {
             windowManager.addView(root, lp)
+            isShowing = true
             bubbleView = root
             renderBubble()
             true
@@ -509,6 +525,7 @@ class FloatingBubbleService : Service() {
                     startX = lp?.x ?: 0
                     startY = lp?.y ?: 0
                     dragging = false
+                    dismissArmed = false
                     bounds = usableBounds()
                     true
                 }
@@ -523,11 +540,23 @@ class FloatingBubbleService : Service() {
                         lp.x = clampX(startX + dx.toInt(), bounds, lp.width)
                         lp.y = clampY(startY + dy.toInt(), bounds, lp.height)
                         runCatching { windowManager.updateViewLayout(view, lp) }
+                        val armed = BubbleDismiss.isArmed(
+                            lp.y,
+                            lp.height,
+                            bounds.bottom,
+                            dp(DISMISS_ZONE_DP),
+                        )
+                        if (armed != dismissArmed) {
+                            dismissArmed = armed
+                            renderBubble()
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (dragging && lp != null) {
+                    if (dragging && dismissArmed) {
+                        dismissByDrag()
+                    } else if (dragging && lp != null) {
                         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                             .putInt(PREF_X, lp.x)
                             .putInt(PREF_Y, lp.y)
@@ -535,11 +564,19 @@ class FloatingBubbleService : Service() {
                     } else {
                         view.performClick()
                     }
+                    if (dismissArmed) {
+                        dismissArmed = false
+                        renderBubble()
+                    }
                     dragging = false
                     activePointer = -1
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    if (dismissArmed) {
+                        dismissArmed = false
+                        renderBubble()
+                    }
                     dragging = false
                     activePointer = -1
                     true
@@ -549,32 +586,44 @@ class FloatingBubbleService : Service() {
         }
     }
 
+    private fun dismissByDrag() {
+        dismissArmed = false
+        app.disableFloatingBubble()
+        toast(R.string.bubble_turned_off)
+    }
+
     private fun renderBubble() {
         val root = bubbleView ?: return
         val icon = bubbleIcon ?: return
         val bgColor: Int
         val iconRes: Int
         val descriptionRes: Int
-        when (uiState) {
-            Ui.IDLE -> {
-                bgColor = COLOR_IDLE
-                iconRes = R.drawable.ic_mic
-                descriptionRes = R.string.bubble_cd_idle
-            }
-            Ui.RECORDING -> {
-                bgColor = COLOR_RECORDING
-                iconRes = R.drawable.ic_stop
-                descriptionRes = R.string.bubble_cd_recording
-            }
-            Ui.WORKING -> {
-                bgColor = COLOR_WORKING
-                iconRes = R.drawable.ic_mic
-                descriptionRes = R.string.bubble_cd_working
-            }
-            Ui.DONE -> {
-                bgColor = COLOR_DONE
-                iconRes = R.drawable.ic_check
-                descriptionRes = R.string.bubble_cd_done
+        if (dismissArmed) {
+            bgColor = COLOR_DISMISS
+            iconRes = R.drawable.ic_cancel
+            descriptionRes = R.string.bubble_cd_dismiss
+        } else {
+            when (uiState) {
+                Ui.IDLE -> {
+                    bgColor = COLOR_IDLE
+                    iconRes = R.drawable.ic_mic
+                    descriptionRes = R.string.bubble_cd_idle
+                }
+                Ui.RECORDING -> {
+                    bgColor = COLOR_RECORDING
+                    iconRes = R.drawable.ic_stop
+                    descriptionRes = R.string.bubble_cd_recording
+                }
+                Ui.WORKING -> {
+                    bgColor = COLOR_WORKING
+                    iconRes = R.drawable.ic_mic
+                    descriptionRes = R.string.bubble_cd_working
+                }
+                Ui.DONE -> {
+                    bgColor = COLOR_DONE
+                    iconRes = R.drawable.ic_check
+                    descriptionRes = R.string.bubble_cd_done
+                }
             }
         }
         root.background = GradientDrawable().apply {
@@ -638,6 +687,10 @@ class FloatingBubbleService : Service() {
     }
 
     companion object {
+        /** Whether the bubble overlay window is currently attached (visible). */
+        @Volatile var isShowing: Boolean = false
+            private set
+
         private const val NOTIF_ID = 4711
         private const val CHANNEL_ID = "voxnote_bubble"
         private const val ACTION_DISABLE = "com.srs.android.bubble.DISABLE"
@@ -647,12 +700,14 @@ class FloatingBubbleService : Service() {
         private const val PREF_X = "x"
         private const val PREF_Y = "y"
         private const val BUBBLE_DP = 56
+        private const val DISMISS_ZONE_DP = 16
         private const val DONE_VISIBLE_MS = 1000L
 
         private val COLOR_IDLE = 0xFF2BB3C0.toInt()
         private val COLOR_RECORDING = 0xFFE5484D.toInt()
         private val COLOR_WORKING = 0xFF1C2748.toInt()
         private val COLOR_DONE = 0xFF3FB950.toInt()
+        private val COLOR_DISMISS = 0xFFE5484D.toInt()
 
         fun hasMicPermission(context: Context): Boolean =
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==

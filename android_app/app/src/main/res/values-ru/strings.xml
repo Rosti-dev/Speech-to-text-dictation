@@ -152,7 +152,8 @@
     <string name="notif_ignore_app">Игнорировать это приложение</string>
 
     <!-- Плавающий микрофон -->
-    <string name="bubble_cd_idle">Плавающий микрофон VoxNote. Нажмите, чтобы диктовать; перетащите, чтобы переместить.</string>
+    <string name="bubble_cd_idle">Плавающий микрофон VoxNote. Нажмите для диктовки, перетащите для перемещения, потяните вниз, чтобы закрыть.</string>
+    <string name="bubble_cd_dismiss">Отпустите, чтобы отключить плавающий микрофон.</string>
     <string name="bubble_cd_recording">Идёт запись. Нажмите, чтобы остановить.</string>
     <string name="bubble_cd_working">Распознавание.</string>
     <string name="bubble_cd_done">Вставлено.</string>
@@ -167,6 +168,7 @@
     <string name="bubble_insert_failed">Не удалось вставить автоматически. Транскрипт сохранён в Истории.</string>
     <string name="bubble_start_failed">Не удалось запустить плавающий микрофон. Проверьте разрешения и повторите попытку.</string>
     <string name="bubble_busy">Другая запись уже идёт.</string>
+    <string name="bubble_turned_off">Плавающий микрофон отключён.</string>
     <string name="ime_choose_keyboard">Выберите клавиатуру</string>
 
     <!-- Заметки о звонках и уведомление -->

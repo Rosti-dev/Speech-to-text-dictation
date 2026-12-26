@@ -1,9 +1,11 @@
 package com.srs.android
 
+import android.app.Activity
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.database.ContentObserver
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -118,6 +120,16 @@ class SrsApplication : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Number of started (visible or transitioning to visible) Activities. */
+    @Volatile private var startedActivities = 0
+
+    /**
+     * Whether one of the app's Activities is currently started (visible in
+     * the foreground or in a multi-window state). Android 14+ uses this as a
+     * while-in-use eligibility signal for starting the microphone FGS.
+     */
+    val hasVisibleActivity: Boolean get() = startedActivities > 0
+
     /**
      * Apply the user's app language before any resource is read. On Android
      * 13+ the platform LocaleManager does the work; on older releases this
@@ -131,6 +143,21 @@ class SrsApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities++
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                startedActivities = (startedActivities - 1).coerceAtLeast(0)
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
         surfaceLastCrash()
         client = defaultHttpClient()
         settings = SettingsStore(this)
@@ -210,12 +237,19 @@ class SrsApplication : Application() {
                 runCatching {
                     if (active) {
                         val call = meeting.isCallRecording
-                        RecordingService.start(
-                            this,
-                            RecordingService.CALLER_MEETING,
-                            getString(if (call) R.string.call_notification_title else R.string.meeting_notification_title),
-                            getString(if (call) R.string.call_notification_text else R.string.meeting_notification_text),
-                        )
+                        if (RecordingService.canStartMicForegroundNow(this)) {
+                            val ok = RecordingService.start(
+                                this,
+                                RecordingService.CALLER_MEETING,
+                                getString(if (call) R.string.call_notification_title else R.string.meeting_notification_title),
+                                getString(if (call) R.string.call_notification_text else R.string.meeting_notification_text),
+                            )
+                            if (!ok) {
+                                debugLog.log(DebugLog.Tag.RECORDER, "recording anchor not started", "call=$call")
+                            }
+                        } else {
+                            debugLog.log(DebugLog.Tag.RECORDER, "recording anchor skipped", "background mic FGS not allowed call=$call")
+                        }
                     } else {
                         RecordingService.stop(this, RecordingService.CALLER_MEETING)
                     }

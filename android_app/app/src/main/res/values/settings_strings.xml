@@ -30,7 +30,7 @@
     <string name="settings_clear_ignored_call_apps">Clear list</string>
     <!-- Settings: floating mic bubble -->
     <string name="settings_bubble_section">Floating mic button</string>
-    <string name="settings_bubble_desc">A draggable circle over other apps. Tap it to dictate with your normal keyboard; the finished transcript is inserted into the focused field. It works without switching keyboards. While on, one low-priority notification stays visible; idle does no polling.</string>
+    <string name="settings_bubble_desc">A draggable circle over other apps. Tap it to dictate with your normal keyboard; the finished transcript is inserted into the focused field. It works without switching keyboards. While on, one low-priority notification stays visible; idle does no polling. Drag it down to close.</string>
     <string name="settings_bubble_toggle">Show floating mic</string>
     <string name="settings_bubble_on">On - draggable circle stays over other apps</string>
     <string name="settings_bubble_off">Off - no circle and no extra notification</string>
@@ -40,6 +40,7 @@
     <string name="settings_bubble_needs_accessibility">Turn on the VoxNote accessibility service to insert transcripts automatically. Without it, transcripts are saved in History so you can copy them.</string>
     <string name="settings_bubble_open_accessibility">Open accessibility settings</string>
     <string name="settings_bubble_insert_on">Automatic insertion is on.</string>
+    <string name="settings_bubble_insert_off_short">Accessibility service off: transcripts are only saved in History.</string>
 
     <!-- Settings: recording, call recording by app, caller info, diagnostics -->
     <string name="settings_recording_section">Recording</string>
@@ -110,7 +111,7 @@
     <string name="settings_updates_install_failed">Update install failed.</string>
     <string name="settings_updates_source_title">Update source</string>
     <string name="settings_updates_repo_label">GitHub repository</string>
-    <string name="settings_updates_repo_hint">owner/name or https://github.com/owner/name. Leave empty for the default repository Rosti-dev/Speech-to-text-dictation.</string>
+    <string name="settings_updates_repo_hint">owner/name or https://github.com/owner/name. Default: Rosti-dev/Speech-to-text-dictation.</string>
     <string name="settings_updates_repo_invalid">Enter owner/name or a github.com repository URL, for example owner/repo.</string>
     <string name="settings_updates_token_label">GitHub token (optional)</string>
     <string name="settings_updates_token_hint">Only needed for private repositories. Leave empty to remove the saved token.</string>

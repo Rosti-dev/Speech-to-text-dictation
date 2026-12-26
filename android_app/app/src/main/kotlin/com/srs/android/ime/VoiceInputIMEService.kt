@@ -1285,6 +1285,7 @@ class VoiceInputIMEService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         inputViewVisible = true
+        keyboardVisible = true
         // The keyboard is visible: poll /health faster AND probe once right
         // now, so the status dot answers "would dictation work?" immediately
         // instead of showing a stale value from minutes ago. Polling is stopped
@@ -1424,14 +1425,13 @@ class VoiceInputIMEService : InputMethodService() {
         // recording still works while the IME is foregrounded.
         stopRequested = false
         sawActiveState = false
-        serviceAnchored = try {
-            RecordingService.start(this, RecordingService.CALLER_IME)
-            true
-        } catch (e: Exception) {
-            SrsApplication.instance.debugLog.logError(
-                "IME: foreground anchor start failed", e
+        serviceAnchored = RecordingService.start(this, RecordingService.CALLER_IME)
+        if (!serviceAnchored) {
+            SrsApplication.instance.debugLog.log(
+                DebugLog.Tag.RECORDER,
+                "IME: foreground anchor start refused",
+                "continuing unanchored",
             )
-            false
         }
         // Previews are display-only and the final transcript is one batch
         // upload; the old streaming/batch/preview user choice is gone.
@@ -1496,19 +1496,17 @@ class VoiceInputIMEService : InputMethodService() {
     /**
      * Release the IME's claim on the foreground anchor, if we hold one. The
      * service tracks callers, so this only removes the IME's own claim - an
-     * in-app session keeps its anchor. Never throws: if the stop intent can't
-     * be delivered because the process is background-restricted (e.g. the IME
-     * itself is being destroyed), fall back to stopService.
+     * in-app session keeps its anchor. RecordingService.stop never throws: it
+     * removes the claim and hands the stop to the service in-process if the
+     * intent cannot be queued. There is deliberately no stopService fallback:
+     * stopping the service while a foreground promotion is still pending is a
+     * crash path (ForegroundServiceDidNotStartInTimeException).
      */
     private fun teardownRecordingAnchor() {
         if (!serviceAnchored) return
         serviceAnchored = false
         stopRequested = false
-        try {
-            RecordingService.stop(this, RecordingService.CALLER_IME)
-        } catch (e: Exception) {
-            try { stopService(Intent(this, RecordingService::class.java)) } catch (_: Exception) {}
-        }
+        RecordingService.stop(this, RecordingService.CALLER_IME)
     }
 
     /**
@@ -1519,6 +1517,7 @@ class VoiceInputIMEService : InputMethodService() {
      */
     override fun onFinishInputView(finishingInput: Boolean) {
         inputViewVisible = false
+        keyboardVisible = false
         if (finishingInput) {
             deliveryConnection = null
             deliverySessionId = null
@@ -1574,6 +1573,7 @@ class VoiceInputIMEService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        keyboardVisible = false
         // Cancel every pending gesture/switch callback before tearing down.
         cancelGraceFinalize()
         stopDurationTicker()
@@ -1592,7 +1592,15 @@ class VoiceInputIMEService : InputMethodService() {
         super.onDestroy()
     }
 
-    private companion object {
+    companion object {
+        /**
+         * Whether the IME input view (the keyboard window) is currently
+         * visible. Visible IME window makes the app while-in-use eligible for
+         * starting a microphone FGS on Android 14+.
+         */
+        @Volatile private var keyboardVisible = false
+        fun isKeyboardVisible(): Boolean = keyboardVisible
+
         /** Delay before verifying a switch actually happened. */
         const val SWITCH_VERIFY_DELAY_MS = 700L
         /** Switch escalation stages: which spelling was tried last. */

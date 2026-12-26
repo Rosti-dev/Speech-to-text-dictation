@@ -25,7 +25,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -44,7 +43,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.srs.android.R
 import com.srs.android.SrsApplication
 import com.srs.android.audio.CallAppCatalog
-import com.srs.android.audio.CallMicAccess
 import com.srs.android.data.CallerExclusions
 import com.srs.android.data.HealthMonitor
 import com.srs.android.data.HostUrl
@@ -52,7 +50,6 @@ import com.srs.android.data.LocaleHelper
 import com.srs.android.data.NotesExporter
 import com.srs.android.data.SettingsStore
 import com.srs.android.data.UpdatePolicy
-import com.srs.android.overlay.FloatingBubbleService
 import com.srs.android.ui.SrsViewModel.SaveUpdateResult
 import com.srs.android.ui.SrsViewModel.UpdateUiState
 import kotlinx.coroutines.Dispatchers
@@ -112,7 +109,9 @@ fun SettingsScreen(
     val updateUiState by vm.updateUiState.collectAsState()
     val updateAutoCheck by vm.updateAutoCheck.collectAsState()
     val updateRepoRaw by vm.updateRepoRaw.collectAsState()
-    var repoDraft by remember { mutableStateOf(updateRepoRaw) }
+    var repoDraft by remember {
+        mutableStateOf(updateRepoRaw.ifBlank { UpdatePolicy.DEFAULT_REPO })
+    }
     var repoEdited by remember { mutableStateOf(false) }
     var repoFocused by remember { mutableStateOf(false) }
     var tokenDraft by remember { mutableStateOf("") }
@@ -120,7 +119,9 @@ fun SettingsScreen(
     var saveResultError by remember { mutableStateOf<SaveUpdateResult?>(null) }
 
     LaunchedEffect(updateRepoRaw) {
-        if (!repoEdited && !repoFocused) repoDraft = updateRepoRaw
+        if (!repoEdited && !repoFocused) {
+            repoDraft = updateRepoRaw.ifBlank { UpdatePolicy.DEFAULT_REPO }
+        }
     }
     LaunchedEffect(Unit) {
         val loaded = vm.loadUpdateTokenDraft()
@@ -146,14 +147,13 @@ fun SettingsScreen(
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val bubble = rememberFloatingBubbleController(vm, lifecycleOwner)
     var resumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
     val app = SrsApplication.instance
     val uiScope = rememberCoroutineScope()
-    var callExemptionEnabled by remember { mutableStateOf(CallMicAccess.isEnabled(context)) }
-    var overlayAllowed by remember { mutableStateOf(FloatingBubbleService.hasOverlayPermission(context)) }
-    var micAllowed by remember { mutableStateOf(FloatingBubbleService.hasMicPermission(context)) }
+    val callExemptionEnabled = bubble.accessibilityEnabled
     var installAllowed by remember {
         mutableStateOf(context.packageManager.canRequestPackageInstalls())
     }
@@ -180,14 +180,6 @@ fun SettingsScreen(
     var diagBytes by remember { mutableStateOf(0L) }
     var callAudioBytes by remember { mutableStateOf(0L) }
     var callAudioFiles by remember { mutableStateOf(0) }
-    // True while the user asked for the bubble and we are walking them through
-    // microphone and overlay permissions before the service may start. Saveable
-    // so rotating in the system permission screen does not lose the request.
-    var bubbleWanted by rememberSaveable { mutableStateOf(false) }
-    // True while the system "display over other apps" screen was opened for
-    // the enable flow. On return, a still-missing permission cancels the
-    // abandoned request instead of auto-enabling on a later unrelated grant.
-    var awaitingOverlay by rememberSaveable { mutableStateOf(false) }
 
     fun refreshDiagStats() {
         diagRecords = app.callDiagnostics.lineCount()
@@ -203,9 +195,7 @@ fun SettingsScreen(
         }
     }
     fun refreshPermissions() {
-        callExemptionEnabled = CallMicAccess.isEnabled(context)
-        overlayAllowed = FloatingBubbleService.hasOverlayPermission(context)
-        micAllowed = FloatingBubbleService.hasMicPermission(context)
+        bubble.refresh()
         callLogAllowed = ContextCompat.checkSelfPermission(
             context, Manifest.permission.READ_CALL_LOG
         ) == PackageManager.PERMISSION_GRANTED
@@ -229,12 +219,6 @@ fun SettingsScreen(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     resumed = true
-                    if (awaitingOverlay) {
-                        awaitingOverlay = false
-                        if (!FloatingBubbleService.hasOverlayPermission(context)) {
-                            bubbleWanted = false
-                        }
-                    }
                     refreshPermissions()
                 }
                 Lifecycle.Event.ON_PAUSE -> resumed = false
@@ -245,23 +229,6 @@ fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val openOverlaySettings: () -> Unit = {
-        runCatching {
-            context.startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:${context.packageName}"),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }.onFailure {
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }
-        }
-    }
     val openUpdateInstallSettings: () -> Unit = {
         runCatching {
             context.startActivity(
@@ -280,20 +247,6 @@ fun SettingsScreen(
             )
         }
     }
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        micAllowed = granted
-        if (!granted) {
-            bubbleWanted = false
-        } else if (bubbleWanted && !FloatingBubbleService.hasOverlayPermission(context)) {
-            // Continue straight to "display over other apps" after the mic grant.
-            overlayAllowed = false
-            awaitingOverlay = true
-            openOverlaySettings()
-        }
-    }
-
     LaunchedEffect(resumed) {
         // Poll only while the screen is actually resumed. While the system
         // permission screen is on top, no binder polling and no FGS start can
@@ -305,33 +258,6 @@ fun SettingsScreen(
             refreshPermissions()
             delay(1_000L)
         }
-    }
-    LaunchedEffect(resumed, bubbleWanted, overlayAllowed, micAllowed) {
-        if (!resumed || !bubbleWanted || !overlayAllowed || !micAllowed) return@LaunchedEffect
-        bubbleWanted = false
-        // Persist first, then start, so a quick off-toggle can never race an
-        // old pending "on" preference into an unintended restart. If the
-        // service cannot be started, roll the preference back.
-        runCatching { vm.settings.setFloatingBubble(true) }
-        if (!FloatingBubbleService.start(context)) {
-            runCatching { vm.settings.setFloatingBubble(false) }
-            Toast.makeText(context, R.string.bubble_start_failed, Toast.LENGTH_LONG).show()
-        }
-    }
-    val enableBubble: () -> Unit = {
-        bubbleWanted = true
-        if (!micAllowed) {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        } else if (!overlayAllowed) {
-            awaitingOverlay = true
-            openOverlaySettings()
-        }
-        // All permissions present: the resumed LaunchedEffect persists and starts.
-    }
-    val disableBubble: () -> Unit = {
-        bubbleWanted = false
-        vm.setFloatingBubble(false)
-        FloatingBubbleService.stop(context)
     }
 
     Scaffold(
@@ -845,19 +771,19 @@ fun SettingsScreen(
                         Switch(
                             checked = bubbleEnabled,
                             onCheckedChange = { want ->
-                                if (want) enableBubble() else disableBubble()
+                                if (want) bubble.enable() else bubble.disable()
                             },
                         )
                     },
                 )
-                if (!micAllowed) {
+                if (!bubble.micAllowed) {
                     Text(
                         stringResource(R.string.settings_bubble_needs_mic),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                if (!overlayAllowed) {
+                if (!bubble.overlayAllowed) {
                     Text(
                         stringResource(R.string.settings_bubble_needs_overlay),
                         style = MaterialTheme.typography.bodySmall,
@@ -867,9 +793,8 @@ fun SettingsScreen(
                         onClick = {
                             // This standalone button only grants the permission;
                             // it must not turn an abandoned enable request back on.
-                            bubbleWanted = false
-                            awaitingOverlay = false
-                            openOverlaySettings()
+                            bubble.cancelPendingEnable()
+                            bubble.openOverlaySettings()
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {

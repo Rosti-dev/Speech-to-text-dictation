@@ -9,9 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import com.srs.android.R
 import com.srs.android.SrsApplication
+import com.srs.android.ime.VoiceInputIMEService
+import com.srs.android.overlay.FloatingBubbleService
+import java.util.Collections
 
 /**
  * Foreground service that keeps the in-app recording session alive while the
@@ -20,6 +25,35 @@ import com.srs.android.SrsApplication
  * Does NOT do any recording itself; it's a lifecycle anchor so Android
  * doesn't kill AudioRecorder + the upload coroutine when the user switches
  * away mid-session.
+ *
+ * ANCHOR / FGS contract (this is why the caller bookkeeping lives in the
+ * companion):
+ *  - The app is single-process (no android:process anywhere in the manifest):
+ *    the Activity, IME, floating bubble, accessibility service and this
+ *    service share one process and one SrsApplication. The companion
+ *    [claims] map is therefore the single source of truth for which callers
+ *    want the anchor, and it is updated synchronously when a caller asks for
+ *    a start or stop.
+ *  - Android delivers a crash (ForegroundServiceDidNotStartInTimeException)
+ *    to the process whenever a service started via startForegroundService()
+ *    is torn down (stopSelf / stopService / unbind) while it has not yet
+ *    called startForeground() for that request. Therefore EVERY
+ *    startForegroundService() request must be answered by startForeground()
+ *    before any stopSelf(); ACTION_START promotes first and only then
+ *    reconciles the claims. A SecurityException thrown from startForeground()
+ *    itself is safe to catch because the platform clears the pending
+ *    foreground requirement before enforcing the FGS type/while-in-use policy.
+ *  - Clients must NEVER call ctx.stopService() while a promotion may still be
+ *    pending. A stop is a claim release plus (best-effort) an ACTION_STOP
+ *    intent; when that intent cannot be queued, the in-process companion
+ *    state is reconciled directly on the main thread and the pending
+ *    ACTION_START will see the released claim after promoting and stop.
+ *  - Android 14+: a microphone FGS cannot be started from the background
+ *    unless the app is while-in-use eligible (visible activity, visible
+ *    overlay window such as the bubble, the app's own IME window). Check
+ *    [canStartMicForegroundNow] before requesting the anchor from the meeting
+ *    recorder. startForegroundService() itself throws synchronously when
+ *    refused; [start] catches that and returns false.
  */
 class RecordingService : Service() {
     companion object {
@@ -36,10 +70,11 @@ class RecordingService : Service() {
         const val ACTION_REFRESH = "com.srs.android.REFRESH_RECORDING"
 
         /**
-         * Identifies who is claiming the anchor. Two processes of the same app
-         * (MainScreen and the IME) can hold sessions at different times; a
-         * caller's stop only releases its own claim, so one teardown never
-         * yanks the foreground anchor out from under the other's session.
+         * Identifies who is claiming the anchor. The app is single-process, so
+         * all callers (Activity, IME, meeting recorder) share the companion
+         * [claims] map; a caller's stop only releases its own claim, so one
+         * teardown never yanks the foreground anchor out from under another's
+         * session.
          */
         const val EXTRA_CALLER = "com.srs.android.extra.CALLER"
         const val CALLER_APP = "app"
@@ -56,46 +91,98 @@ class RecordingService : Service() {
         const val EXTRA_TITLE = "com.srs.android.extra.TITLE"
         const val EXTRA_TEXT = "com.srs.android.extra.TEXT"
 
-        fun start(ctx: Context, caller: String = CALLER_APP, title: String? = null, text: String? = null) {
-            val i = Intent(ctx, RecordingService::class.java)
-                .setAction(ACTION_START)
-                .putExtra(EXTRA_CALLER, caller)
-            if (!title.isNullOrBlank()) i.putExtra(EXTRA_TITLE, title)
-            if (!text.isNullOrBlank()) i.putExtra(EXTRA_TEXT, text)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        private data class Claim(val title: String?, val text: String?)
+
+        /**
+         * The source of truth for which callers want the anchor. Synchronized
+         * because [stop] may be called from any thread while the service's
+         * main-thread handlers read it.
+         */
+        private val claims = Collections.synchronizedMap(LinkedHashMap<String, Claim>())
+
+        @Volatile private var instance: RecordingService? = null
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        /**
+         * Claim the anchor for [caller] and ask the platform to start the
+         * service in the foreground. Never throws: if the FGS start is refused
+         * synchronously (for example Android 14+ background mic-FGS
+         * restriction) the claim is rolled back and false is returned.
+         */
+        fun start(ctx: Context, caller: String = CALLER_APP, title: String? = null, text: String? = null): Boolean {
+            claims[caller] = Claim(title, text)
+            return try {
+                val i = Intent(ctx, RecordingService::class.java)
+                    .setAction(ACTION_START)
+                    .putExtra(EXTRA_CALLER, caller)
+                if (!title.isNullOrBlank()) i.putExtra(EXTRA_TITLE, title)
+                if (!text.isNullOrBlank()) i.putExtra(EXTRA_TEXT, text)
+                // minSdk 29: startForegroundService is always available.
                 ctx.startForegroundService(i)
-            } else {
-                ctx.startService(i)
+                true
+            } catch (e: Exception) {
+                claims.remove(caller)
+                runCatching { SrsApplication.instance.debugLog.logError("recording anchor start refused", e) }
+                false
             }
         }
 
+        /**
+         * Release [caller]'s claim. Never throws and never calls stopService:
+         * if the stop intent cannot be queued (background start restricted),
+         * the service is reconciled in-process on the main thread. If the
+         * service has not been created yet, the pending ACTION_START handler
+         * will see the released claim after promoting and stop itself.
+         */
         fun stop(ctx: Context, caller: String = CALLER_APP) {
-            ctx.startService(
-                Intent(ctx, RecordingService::class.java)
-                    .setAction(ACTION_STOP)
-                    .putExtra(EXTRA_CALLER, caller)
-            )
+            claims.remove(caller)
+            try {
+                ctx.startService(
+                    Intent(ctx, RecordingService::class.java)
+                        .setAction(ACTION_STOP)
+                        .putExtra(EXTRA_CALLER, caller)
+                )
+            } catch (e: Exception) {
+                runCatching { SrsApplication.instance.debugLog.logError("recording anchor stop refused", e) }
+                mainHandler.post { instance?.onClaimsChanged() }
+            }
         }
 
         /** Rebuild the ongoing notification while the meeting/call anchor is active. */
         fun refresh(ctx: Context) {
-            runCatching {
+            try {
                 ctx.startService(
                     Intent(ctx, RecordingService::class.java).setAction(ACTION_REFRESH)
                 )
+            } catch (e: Exception) {
+                runCatching { SrsApplication.instance.debugLog.logError("recording anchor refresh refused", e) }
+                mainHandler.post { instance?.onClaimsChanged() }
             }
+        }
+
+        /**
+         * Whether a microphone FGS may be started right now. Before Android 14
+         * always true. From Android 14 the app must be while-in-use eligible:
+         * a visible Activity, the floating bubble's visible overlay window, or
+         * the app's own visible IME window (an enabled AccessibilityService
+         * does not count).
+         */
+        fun canStartMicForegroundNow(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < 34) return true
+            return runCatching {
+                SrsApplication.instance.hasVisibleActivity ||
+                    FloatingBubbleService.isShowing ||
+                    VoiceInputIMEService.isKeyboardVisible()
+            }.getOrDefault(false)
         }
     }
 
-    /** Callers currently claiming the anchor; only the main thread touches this. */
-    private val activeCallers = linkedSetOf<String>()
-
-    /** Optional notification text set by the caller that claimed the anchor. */
-    private var title: String? = null
-    private var text: String? = null
+    @Volatile private var foregroundPromoted = false
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
@@ -110,30 +197,32 @@ class RecordingService : Service() {
         }
     }
 
+    override fun onDestroy() {
+        if (foregroundPromoted) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        }
+        foregroundPromoted = false
+        if (instance === this) instance = null
+        claims.clear()
+        super.onDestroy()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                activeCallers.add(intent.getStringExtra(EXTRA_CALLER) ?: CALLER_APP)
-                title = intent.getStringExtra(EXTRA_TITLE)
-                text = intent.getStringExtra(EXTRA_TEXT)
-                try {
-                    // The manifest declares foregroundServiceType="microphone",
-                    // so this two-arg call promotes with the mic type. If the
-                    // system refuses promotion (FGS-start restrictions, OEM
-                    // quirks), degrade to a no-op service instead of crashing
-                    // the host process (an IME crash takes the keyboard down).
-                    startForeground(NOTIF_ID, buildNotification())
-                } catch (e: Exception) {
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
+                val caller = intent.getStringExtra(EXTRA_CALLER) ?: CALLER_APP
+                // Answer the startForegroundService() request FIRST, before
+                // anything that could throw. If promotion fails, promote()
+                // has already cleared the claims and stopped the service
+                // safely (the platform clears fgRequired before the policy
+                // exception).
+                if (!promote()) return START_NOT_STICKY
+                // The claim may have been released while this start was
+                // queued; reconcile with the companion claims now.
+                onClaimsChanged()
             }
             ACTION_STOP -> {
-                activeCallers.remove(intent.getStringExtra(EXTRA_CALLER) ?: CALLER_APP)
-                if (activeCallers.isEmpty()) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
+                onClaimsChanged()
             }
             ACTION_STOP_MEETING -> {
                 runCatching { SrsApplication.instance.meeting.stop() }
@@ -151,18 +240,69 @@ class RecordingService : Service() {
                 runCatching { SrsApplication.instance.ignoreActiveCallApp() }
             }
             ACTION_REFRESH -> {
-                if (activeCallers.isEmpty()) {
-                    stopSelf()
-                } else {
-                    runCatching {
-                        getSystemService(NotificationManager::class.java)
-                            ?.notify(NOTIF_ID, buildNotification())
-                    }
-                }
+                onClaimsChanged()
             }
-            else -> stopSelf()
+            else -> stopIfNoCallers()
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Promote to foreground with a minimal, allocation-light notification that
+     * cannot fail on resource lookups. On success the detailed notification
+     * replaces it via [updateNotification]. On failure the claims are cleared
+     * and the service stops itself; this is safe because the platform clears
+     * the pending foreground requirement before throwing the FGS policy
+     * exception.
+     */
+    private fun promote(): Boolean {
+        return try {
+            startForeground(NOTIF_ID, minimalNotification())
+            foregroundPromoted = true
+            true
+        } catch (e: Exception) {
+            runCatching { SrsApplication.instance.debugLog.logError("recording foreground start failed", e) }
+            claims.clear()
+            foregroundPromoted = false
+            stopSelf()
+            false
+        }
+    }
+
+    private fun minimalNotification(): Notification =
+        Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("VoxNote")
+            .setContentText("Recording in progress")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setPriority(Notification.PRIORITY_LOW)
+            .build()
+
+    private fun onClaimsChanged() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { onClaimsChanged() }
+            return
+        }
+        if (claims.isEmpty()) {
+            stopIfNoCallers()
+        } else {
+            updateNotification()
+        }
+    }
+
+    private fun stopIfNoCallers() {
+        if (foregroundPromoted) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        }
+        foregroundPromoted = false
+        stopSelf()
+    }
+
+    private fun updateNotification() {
+        if (!foregroundPromoted) return
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification())
+        }
     }
 
     private fun buildNotification(): Notification {
@@ -172,9 +312,13 @@ class RecordingService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val meeting = claims.containsKey(CALLER_MEETING)
+        val claim = synchronized(claims) { claims[CALLER_MEETING] ?: claims.values.firstOrNull() }
+        val title = claim?.title?.takeIf { it.isNotBlank() } ?: "VoxNote"
+        val text = claim?.text?.takeIf { it.isNotBlank() } ?: "Recording in progress"
         builder
-            .setContentTitle(title ?: "VoxNote")
-            .setContentText(text ?: "Recording in progress")
+            .setContentTitle(title)
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setPriority(Notification.PRIORITY_LOW)
@@ -182,10 +326,11 @@ class RecordingService : Service() {
         // right in the shade. Calls also get "Ignore this app" once the
         // calling app is known; that discards this call and never records
         // calls from that app again.
-        if (activeCallers.contains(CALLER_MEETING)) {
-            val meeting = SrsApplication.instance.meeting
+        if (meeting) {
+            val rec = runCatching { SrsApplication.instance.meeting }.getOrNull()
+            val call = runCatching { rec?.isCallRecording == true }.getOrDefault(false)
             builder.addAction(action(ACTION_STOP_MEETING, 1, R.drawable.ic_stop, R.string.notif_stop))
-            if (meeting.isCallRecording) {
+            if (call) {
                 builder.addAction(action(ACTION_ABORT_CALL, 2, R.drawable.ic_cancel, R.string.notif_abort_call))
                 if (CallAppTracker.activeCallPackage != null) {
                     builder.addAction(action(ACTION_IGNORE_CALL_APP, 3, R.drawable.ic_block, R.string.notif_ignore_app))

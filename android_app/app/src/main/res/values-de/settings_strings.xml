@@ -30,7 +30,7 @@
     <string name="settings_clear_ignored_call_apps">Liste leeren</string>
     <!-- Einstellungen: schwebende Mikrofon-Bubble -->
     <string name="settings_bubble_section">Schwebende Mikrofontaste</string>
-    <string name="settings_bubble_desc">Ein verschiebbarer Kreis über anderen Apps. Tippe darauf, um mit deiner normalen Tastatur zu diktieren; das fertige Transkript wird in das fokussierte Feld eingefügt. Du musst die Tastatur nicht wechseln. Solange die Funktion an ist, bleibt eine Benachrichtigung mit niedriger Priorität sichtbar; im Leerlauf wird nichts abgefragt.</string>
+    <string name="settings_bubble_desc">Ein verschiebbarer Kreis über anderen Apps. Tippe darauf, um mit deiner normalen Tastatur zu diktieren; das fertige Transkript wird in das fokussierte Feld eingefügt. Du musst die Tastatur nicht wechseln. Solange die Funktion an ist, bleibt eine Benachrichtigung mit niedriger Priorität sichtbar; im Leerlauf wird nichts abgefragt. Nach unten ziehen zum Schließen.</string>
     <string name="settings_bubble_toggle">Schwebendes Mikrofon anzeigen</string>
     <string name="settings_bubble_on">An - verschiebbarer Kreis bleibt über anderen Apps</string>
     <string name="settings_bubble_off">Aus - kein Kreis und keine zusätzliche Benachrichtigung</string>
@@ -40,6 +40,7 @@
     <string name="settings_bubble_needs_accessibility">Aktiviere den VoxNote-Bedienungshilfen-Dienst, um Transkripte automatisch einzufügen. Ohne ihn werden Transkripte im Verlauf gespeichert, damit du sie kopieren kannst.</string>
     <string name="settings_bubble_open_accessibility">Bedienungshilfen öffnen</string>
     <string name="settings_bubble_insert_on">Automatisches Einfügen ist an.</string>
+    <string name="settings_bubble_insert_off_short">Bedienungshilfe aus: Transkripte werden nur im Verlauf gespeichert.</string>
 
     <!-- Einstellungen: Aufnahme, Anrufaufnahme pro App, Anruferdaten, Diagnose -->
     <string name="settings_recording_section">Aufnahme</string>
@@ -110,7 +111,7 @@
     <string name="settings_updates_install_failed">Update-Installation fehlgeschlagen.</string>
     <string name="settings_updates_source_title">Update-Quelle</string>
     <string name="settings_updates_repo_label">GitHub-Repository</string>
-    <string name="settings_updates_repo_hint">owner/name oder https://github.com/owner/name. Leer lassen für das Standard-Repository Rosti-dev/Speech-to-text-dictation.</string>
+    <string name="settings_updates_repo_hint">owner/name oder https://github.com/owner/name. Standard: Rosti-dev/Speech-to-text-dictation.</string>
     <string name="settings_updates_repo_invalid">Gib owner/name oder eine github.com-Repository-URL ein, zum Beispiel owner/repo.</string>
     <string name="settings_updates_token_label">GitHub-Token (optional)</string>
     <string name="settings_updates_token_hint">Nur für private Repository nötig. Leer lassen, um den gespeicherten Token zu entfernen.</string>

@@ -74,8 +74,11 @@ class CallMicrophoneAccessibilityService : AccessibilityService() {
      * with ACTION_SET_TEXT and write the result back. This works for standard
      * EditText, WebView and Compose fields. It is deliberately skipped when:
      *  - the node is a password field (its text must not be read or replaced),
-     *  - the text is unreadable (null), or carries rich-text spans,
-     *  - a non-empty field does not report a usable cursor/selection.
+     *  - the text is unreadable (null), or carries rich-text spans.
+     *
+     * A non-empty field with a missing or out-of-range cursor is not refused:
+     * FocusedTextEdit.insert appends at the end instead of overwriting existing
+     * content. Every refusal logs its reason to the debug log.
      *
      * There is no clipboard fallback: the app is not the focused window or the
      * default IME while the user keeps their normal keyboard, and Android 10+
@@ -187,27 +190,36 @@ class CallMicrophoneAccessibilityService : AccessibilityService() {
     }
 
     private fun trySetText(node: AccessibilityNodeInfo, text: String): Boolean {
+        val log = SrsApplication.instance.debugLog
         return try {
-            if (node.isPassword) return false
+            if (node.isPassword) {
+                log.log(DebugLog.Tag.APP, "bubble insert: skipped", "reason=password")
+                return false
+            }
             // When a field shows hint text, node.text may be the hint, not
             // content: the field is empty, so start from "".
             val showingHint = runCatching { node.isShowingHintText }.getOrDefault(false)
-            val existing = if (showingHint) "" else (node.text ?: return false)
+            val existing: CharSequence
+            if (showingHint) {
+                existing = ""
+            } else {
+                val raw = node.text
+                if (raw == null) {
+                    log.log(DebugLog.Tag.APP, "bubble insert: skipped", "reason=no_text")
+                    return false
+                }
+                existing = raw
+            }
             if (existing is Spanned &&
                 existing.getSpans(0, existing.length, Any::class.java).isNotEmpty()
             ) {
                 // Replacing rich text would silently drop its formatting.
+                log.log(DebugLog.Tag.APP, "bubble insert: skipped", "reason=rich_text")
                 return false
             }
             val existingText = existing.toString()
             val start = node.textSelectionStart
             val end = node.textSelectionEnd
-            val len = existingText.length
-            if (len > 0 && (start !in 0..len || end !in 0..len)) {
-                // A non-empty field with an unknown cursor would have to be
-                // overwritten or appended blindly; refuse instead of guessing.
-                return false
-            }
             val edit = FocusedTextEdit.insert(
                 existing = existingText,
                 selectionStart = start,
@@ -217,7 +229,10 @@ class CallMicrophoneAccessibilityService : AccessibilityService() {
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, edit.text)
             }
-            if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false
+            if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                log.log(DebugLog.Tag.APP, "bubble insert: skipped", "reason=set_text_rejected")
+                return false
+            }
             // Keep the cursor after the inserted words, not wherever the
             // set-text implementation happened to leave it.
             val selection = Bundle().apply {
@@ -227,7 +242,7 @@ class CallMicrophoneAccessibilityService : AccessibilityService() {
             runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection) }
             true
         } catch (e: Exception) {
-            SrsApplication.instance.debugLog.logError("bubble insert: set text failed", e)
+            log.log(DebugLog.Tag.APP, "bubble insert: skipped", "reason=exception")
             false
         }
     }
@@ -236,6 +251,9 @@ class CallMicrophoneAccessibilityService : AccessibilityService() {
         /** Set while the system has this service bound; cleared in onUnbind/onDestroy. */
         @Volatile
         private var instance: CallMicrophoneAccessibilityService? = null
+
+        /** True while the system has this service bound. */
+        fun isBound(): Boolean = instance != null
 
         /**
          * Entry point for the floating bubble. Runs on the caller's thread

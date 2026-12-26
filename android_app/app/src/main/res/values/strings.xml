@@ -152,7 +152,8 @@
     <string name="notif_ignore_app">Ignore this app</string>
 
     <!-- Floating microphone bubble -->
-    <string name="bubble_cd_idle">VoxNote floating mic. Tap to dictate, drag to move.</string>
+    <string name="bubble_cd_idle">VoxNote floating mic. Tap to dictate, drag to move, drag down to close.</string>
+    <string name="bubble_cd_dismiss">Release to turn off the floating mic.</string>
     <string name="bubble_cd_recording">Recording. Tap to stop.</string>
     <string name="bubble_cd_working">Transcribing.</string>
     <string name="bubble_cd_done">Inserted.</string>
@@ -167,6 +168,7 @@
     <string name="bubble_insert_failed">Could not insert automatically. The transcript is saved in History.</string>
     <string name="bubble_start_failed">Floating mic could not start. Check permissions and try again.</string>
     <string name="bubble_busy">Another recording is already active.</string>
+    <string name="bubble_turned_off">Floating mic turned off.</string>
     <string name="ime_choose_keyboard">Choose a keyboard</string>
 
     <!-- Call recording notes and notification -->

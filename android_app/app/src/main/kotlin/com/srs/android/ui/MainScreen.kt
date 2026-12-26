@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -61,6 +62,8 @@ fun MainScreen(
     var lastChunkIndex by remember { mutableStateOf(0) }
     var showDebugLog by remember { mutableStateOf(false) }
     val health by vm.health.status.collectAsState()
+    val bubble = rememberFloatingBubbleController(vm, LocalLifecycleOwner.current)
+    val bubbleEnabled by vm.floatingBubble.collectAsState(false)
     val fileJob by vm.fileJob.collectAsState()
     val configuredDestination by vm.outputDestination.collectAsState("phone")
     val hostOutputAllowed by vm.hostOutputAllowed.collectAsState(false)
@@ -501,6 +504,26 @@ fun MainScreen(
             )
 
             ListItem(
+                headlineContent = { Text(stringResource(R.string.settings_bubble_toggle)) },
+                supportingContent = {
+                    Text(
+                        when {
+                            !bubbleEnabled -> stringResource(R.string.settings_bubble_off)
+                            !bubble.accessibilityEnabled ->
+                                stringResource(R.string.settings_bubble_insert_off_short)
+                            else -> stringResource(R.string.settings_bubble_on)
+                        }
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = bubbleEnabled,
+                        onCheckedChange = { want -> if (want) bubble.enable() else bubble.disable() },
+                    )
+                },
+            )
+
+            ListItem(
                 headlineContent = { Text(stringResource(R.string.show_debug_log)) },
                 trailingContent = {
                     Switch(checked = showDebugLog, onCheckedChange = { showDebugLog = it })
@@ -606,7 +629,9 @@ private fun LiveTranscriptCard(
             ) {
                 Text(
                     text = text.ifBlank { "…" },
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
                     style = MaterialTheme.typography.bodyLarge,
                     fontFamily = FontFamily.Monospace,
                 )
@@ -657,7 +682,9 @@ private fun FileTranscriptCard(
             ) {
                 Text(
                     text = text,
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
                     style = MaterialTheme.typography.bodyLarge,
                     fontFamily = FontFamily.Monospace,
                 )

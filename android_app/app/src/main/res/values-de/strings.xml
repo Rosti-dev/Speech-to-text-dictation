@@ -152,7 +152,8 @@
     <string name="notif_ignore_app">Diese App ignorieren</string>
 
     <!-- Schwebende Mikrofon-Bubble -->
-    <string name="bubble_cd_idle">VoxNote Mikrofon-Bubble. Tippen zum Diktieren, ziehen zum Verschieben.</string>
+    <string name="bubble_cd_idle">VoxNote Mikrofon-Button. Tippen zum Diktieren, ziehen zum Verschieben, nach unten ziehen zum Schließen.</string>
+    <string name="bubble_cd_dismiss">Loslassen, um das schwebende Mikrofon auszuschalten.</string>
     <string name="bubble_cd_recording">Aufnahme läuft. Tippen zum Stoppen.</string>
     <string name="bubble_cd_working">Wird transkribiert.</string>
     <string name="bubble_cd_done">Eingefügt.</string>
@@ -167,6 +168,7 @@
     <string name="bubble_insert_failed">Automatisches Einfügen nicht möglich. Das Transkript ist im Verlauf gespeichert.</string>
     <string name="bubble_start_failed">Schwebendes Mikrofon konnte nicht starten. Prüfe die Berechtigungen und versuche es erneut.</string>
     <string name="bubble_busy">Eine andere Aufnahme läuft bereits.</string>
+    <string name="bubble_turned_off">Schwebendes Mikrofon ausgeschaltet.</string>
     <string name="ime_choose_keyboard">Tastatur auswählen</string>
 
     <!-- Anrufnotizen und Benachrichtigung -->
