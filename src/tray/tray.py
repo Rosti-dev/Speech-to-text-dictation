@@ -249,6 +249,10 @@ class SystemTray:
         get_api_endpoint_target: Optional[Callable[[], str]] = None,
         on_pair_new_device: Optional[Callable[[], None]] = None,
         on_manage_paired_devices: Optional[Callable[[], None]] = None,
+        get_pairing_mode: Optional[Callable[[], Dict[str, Any]]] = None,
+        on_enable_pairing_mode: Optional[Callable[[Optional[int]], None]] = None,
+        on_disable_pairing_mode: Optional[Callable[[], None]] = None,
+        on_set_pairing_allow_owner: Optional[Callable[[bool], None]] = None,
         on_pair_with_host: Optional[Callable[[], None]] = None,
         is_paired_with_host: Optional[Callable[[], bool]] = None,
         on_disconnect_from_host: Optional[Callable[[], None]] = None,
@@ -309,6 +313,10 @@ class SystemTray:
         self._get_api_endpoint_target = get_api_endpoint_target
         self._on_pair_new_device = on_pair_new_device
         self._on_manage_paired_devices = on_manage_paired_devices
+        self._get_pairing_mode = get_pairing_mode
+        self._on_enable_pairing_mode = on_enable_pairing_mode
+        self._on_disable_pairing_mode = on_disable_pairing_mode
+        self._on_set_pairing_allow_owner = on_set_pairing_allow_owner
         self._on_pair_with_host = on_pair_with_host
         self._is_paired_with_host = is_paired_with_host
         self._on_disconnect_from_host = on_disconnect_from_host
@@ -1125,6 +1133,9 @@ class SystemTray:
                         self._on_pair_new_device,
                     )
                 )
+            pairing_mode_item = self._build_pairing_mode_submenu()
+            if pairing_mode_item is not None:
+                items.append(pairing_mode_item)
             if self._on_manage_paired_devices:
                 items.append(
                     pystray.MenuItem(
@@ -1368,6 +1379,124 @@ class SystemTray:
             return f"{days}d ago"
         except Exception:
             return iso
+
+    def _get_pairing_mode_status_now(self) -> Dict[str, Any]:
+        cb = getattr(self, "_get_pairing_mode", None)
+        if cb is None:
+            return {"enabled": False}
+        try:
+            status = cb()
+        except Exception:
+            logger.exception("Tray pairing-mode status callback failed")
+            return {"enabled": False}
+        return status if isinstance(status, dict) else {"enabled": False}
+
+    def _build_pairing_mode_submenu(self) -> Optional["pystray.MenuItem"]:
+        """Build the "Pairing Mode" submenu, or None when not wired.
+
+        Purely Tk-free: status is queried through the callback (which must
+        not start hosting); actions are invoked through the callbacks.
+        """
+        get_cb = getattr(self, "_get_pairing_mode", None)
+        on_enable = getattr(self, "_on_enable_pairing_mode", None)
+        on_disable = getattr(self, "_on_disable_pairing_mode", None)
+        on_allow = getattr(self, "_on_set_pairing_allow_owner", None)
+        if get_cb is None or not (on_enable or on_disable or on_allow):
+            return None
+
+        from src.pairing_mode_ui import mode_status_text
+
+        status = self._get_pairing_mode_status_now()
+        enabled = bool(status.get("enabled"))
+        preset = status.get("preset")
+        if not isinstance(preset, str):
+            preset = None
+        allow_owner = bool(status.get("allow_owner"))
+
+        items: list = [
+            pystray.MenuItem(
+                mode_status_text(status), None, enabled=False
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "Turn off",
+                self._menu_disable_pairing_mode,
+                enabled=enabled and on_disable is not None,
+            ),
+            pystray.Menu.SEPARATOR,
+        ]
+        for label, ttl, preset_key in (
+            ("On for 5 minutes", 300, "5m"),
+            ("On for 15 minutes", 900, "15m"),
+            ("On for 60 minutes", 3600, "60m"),
+            ("On until turned off", None, "indefinite"),
+        ):
+            items.append(
+                pystray.MenuItem(
+                    label,
+                    self._make_pairing_mode_enable_callback(ttl),
+                    checked=(
+                        lambda _item, key=preset_key, current=preset: (
+                            current == key
+                        )
+                    ),
+                    enabled=on_enable is not None,
+                )
+            )
+        items.append(pystray.Menu.SEPARATOR)
+        items.append(
+            pystray.MenuItem(
+                "Allow Owner (PC output) requests",
+                self._menu_toggle_pairing_allow_owner,
+                checked=(
+                    lambda _item, value=allow_owner: bool(value)
+                ),
+                enabled=on_allow is not None,
+            )
+        )
+        return pystray.MenuItem("Pairing Mode", pystray.Menu(*items))
+
+    def _make_pairing_mode_enable_callback(self, ttl: Optional[int]):
+        def _callback(icon, item):
+            cb = getattr(self, "_on_enable_pairing_mode", None)
+            if cb is None:
+                return
+            try:
+                cb(ttl)
+            except Exception:
+                logger.exception("Tray enable pairing mode callback failed")
+            finally:
+                if icon is not None:
+                    self.update_menu()
+
+        return _callback
+
+    def _menu_disable_pairing_mode(self, icon, item) -> None:
+        cb = getattr(self, "_on_disable_pairing_mode", None)
+        if cb is None:
+            return
+        try:
+            cb()
+        except Exception:
+            logger.exception("Tray disable pairing mode callback failed")
+        finally:
+            if icon is not None:
+                self.update_menu()
+
+    def _menu_toggle_pairing_allow_owner(self, icon, item) -> None:
+        cb = getattr(self, "_on_set_pairing_allow_owner", None)
+        if cb is None:
+            return
+        current = bool(
+            self._get_pairing_mode_status_now().get("allow_owner")
+        )
+        try:
+            cb(not current)
+        except Exception:
+            logger.exception("Tray allow owner pairing toggle failed")
+        finally:
+            if icon is not None:
+                self.update_menu()
 
     def _build_host_connection_menu_item(self) -> "pystray.MenuItem":
         """Return the "Connect to Host..." or "Disconnect from Host" entry.

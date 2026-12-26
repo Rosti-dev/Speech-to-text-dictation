@@ -43,6 +43,7 @@ from src import api_server
 from src.host_identity import generate_host_identity, get_identity
 from src.pairing_ui import (
     CANCELABLE_SESSION_STATES,
+    POPUP_REQUEST_STATES,
     HostEndpointRow,
     PairingClientError,
     RemotePairingCandidate,
@@ -56,9 +57,14 @@ from src.pairing_ui import (
     current_session_local,
     decide_session_local,
     enumerate_host_endpoint_rows,
+    list_live_sessions_local,
+    pairing_mode_status_local,
+    role_label,
     session_status_local,
     session_view,
+    set_pairing_mode_local,
     should_auto_renew_session,
+    should_show_request_popup,
     start_pairing_local,
 )
 
@@ -338,6 +344,116 @@ class TestCurrentSessionLocal:
         denied = start_pairing_local()
         decide_session_local(denied["session_id"], False)
         assert current_session_local() is None
+
+
+@pytest.mark.usefixtures("pairing_store")
+class TestPairingModeLocalHelpers:
+    def test_status_set_and_live_sessions_wrappers(self) -> None:
+        status = pairing_mode_status_local()
+        assert status == {
+            "enabled": False,
+            "expires_at": None,
+            "expires_in": 0,
+            "indefinite": False,
+            "pending_requests": 0,
+            "allow_owner": False,
+        }
+        enabled = set_pairing_mode_local(
+            True, ttl_seconds=60, allow_owner=True
+        )
+        assert enabled["enabled"] is True
+        assert enabled["expires_in"] == 60
+        assert enabled["indefinite"] is False
+        assert enabled["allow_owner"] is True
+        assert pairing_mode_status_local()["enabled"] is True
+
+        begun = _claim_phone()
+        live = list_live_sessions_local()
+        assert len(live) == 1
+        assert live[0]["session_id"] == begun["session_id"]
+        assert live[0]["origin"] == "phone"
+        assert live[0]["state"] == "claimed"
+        assert live[0]["role"] == "guest"
+        assert "claim_token" not in live[0]
+        assert pairing_mode_status_local()["pending_requests"] == 1
+
+        disabled = set_pairing_mode_local(False, allow_owner=False)
+        assert disabled["enabled"] is False
+        assert disabled["expires_in"] == 0
+        assert disabled["allow_owner"] is False
+        assert list_live_sessions_local() == []
+        status = session_status_local(begun["session_id"])
+        assert status is not None and status["state"] == "cancelled"
+
+    def test_set_invalid_ttl_wraps_protocol_error(self) -> None:
+        with pytest.raises(PairingClientError) as exc_info:
+            set_pairing_mode_local(True, ttl_seconds=7201)
+        assert exc_info.value.status == 400
+        assert exc_info.value.code == "pair_invalid_claim"
+        assert pairing_mode_status_local()["enabled"] is False
+
+    def test_set_enabled_true_indefinite_and_owner_toggle(self) -> None:
+        status = set_pairing_mode_local(True)
+        assert status["enabled"] is True
+        assert status["indefinite"] is True
+        assert status["expires_at"] is None
+        assert status["expires_in"] is None
+        assert status["allow_owner"] is False
+
+        toggled = set_pairing_mode_local(False, allow_owner=True)
+        assert toggled["enabled"] is False
+        assert toggled["allow_owner"] is True
+
+    def test_should_show_request_popup(self) -> None:
+        assert POPUP_REQUEST_STATES == frozenset(
+            {"claimed", "phone_confirmed"}
+        )
+        requests = [
+            {"session_id": "s0", "state": "created", "origin": "host"},
+            {"session_id": "s1", "state": "claimed", "origin": "phone"},
+            {
+                "session_id": "s2",
+                "state": "phone_confirmed",
+                "origin": "phone",
+            },
+            {"session_id": "s3", "state": "approved", "origin": "phone"},
+            {"session_id": "s4", "state": "claimed", "origin": "phone"},
+        ]
+        assert should_show_request_popup(False, requests, set()) is None
+        assert (
+            should_show_request_popup(True, requests, set())["session_id"]
+            == "s1"
+        )
+        assert (
+            should_show_request_popup(True, requests, {"s1"})["session_id"]
+            == "s2"
+        )
+        assert (
+            should_show_request_popup(
+                True, requests, {"s1", "s2"}
+            )["session_id"]
+            == "s4"
+        )
+        assert (
+            should_show_request_popup(
+                True, requests, {"s1", "s2", "s4"}
+            )
+            is None
+        )
+        assert (
+            should_show_request_popup(
+                True, [{"session_id": "a", "state": "approved"}], set()
+            )
+            is None
+        )
+        assert should_show_request_popup(True, [], set()) is None
+        # Mode off stays silent even with an unseen eligible request.
+        assert (
+            should_show_request_popup(
+                False, [{"session_id": "s1", "state": "claimed"}], set()
+            )
+            is None
+        )
 
 
 class TestSessionPolicyHelpers:
@@ -646,6 +762,95 @@ class TestSessionView:
         assert view.terminal is True
         assert view.code_visible is False
 
+    def test_claimed_detail_includes_role_guest_and_owner(self) -> None:
+        guest = session_view(
+            {
+                "state": "claimed",
+                "role": "guest",
+                "device_name": "Pixel",
+                "platform": "android",
+                "source_ip": "192.0.2.7",
+                "code": "ABCD-EFGH-JK23",
+                "phone_confirmed": False,
+                "expires_in": 90,
+            }
+        )
+        assert (
+            "wants to pair as Guest (transcription only)" in guest.detail
+        )
+        owner = session_view(
+            {
+                "state": "claimed",
+                "role": "owner",
+                "device_name": "Pixel",
+                "platform": "android",
+                "source_ip": "192.0.2.7",
+                "code": "ABCD-EFGH-JK23",
+                "phone_confirmed": False,
+                "expires_in": 90,
+            }
+        )
+        assert (
+            "wants to pair as Owner device (PC output)" in owner.detail
+        )
+        for view in (guest, owner):
+            assert "Pixel" in view.detail
+            assert "android" in view.detail
+            assert "192.0.2.7" in view.detail
+            assert "Compare the code" in view.detail
+            assert "Codes match" in view.detail
+            assert "On the phone tap 'Codes match'" in view.detail
+            assert "Allow here" in view.detail
+            assert view.allow_enabled is False
+            assert view.deny_enabled is True
+
+    def test_phone_confirmed_and_approved_detail_include_role(self) -> None:
+        confirmed = session_view(
+            {
+                "state": "phone_confirmed",
+                "role": "owner",
+                "device_name": "Pixel",
+                "platform": "android",
+                "source_ip": "192.0.2.7",
+                "code": "ABCD-EFGH-JK23",
+                "phone_confirmed": True,
+                "expires_in": 60,
+            }
+        )
+        assert "On the phone tap 'Codes match'" in confirmed.detail
+        assert (
+            "wants to pair as Owner device (PC output)" in confirmed.detail
+        )
+        assert "Owner (PC output)" in confirmed.detail
+        assert confirmed.allow_enabled is True
+        assert confirmed.deny_enabled is True
+
+        approved = session_view(
+            {
+                "state": "approved",
+                "role": "guest",
+                "device_name": "Pixel",
+                "platform": "android",
+                "source_ip": "192.0.2.7",
+                "code": "ABCD-EFGH-JK23",
+                "phone_confirmed": True,
+                "expires_in": 30,
+            }
+        )
+        assert (
+            "wants to pair as Guest (transcription only)" in approved.detail
+        )
+        assert "waiting for the phone to finish" in approved.detail
+        assert "Keep this window open" in approved.detail
+        assert approved.allow_enabled is False
+        assert approved.deny_enabled is False
+
+    def test_role_label_helper(self) -> None:
+        assert role_label("guest") == "Guest (transcription only)"
+        assert role_label("owner") == "Owner (PC output)"
+        assert role_label("") == "Guest (transcription only)"
+        assert role_label(None) == "Guest (transcription only)"
+
 
 class TestHostEndpointUrls:
     def test_any_bind_uses_https_lan_rows(self) -> None:
@@ -737,14 +942,81 @@ class TestBeginRemotePairing:
         assert "https" in str(exc_info.value).lower()
         assert exc_info.value.code == "https_required"
 
-    def test_begin_without_active_session_reports_no_session(
+    def test_begin_owner_request_with_mode_allow_owner(
+        self, api_server_running
+    ) -> None:
+        port, _identity = api_server_running
+        set_pairing_mode_local(True, ttl_seconds=60, allow_owner=True)
+        candidate = begin_remote_pairing(
+            "127.0.0.1", port, "Owner Phone", role="owner"
+        )
+        assert candidate.role == "owner"
+        status = session_status_local(candidate.session_id)
+        assert status is not None
+        assert status["state"] == "claimed"
+        assert status["role"] == "owner"
+        assert status["code"] == candidate.code
+
+    def test_begin_owner_request_denied_maps_403(self, api_server_running) -> None:
+        port, _identity = api_server_running
+        set_pairing_mode_local(True, ttl_seconds=60, allow_owner=False)
+        with pytest.raises(PairingClientError) as exc_info:
+            begin_remote_pairing(
+                "127.0.0.1", port, "Owner Phone", role="owner"
+            )
+        assert exc_info.value.status == 403
+        assert exc_info.value.code == "pair_role_not_allowed"
+        assert "owner" in str(exc_info.value).lower()
+
+    def test_begin_host_origin_role_wins_over_requested_role(
+        self, api_server_running
+    ) -> None:
+        port, _identity = api_server_running
+        started = start_pairing_local(role="guest")
+        candidate = begin_remote_pairing(
+            "127.0.0.1", port, "Laptop", role="owner"
+        )
+        assert candidate.session_id == started["session_id"]
+        assert candidate.role == "guest"
+        status = session_status_local(candidate.session_id)
+        assert status is not None
+        assert status["role"] == "guest"
+        assert status["code"] == candidate.code
+
+    def test_begin_invalid_requested_role_falls_back_to_guest(
+        self, api_server_running
+    ) -> None:
+        port, _identity = api_server_running
+        set_pairing_mode_local(True, ttl_seconds=60, allow_owner=True)
+        candidate = begin_remote_pairing(
+            "127.0.0.1", port, "Laptop", role="admin"
+        )
+        assert candidate.role == "guest"
+        status = session_status_local(candidate.session_id)
+        assert status is not None
+        assert status["role"] == "guest"
+        assert status["code"] == candidate.code
+
+    def test_begin_phone_origin_busy_maps_429(
+        self, api_server_running
+    ) -> None:
+        port, _identity = api_server_running
+        set_pairing_mode_local(True, ttl_seconds=60)
+        for index in range(4):
+            _claim_phone(device_name=f"Phone {index}")
+        with pytest.raises(PairingClientError) as exc_info:
+            begin_remote_pairing("127.0.0.1", port, "Laptop")
+        assert exc_info.value.status == 429
+        assert exc_info.value.code == "pair_busy"
+
+    def test_begin_without_active_session_or_mode_reports_mode_off(
         self, api_server_running
     ) -> None:
         port, _identity = api_server_running
         with pytest.raises(PairingClientError) as exc_info:
             begin_remote_pairing("127.0.0.1", port, "Laptop")
         assert exc_info.value.status == 409
-        assert exc_info.value.code == "pair_no_session"
+        assert exc_info.value.code == "pair_mode_off"
 
     def test_begin_rejects_host_id_mismatch(self) -> None:
         server_identity = generate_host_identity()

@@ -5,15 +5,25 @@ Security model
 The host exposes two pairing paths over the public HTTPS surface:
 
 1. **Method 3 matching code (primary)**: ``POST /pair/begin`` binds one
-   requester's P-256 ephemeral public key and nonce to the single active
-   session started by the host. Both sides derive the same 12-character
+   requester's P-256 ephemeral public key and nonce to the active session.
+   There are two origins: a host-origin session started by the host
+   (``POST /pair/start``, state ``created``) which a phone claims, or a
+   phone-origin request created by ``POST /pair/begin`` while the host has
+   time-limited **pairing mode** enabled (up to 4 pending requests). While
+   pairing mode is off or expired, valid ``/pair/begin`` calls without a
+   host session get a structured 409 ``pair_mode_off`` and create nothing.
+   Role requests are ``guest`` (default) or ``owner``; an ``owner`` request
+   is refused with 403 ``pair_role_not_allowed`` unless pairing mode allows
+   owner requests, and for host-origin sessions the host-created role always
+   wins over the requested role. Both sides derive the same 12-character
    ``XXXX-XXXX-XXXX`` code from the session id, role, nonces, ephemeral keys
    and the host certificate SPKI. The phone user taps "Codes match" and polls
    ``POST /pair/complete`` with the claim token; the host operator clicks
    Allow in the host dialog. A bearer token is minted only after both.
 2. **Legacy PIN fallback (hidden/headless)**: only accepted while the shared
-   session is still in state ``created`` (never claimed). A claimed session
-   can never be completed with the PIN.
+   host-origin session is still in state ``created`` (never claimed). A
+   claimed session (including every phone-origin request) can never be
+   completed with the PIN.
 
 3. **Bearer token (long-lived credential)**: high-entropy URL-safe random
    string returned once at successful pairing; only its SHA-256 hash is
@@ -65,6 +75,10 @@ DEFAULT_SESSION_RETENTION_SECONDS: float = 300.0  # 5 minutes
 PHONE_NONCE_BYTES: int = 16
 CLAIM_TOKEN_BYTES: int = 32
 MAX_EPHEMERAL_SPKI_BYTES: int = 1024
+# Phone-initiated pairing mode: how many pending phone-origin requests may
+# exist at once, and the longest supported time limit for the mode itself.
+MAX_PENDING_PAIRING_REQUESTS: int = 4
+PAIRING_MODE_MAX_TTL_SECONDS: int = 7200
 
 # Bumped when the on-disk schema changes in a breaking way. v1 is the original
 # {version, devices:[...]} layout; v2 added per-device remote output; v3 adds
@@ -219,6 +233,7 @@ class PairingSession:
     created_at: float
     expires_at: float
     max_attempts: int
+    origin: str = "host"
     name_hint: str = ""
     attempts: int = 0
     consumed: bool = False
@@ -337,6 +352,11 @@ class PairingManager:
         self._sessions: dict[str, PairingSession] = {}
         self._devices: dict[str, PairedDevice] = {}
         self._loaded_version = PAIRING_STORE_VERSION
+        # Phone-initiated pairing mode is purely in-memory and OFF at startup.
+        self._pairing_mode_enabled: bool = False
+        self._pairing_mode_expires_at: Optional[float] = None
+        self._pairing_mode_ttl: Optional[int] = None
+        self._pairing_mode_allow_owner: bool = False
         self._load()
 
     # ---------------- clock / identity helpers ----------------
@@ -484,6 +504,55 @@ class PairingManager:
                 if now > ref + self._session_retention_seconds:
                     self._sessions.pop(sid, None)
 
+    def _cancel_phone_sessions_locked(self, now: float) -> int:
+        """Cancel phone-origin sessions still awaiting a decision.
+
+        Only ``claimed``/``phone_confirmed`` phone requests (and any
+        ``created`` phone session, defensively) that have not already expired
+        are cancelled; host-origin sessions and approved requests survive.
+        Caller must hold the lock.
+        """
+        cancelled = 0
+        for session in self._sessions.values():
+            if session.origin != "phone":
+                continue
+            if session.state in ("created", "claimed", "phone_confirmed"):
+                if now < session.expires_at:
+                    session.state = "cancelled"
+                    session.finished_at = now
+                    cancelled += 1
+        return cancelled
+
+    def _expire_pairing_mode_locked(self, now: float) -> None:
+        """Turn timed pairing mode off once its deadline has passed.
+
+        Caller must hold the lock. Cancels pending phone-origin requests
+        that are still live; sessions already marked ``expired`` by the
+        session purge are left as ``expired``. Host-origin sessions are
+        never touched.
+        """
+        if not self._pairing_mode_enabled:
+            return
+        if self._pairing_mode_expires_at is None:
+            return
+        if now < self._pairing_mode_expires_at:
+            return
+        self._pairing_mode_enabled = False
+        self._pairing_mode_ttl = None
+        self._pairing_mode_expires_at = None
+        self._cancel_phone_sessions_locked(now)
+        logger.info("Pairing mode expired; pending requests cancelled")
+
+    def _advance_clock_locked(self, now: float) -> None:
+        """Consistent clock ordering: session expiry first, then mode expiry.
+
+        Caller must hold the lock. With equal deadlines the session purge
+        wins (state ``expired``), so the poll returns 410 ``pair_expired``
+        instead of 403 ``pair_cancelled``.
+        """
+        self._purge_expired_sessions_locked(now)
+        self._expire_pairing_mode_locked(now)
+
     def _live_session_locked(self) -> Optional[PairingSession]:
         live = [
             s for s in self._sessions.values() if s.state in LIVE_SESSION_STATES
@@ -508,7 +577,7 @@ class PairingManager:
             )
         with self._lock:
             now = self._now()
-            self._purge_expired_sessions_locked(now)
+            self._advance_clock_locked(now)
             for session in self._sessions.values():
                 if session.state in LIVE_SESSION_STATES:
                     session.state = "cancelled"
@@ -523,6 +592,7 @@ class PairingManager:
                 name_hint=name_hint,
                 role=role,
                 state="created",
+                origin="host",
             )
             self._sessions[session.session_id] = session
             logger.info(
@@ -540,7 +610,176 @@ class PairingManager:
                 "role": session.role,
             }
 
+    # ---------------- phone-initiated pairing mode ----------------
+
+    def enable_pairing_mode(
+        self,
+        ttl_seconds: Optional[int] = None,
+        allow_owner: Optional[bool] = None,
+    ) -> dict:
+        """Turn phone-initiated pairing mode on (in-memory only).
+
+        ``ttl_seconds`` is ``None`` (indefinite), ``0`` (also indefinite) or
+        an int in ``1..PAIRING_MODE_MAX_TTL_SECONDS``. Re-enabling while
+        already on resets the duration but never cancels pending requests.
+        """
+        if ttl_seconds is not None:
+            if isinstance(ttl_seconds, bool) or not isinstance(
+                ttl_seconds, int
+            ):
+                raise PairingProtocolError(
+                    "pair_invalid_claim",
+                    "ttl_seconds must be 1..7200 or null",
+                    400,
+                )
+            if ttl_seconds == 0:
+                ttl_seconds = None
+            elif not (1 <= ttl_seconds <= PAIRING_MODE_MAX_TTL_SECONDS):
+                raise PairingProtocolError(
+                    "pair_invalid_claim",
+                    "ttl_seconds must be 1..7200 or null",
+                    400,
+                )
+        with self._lock:
+            now = self._now()
+            self._advance_clock_locked(now)
+            self._pairing_mode_enabled = True
+            if ttl_seconds is None:
+                self._pairing_mode_ttl = None
+                self._pairing_mode_expires_at = None
+            else:
+                self._pairing_mode_ttl = int(ttl_seconds)
+                self._pairing_mode_expires_at = now + int(ttl_seconds)
+            if allow_owner is not None:
+                self._pairing_mode_allow_owner = bool(allow_owner)
+            if self._pairing_mode_ttl is None:
+                logger.info(
+                    "Pairing mode enabled (indefinite, allow_owner=%s)",
+                    self._pairing_mode_allow_owner,
+                )
+            else:
+                logger.info(
+                    "Pairing mode enabled (ttl=%s, allow_owner=%s)",
+                    self._pairing_mode_ttl,
+                    self._pairing_mode_allow_owner,
+                )
+        return self.pairing_mode_status()
+
+    def disable_pairing_mode(self) -> dict:
+        """Turn pairing mode off and cancel pending phone-origin requests.
+
+        Host-origin sessions and already-approved requests survive. The
+        ``allow_owner`` flag persists in memory for the next enable.
+        """
+        with self._lock:
+            now = self._now()
+            self._advance_clock_locked(now)
+            if self._pairing_mode_enabled:
+                self._pairing_mode_enabled = False
+                self._pairing_mode_ttl = None
+                self._pairing_mode_expires_at = None
+                self._cancel_phone_sessions_locked(now)
+                logger.info("Pairing mode disabled")
+        return self.pairing_mode_status()
+
+    def set_pairing_mode_allow_owner(self, value: bool) -> dict:
+        """Toggle whether phone-origin ``owner`` requests are allowed."""
+        with self._lock:
+            now = self._now()
+            self._advance_clock_locked(now)
+            self._pairing_mode_allow_owner = bool(value)
+        return self.pairing_mode_status()
+
+    def pairing_mode_status(self) -> dict:
+        """Return the current pairing-mode status snapshot."""
+        with self._lock:
+            now = self._now()
+            self._advance_clock_locked(now)
+            enabled = bool(self._pairing_mode_enabled)
+            expires_at = (
+                self._pairing_mode_expires_at if enabled else None
+            )
+            if not enabled:
+                expires_in: Optional[int] = 0
+                indefinite = False
+            elif expires_at is None:
+                expires_in = None
+                indefinite = True
+            else:
+                expires_in = max(0, int(expires_at - now))
+                indefinite = False
+            pending = sum(
+                1
+                for session in self._sessions.values()
+                if session.state in ("created", "claimed", "phone_confirmed")
+            )
+            return {
+                "enabled": enabled,
+                "expires_at": expires_at,
+                "expires_in": expires_in,
+                "indefinite": indefinite,
+                "pending_requests": pending,
+                "allow_owner": bool(self._pairing_mode_allow_owner),
+            }
+
     # ---------------- SAS claim flow (method 3) ----------------
+
+    def _bind_claim_locked(
+        self,
+        session: PairingSession,
+        *,
+        name: str,
+        platform: str,
+        source_ip: str,
+        phone_nonce_b64: str,
+        phone_eph_pub_b64: str,
+        raw_phone_eph: bytes,
+    ) -> dict:
+        """Bind ephemeral claim material to ``session`` (caller holds lock)."""
+        identity = self._identity()
+        host_spki_der = self._host_spki_der()
+        host_eph_key = ec.generate_private_key(ec.SECP256R1())
+        host_nonce = secrets.token_bytes(PHONE_NONCE_BYTES)
+        host_nonce_b64 = b64url_encode(host_nonce)
+        host_eph_pub_der = host_eph_key.public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        host_eph_pub_b64 = b64url_encode(host_eph_pub_der)
+        claim_token = b64url_encode(secrets.token_bytes(CLAIM_TOKEN_BYTES))
+        session.device_name = name
+        session.platform = platform
+        session.source_ip = source_ip
+        # Store the exact wire strings verbatim (never re-encode).
+        session.phone_nonce = phone_nonce_b64
+        session.phone_eph_pub = phone_eph_pub_b64
+        session.phone_eph_spki = raw_phone_eph
+        session.host_eph_private = host_eph_key
+        session.host_nonce = host_nonce
+        session.host_nonce_b64 = host_nonce_b64
+        session.host_eph_pub_b64 = host_eph_pub_b64
+        session.claim_token_hash = _hash_secret(claim_token)
+        session.phone_confirmed = False
+        session.decision = None
+        session.issued = None
+        session.sas_code = compute_sas_code(
+            session_id=session.session_id,
+            role=session.role,
+            phone_nonce_b64=session.phone_nonce,
+            host_nonce_b64=session.host_nonce_b64,
+            phone_eph_pub_b64=session.phone_eph_pub,
+            host_eph_pub_b64=session.host_eph_pub_b64,
+            host_spki_der=host_spki_der,
+        )
+        session.state = "claimed"
+        return {
+            "session_id": session.session_id,
+            "claim_token": claim_token,
+            "role": session.role,
+            "host_id": str(identity.host_id),
+            "host_nonce": session.host_nonce_b64,
+            "host_eph_pub": session.host_eph_pub_b64,
+        }
 
     def begin_pairing(
         self,
@@ -549,8 +788,16 @@ class PairingManager:
         phone_nonce_b64: object,
         phone_eph_pub_b64: object,
         source_ip: str = "",
+        role: object = None,
     ) -> dict:
-        """Bind a phone's ephemeral claim to the active ``created`` session."""
+        """Bind a phone's ephemeral claim.
+
+        A host-origin ``created`` session is claimed first (requested role is
+        ignored; the host-created role wins). Without a host-origin live
+        session, a phone-origin request is created only while pairing mode is
+        on; otherwise the call fails with 409 ``pair_mode_off`` and changes
+        nothing.
+        """
         if not isinstance(device_name, str):
             raise PairingProtocolError(
                 "pair_invalid_claim", "device_name must be a string", 400
@@ -598,100 +845,139 @@ class PairingManager:
                 "phone_eph_pub must be an EC P-256 public key",
                 400,
             )
+        if role is not None and (
+            not isinstance(role, str) or role not in VALID_ROLES
+        ):
+            raise PairingProtocolError(
+                "pair_invalid_claim", "Invalid pairing role", 400
+            )
 
         with self._lock:
             now = self._now()
-            self._purge_expired_sessions_locked(now)
-            live = self._live_session_locked()
-            if live is None:
-                latest = max(
-                    self._sessions.values(),
-                    key=lambda s: s.created_at,
-                    default=None,
+            self._advance_clock_locked(now)
+            host_live_sessions = [
+                s
+                for s in self._sessions.values()
+                if s.origin == "host" and s.state in LIVE_SESSION_STATES
+            ]
+            if host_live_sessions:
+                live = max(host_live_sessions, key=lambda s: s.created_at)
+                if live.state != "created":
+                    raise PairingProtocolError(
+                        "pair_session_claimed",
+                        "Pairing session already claimed",
+                        409,
+                    )
+                # Host-origin: the host-created role always wins.
+                result = self._bind_claim_locked(
+                    live,
+                    name=name,
+                    platform=platform,
+                    source_ip=str(source_ip or ""),
+                    phone_nonce_b64=str(phone_nonce_b64),
+                    phone_eph_pub_b64=str(phone_eph_pub_b64),
+                    raw_phone_eph=raw_phone_eph,
                 )
-                if latest is not None and latest.state == "expired":
-                    raise PairingProtocolError(
-                        "pair_expired", "Pairing session expired", 410
-                    )
-                if latest is not None and latest.state == "cancelled":
-                    # A cancelled session is gone for claiming purposes; the
-                    # operator must start a fresh session.
-                    raise PairingProtocolError(
-                        "pair_no_session", "No active pairing session", 409
-                    )
-                if latest is not None and latest.state in (
-                    "denied",
-                    "consumed",
-                ):
-                    raise PairingProtocolError(
-                        "pair_no_session", "No active pairing session", 409
-                    )
-                raise PairingProtocolError(
-                    "pair_no_session", "No active pairing session", 409
+                logger.info(
+                    "Pairing session claimed by device '%s' (%s, role=%s)",
+                    name,
+                    platform,
+                    live.role,
                 )
-            if live.state != "created":
+                return result
+
+            if not self._pairing_mode_enabled:
                 raise PairingProtocolError(
-                    "pair_session_claimed",
-                    "Pairing session already claimed",
+                    "pair_mode_off",
+                    "Pairing mode is off on the host. Turn on Pairing mode "
+                    "on the PC first.",
                     409,
                 )
-            session = live
-            identity = self._identity()
-            host_spki_der = self._host_spki_der()
-            host_eph_key = ec.generate_private_key(ec.SECP256R1())
-            host_nonce = secrets.token_bytes(PHONE_NONCE_BYTES)
-            host_nonce_b64 = b64url_encode(host_nonce)
-            host_eph_pub_der = host_eph_key.public_key().public_bytes(
-                serialization.Encoding.DER,
-                serialization.PublicFormat.SubjectPublicKeyInfo,
+
+            requested = role if role is not None else "guest"
+            if requested == "owner" and not self._pairing_mode_allow_owner:
+                raise PairingProtocolError(
+                    "pair_role_not_allowed",
+                    "Owner (PC output) pairing is disabled on the host. Turn "
+                    "on 'Allow Owner requests' on the PC or choose Guest.",
+                    403,
+                )
+
+            source = str(source_ip or "")
+            if source:
+                for existing in self._sessions.values():
+                    if (
+                        existing.origin == "phone"
+                        and existing.state == "claimed"
+                        and existing.source_ip == source
+                        and existing.device_name == name
+                    ):
+                        existing.state = "cancelled"
+                        existing.finished_at = now
+                        logger.info(
+                            "Replacing stale pairing request from '%s' (%s)",
+                            existing.device_name,
+                            source,
+                        )
+
+            pending_count = sum(
+                1
+                for existing in self._sessions.values()
+                if existing.origin == "phone"
+                and existing.state
+                in ("claimed", "phone_confirmed", "approved")
             )
-            host_eph_pub_b64 = b64url_encode(host_eph_pub_der)
-            claim_token = b64url_encode(secrets.token_bytes(CLAIM_TOKEN_BYTES))
-            session.device_name = name
-            session.platform = platform
-            session.source_ip = str(source_ip or "")
-            # Store the exact wire strings verbatim (never re-encode).
-            session.phone_nonce = str(phone_nonce_b64)
-            session.phone_eph_pub = str(phone_eph_pub_b64)
-            session.phone_eph_spki = raw_phone_eph
-            session.host_eph_private = host_eph_key
-            session.host_nonce = host_nonce
-            session.host_nonce_b64 = host_nonce_b64
-            session.host_eph_pub_b64 = host_eph_pub_b64
-            session.claim_token_hash = _hash_secret(claim_token)
-            session.phone_confirmed = False
-            session.decision = None
-            session.issued = None
-            session.sas_code = compute_sas_code(
-                session_id=session.session_id,
-                role=session.role,
-                phone_nonce_b64=session.phone_nonce,
-                host_nonce_b64=session.host_nonce_b64,
-                phone_eph_pub_b64=session.phone_eph_pub,
-                host_eph_pub_b64=session.host_eph_pub_b64,
-                host_spki_der=host_spki_der,
+            if pending_count >= MAX_PENDING_PAIRING_REQUESTS:
+                raise PairingProtocolError(
+                    "pair_busy",
+                    "Too many pairing requests are pending. Try again "
+                    "shortly.",
+                    429,
+                )
+
+            pin = _generate_pin()
+            session = PairingSession(
+                session_id=uuid.uuid4().hex,
+                pin_hash=_hash_secret(pin),
+                created_at=now,
+                expires_at=now + self._pin_ttl_seconds,
+                max_attempts=self._pin_max_attempts,
+                role=requested,
+                state="claimed",
+                origin="phone",
+                device_name=name,
+                platform=platform,
+                source_ip=source,
             )
-            session.state = "claimed"
+            self._sessions[session.session_id] = session
+            result = self._bind_claim_locked(
+                session,
+                name=name,
+                platform=platform,
+                source_ip=source,
+                phone_nonce_b64=str(phone_nonce_b64),
+                phone_eph_pub_b64=str(phone_eph_pub_b64),
+                raw_phone_eph=raw_phone_eph,
+            )
             logger.info(
-                "Pairing session claimed by device '%s' (%s, role=%s)",
+                "Pairing request from device '%s' (%s, role=%s, source=%s)",
                 name,
                 platform,
-                session.role,
+                requested,
+                source,
             )
-            return {
-                "session_id": session.session_id,
-                "claim_token": claim_token,
-                "role": session.role,
-                "host_id": str(identity.host_id),
-                "host_nonce": session.host_nonce_b64,
-                "host_eph_pub": session.host_eph_pub_b64,
-            }
+            return result
 
     def complete_pairing_sas(self, session_id: object, claim_token: object) -> dict:
-        """Phone poll for the SAS flow (pending / approved / errors)."""
+        """Phone poll for the SAS flow (pending / approved / errors).
+
+        Not gated on pairing mode: approved sessions survive mode off/expiry
+        and can still be completed. Cancelled phone requests fail with 403
+        ``pair_cancelled``; expired ones with 410 ``pair_expired``.
+        """
         with self._lock:
             now = self._now()
-            self._purge_expired_sessions_locked(now)
+            self._advance_clock_locked(now)
             session = (
                 self._sessions.get(session_id)
                 if isinstance(session_id, str)
@@ -808,11 +1094,35 @@ class PairingManager:
         """Return the status of the active live session, or ``None``."""
         with self._lock:
             now = self._now()
-            self._purge_expired_sessions_locked(now)
+            self._advance_clock_locked(now)
             session = self._live_session_locked()
             if session is None:
                 return None
             return self._session_status_locked(session, now)
+
+    def list_live_sessions(self) -> list[dict]:
+        """Return every live session (all origins), oldest first.
+
+        Each entry is the same status shape as :meth:`current_session` plus
+        an ``origin`` field (``host`` or ``phone``). Ticket secrets are never
+        exposed.
+        """
+        with self._lock:
+            now = self._now()
+            self._advance_clock_locked(now)
+            live = [
+                session
+                for session in self._sessions.values()
+                if session.state in LIVE_SESSION_STATES
+            ]
+            live.sort(key=lambda session: session.created_at)
+            return [
+                {
+                    **self._session_status_locked(session, now),
+                    "origin": session.origin,
+                }
+                for session in live
+            ]
 
     def cancel_pairing(self, session_id: object) -> Optional[dict]:
         """Cancel an in-flight pairing session without denying the phone.
@@ -824,7 +1134,7 @@ class PairingManager:
         """
         with self._lock:
             now = self._now()
-            self._purge_expired_sessions_locked(now)
+            self._advance_clock_locked(now)
             session = (
                 self._sessions.get(session_id)
                 if isinstance(session_id, str)
@@ -854,7 +1164,7 @@ class PairingManager:
         """Host operator Allow/Deny for a claimed session."""
         with self._lock:
             now = self._now()
-            self._purge_expired_sessions_locked(now)
+            self._advance_clock_locked(now)
             session = (
                 self._sessions.get(session_id)
                 if isinstance(session_id, str)
@@ -925,7 +1235,7 @@ class PairingManager:
         """Return admin/status view for one session, or None if unknown."""
         with self._lock:
             now = self._now()
-            self._purge_expired_sessions_locked(now)
+            self._advance_clock_locked(now)
             session = (
                 self._sessions.get(session_id)
                 if isinstance(session_id, str)
@@ -1020,7 +1330,7 @@ class PairingManager:
         """
         with self._lock:
             now = self._now()
-            self._purge_expired_sessions_locked(now)
+            self._advance_clock_locked(now)
             session = self._sessions.get(session_id)
             if session is None:
                 raise PairingError("Pairing session not found or expired")
@@ -1028,7 +1338,7 @@ class PairingManager:
                 raise PairingError("Pairing session not found or expired")
             if session.state == "expired":
                 raise PairingError("Pairing session expired")
-            if session.state != "created":
+            if session.state != "created" or session.origin != "host":
                 raise PairingProtocolError(
                     "pair_invalid_claim",
                     "Pairing session is not available for PIN completion",
@@ -1066,7 +1376,7 @@ class PairingManager:
         """
         with self._lock:
             now = self._now()
-            self._purge_expired_sessions_locked(now)
+            self._advance_clock_locked(now)
             pin_normalized = (
                 pin.strip().upper() if isinstance(pin, str) else ""
             )
@@ -1074,7 +1384,8 @@ class PairingManager:
             candidates = [
                 s
                 for s in self._sessions.values()
-                if s.state == "created"
+                if s.origin == "host"
+                and s.state == "created"
                 and not s.attempts_exhausted()
                 and hmac.compare_digest(pin_hash, s.pin_hash)
             ]
@@ -1092,7 +1403,8 @@ class PairingManager:
                 claimed_match = [
                     s
                     for s in self._sessions.values()
-                    if s.state in ("claimed", "phone_confirmed", "approved")
+                    if s.origin == "host"
+                    and s.state in ("claimed", "phone_confirmed", "approved")
                     and hmac.compare_digest(pin_hash, s.pin_hash)
                 ]
                 if claimed_match:
@@ -1288,6 +1600,8 @@ __all__ = [
     "DEFAULT_TOKEN_BYTES",
     "DEFAULT_UNCONFIRMED_DEVICE_TTL_SECONDS",
     "DEFAULT_SESSION_RETENTION_SECONDS",
+    "MAX_PENDING_PAIRING_REQUESTS",
+    "PAIRING_MODE_MAX_TTL_SECONDS",
     "PAIRING_STORE_VERSION",
     "VALID_ROLES",
     "VALID_PLATFORMS",

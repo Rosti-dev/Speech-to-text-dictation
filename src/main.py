@@ -81,23 +81,18 @@ from src.model_languages import (
 )
 from src.auth import AuthPrompt, has_token, prompt_and_save_token
 from src.host import HostedApiServer, HostUnavailableError
+from src import pairing_ui
 from src.pairing_ui import (
-    CANCELABLE_SESSION_STATES,
     COMPLETE_POLL_TIMEOUT_SECONDS,
     PairingClientError,
     RemotePairingCandidate,
     begin_remote_pairing,
-    build_host_endpoint_urls,
-    cancel_session_local,
-    complete_pairing_remote,
     complete_remote_pairing,
-    current_session_local,
-    decide_session_local,
-    enumerate_host_endpoint_rows,
-    session_status_local,
-    session_view,
-    should_auto_renew_session,
-    start_pairing_local,
+)
+from src.pairing_mode_ui import (
+    PairingModeWindow,
+    PairingRequestPopup,
+    preset_for_ttl,
 )
 from src.host_pin import (
     HostPin,
@@ -657,6 +652,12 @@ class Application:
             get_api_endpoint_target=self._get_api_endpoint_target,
             on_pair_new_device=self._show_pair_new_device_dialog,
             on_manage_paired_devices=self._show_paired_devices_dialog,
+            get_pairing_mode=self._get_pairing_mode_for_tray,
+            on_enable_pairing_mode=lambda ttl: self._set_pairing_mode_enabled(
+                ttl, preset_for_ttl(ttl)
+            ),
+            on_disable_pairing_mode=self._set_pairing_mode_disabled,
+            on_set_pairing_allow_owner=self._set_pairing_allow_owner,
             on_pair_with_host=self._show_pair_with_host_dialog,
             is_paired_with_host=self._is_paired_with_host,
             on_disconnect_from_host=self._disconnect_from_host,
@@ -793,6 +794,16 @@ class Application:
         self._dialog_queue: queue.Queue[Callable] = queue.Queue()
         self._dialog_results: dict[int, threading.Event] = {}
         self._settings_dialog = None
+        # Pairing-mode modeless UI state. Tray callbacks only set the
+        # requested event and return; the main loop pumps/opens the Tk
+        # windows on the main thread.
+        self._pairing_window_requested = threading.Event()
+        self._pairing_mode_window = None
+        self._pairing_request_popup = None
+        self._pairing_popup_session_id: Optional[str] = None
+        self._pairing_popup_seen: set[str] = set()
+        self._pairing_mode_preset: Optional[str] = None
+        self._pairing_ui_dirty: bool = False
 
         # Streaming-mode (paste-as-we-go) state. Chunks are intentionally
         # large so the ASR sees full sentences (better punctuation/context)
@@ -5027,540 +5038,429 @@ class Application:
             )
 
     def _show_pair_new_device_dialog(self, icon=None, item=None) -> None:
-        """Host-side pairing dialog (method 3 matching code + Allow).
+        """Request the modeless Pairing Mode window from the tray.
 
-        The host UI is in-process with the API server, so it calls the
-        pairing manager directly rather than going over the network. Opening
-        the dialog auto-enables Host API Server if needed and auto-starts (or
-        adopts) a pairing session; the operator only picks a role, compares
-        the big matching code once a device claims the session, and clicks
-        Allow after the phone confirms. Closing the dialog cancels only
-        unapproved sessions; an approved session is left for the phone to
-        finish. The legacy PIN is never displayed or logged. Delegates to the
-        main thread so tkinter widgets accept input.
+        pystray callbacks run on a background thread, so this only sets a
+        thread-safe event and returns immediately; the main loop opens or
+        raises the Tk window on the next pump.
         """
-        self._run_dialog_on_main(self._show_pair_new_device_dialog_impl)
+        event = getattr(self, "_pairing_window_requested", None)
+        if event is None:
+            event = threading.Event()
+            self._pairing_window_requested = event
+        event.set()
+        self.logger.debug("Pairing mode window requested from tray")
 
-    def _show_pair_new_device_dialog_impl(self) -> None:
-        import tkinter as tk
-        from tkinter import ttk
-
-        # Pair New Device must work even when Host API Server is off: turn it
-        # on automatically and persist the choice (mirrors the tray toggle).
-        if not self.host.is_running:
-            self.logger.info(
-                "Pair New Device: auto-enabling Host API Server"
-            )
-            self._start_api_hosting()
-            if self.host.is_running:
-                try:
-                    update_user_pref(api_host_enabled=True)
-                except Exception:
-                    self.logger.debug("Could not persist api_host_enabled=True")
-
-        bound_host = self.host.host  # may be "127.0.0.1", "0.0.0.0", or a LAN IP
-        bound_is_any = bound_host in ("0.0.0.0", "::")
-        bound_is_loopback = bound_host in ("127.0.0.1", "localhost", "::1")
+    def _ensure_hosting_for_pairing(self) -> bool:
         try:
-            endpoint_rows = enumerate_host_endpoint_rows(
-                bound_host, self.host.port
+            if self.host.is_running:
+                return True
+        except Exception:
+            pass
+        self.logger.info("Pairing mode: auto-enabling Host API Server")
+        try:
+            self._start_api_hosting()
+        except Exception:
+            self.logger.exception(
+                "Pairing mode: failed to start Host API Server"
+            )
+        try:
+            running = bool(self.host.is_running)
+        except Exception:
+            running = False
+        if running:
+            try:
+                update_user_pref(api_host_enabled=True)
+            except Exception:
+                self.logger.debug("Could not persist api_host_enabled=True")
+        return running
+
+    def _set_pairing_mode_enabled(
+        self, ttl_seconds: Optional[int], preset: Optional[str]
+    ) -> bool:
+        if not self._ensure_hosting_for_pairing():
+            self.logger.warning(
+                "Pairing mode not enabled: Host API Server did not start"
+            )
+            try:
+                self.tray.update_menu()
+            except Exception:
+                pass
+            return False
+        try:
+            pairing_ui.set_pairing_mode_local(
+                True, ttl_seconds=ttl_seconds
             )
         except Exception:
-            self.logger.exception("Failed to enumerate host endpoints")
-            endpoint_rows = []
-        default_endpoint = next(
-            (row.url for row in endpoint_rows if row.recommended),
-            endpoint_rows[0].url if endpoint_rows else "",
-        )
-        host_running = bool(self.host.is_running)
-        if not host_running:
-            self.logger.warning(
-                "Pair New Device: host API is still not running"
-            )
-
-        result: dict[str, bool] = {"copied": False}
-        session_state: dict[str, object] = {
-            "session_id": None,
-            "after_id": None,
-            "closed": False,
-            "terminal": False,
-            "role": "guest",
-            "last_state": None,
-            "last_view": None,
-            "auto_renews": 0,
-        }
-
-        root = tk.Tk()
-        root.title("Pair New Device")
-        root.attributes("-topmost", True)
-        root.resizable(True, True)
-        root.geometry("600x700")
-
-        frame = ttk.Frame(root, padding=20)
-        frame.pack(fill=tk.BOTH, expand=True)
-
-        instructions = (
-            "1) Phone: open VoxNote > Pair with host and enter the URL below.\n"
-            "2) Both screens show the same 12-character code. Compare them.\n"
-            "3) Phone: tap Codes match.\n"
-            "4) Here: click Allow.\n"
-            "No code is typed on either device; you only compare it."
-        )
-        ttk.Label(
-            frame,
-            text=instructions,
-            font=("", 10),
-            justify=tk.LEFT,
-        ).pack(anchor=tk.W, pady=(0, 10))
-
-        if not host_running:
-            warning_text = (
-                f"WARNING: the Host API Server is not running "
-                f"(bind {bound_host}:{self.host.port}).\n"
-                "Pairing will not work until it starts. Check the logs or "
-                "the error dialog for details."
-            )
-        elif bound_is_loopback or not endpoint_rows or not any(
-            row.reachable for row in endpoint_rows
-        ):
-            warning_text = (
-                f"WARNING: the host API is bound to {bound_host}:{self.host.port}.\n"
-                "Phone/laptop clients on the LAN CANNOT reach it.\n\n"
-                "Fix: change api_host.host in config.yaml to your LAN IP\n"
-                "(e.g., 192.168.1.50) or to 0.0.0.0, then restart the host.\n"
-                "After restarting, open 'Pair New Device...' again."
-            )
-        else:
-            warning_text = ""
-        if warning_text:
-            ttk.Label(
-                frame,
-                text=warning_text,
-                foreground="#B00020",
-                wraplength=520,
-                justify=tk.LEFT,
-                font=("", 9, "bold"),
-            ).pack(anchor=tk.W, pady=(0, 10), fill=tk.X)
-
-        ttk.Label(frame, text="Host endpoint (HTTPS, one of these):").pack(
-            anchor=tk.W
-        )
-
-        endpoint_var = tk.StringVar(value=default_endpoint)
-        endpoint_entry = ttk.Entry(frame, textvariable=endpoint_var)
-        endpoint_entry.pack(fill=tk.X, pady=(2, 4))
-        endpoint_entry.focus_set()
-
-        def copy_endpoint() -> None:
+            self.logger.exception("Could not enable pairing mode")
             try:
-                self._copy_to_clipboard(endpoint_var.get())
-                result["copied"] = True
-            except Exception:
-                self.logger.exception("Failed to copy endpoint")
-
-        ttk.Button(
-            frame, text="Copy URL", command=copy_endpoint, width=12
-        ).pack(anchor=tk.E, pady=(0, 8))
-
-        has_tailscale_row = any(
-            row.label == "Tailscale" for row in endpoint_rows
-        )
-        if has_tailscale_row:
-            ttk.Label(
-                frame,
-                text=(
-                    "Tailscale works from anywhere when both devices are on "
-                    "your tailnet."
-                ),
-                foreground="#555555",
-                wraplength=520,
-                justify=tk.LEFT,
-            ).pack(anchor=tk.W, pady=(0, 6))
-
-        show_endpoint_rows = len(endpoint_rows) > 1 or (
-            bound_is_any and has_tailscale_row
-        )
-        if show_endpoint_rows:
-            ttk.Separator(frame, orient=tk.HORIZONTAL).pack(
-                fill=tk.X, pady=(2, 6)
-            )
-            for endpoint_row in endpoint_rows:
-                row = ttk.Frame(frame)
-                row.pack(fill=tk.X, pady=1)
-                label_color = (
-                    "#006400" if endpoint_row.reachable else "#888888"
-                )
-                mark = "OK" if endpoint_row.reachable else "X"
-                ttk.Label(
-                    row,
-                    text=f"{mark} {endpoint_row.label}: {endpoint_row.url}",
-                    foreground=label_color,
-                ).pack(side=tk.LEFT)
-                ttk.Button(
-                    row,
-                    text="Copy",
-                    width=8,
-                    command=lambda u=endpoint_row.url: self._copy_to_clipboard(u),
-                ).pack(side=tk.RIGHT)
-
-        ttk.Separator(frame, orient=tk.HORIZONTAL).pack(
-            fill=tk.X, pady=(10, 8)
-        )
-
-        role_frame = ttk.Frame(frame)
-        role_frame.pack(fill=tk.X)
-        ttk.Label(role_frame, text="New device role:").pack(anchor=tk.W)
-        role_var = tk.StringVar(value="guest")
-        ttk.Radiobutton(
-            role_frame,
-            text="Guest - transcription only",
-            variable=role_var,
-            value="guest",
-        ).pack(anchor=tk.W)
-        ttk.Radiobutton(
-            role_frame,
-            text="Owner device - PC output",
-            variable=role_var,
-            value="owner",
-        ).pack(anchor=tk.W)
-
-        status_var = tk.StringVar(
-            value="Starting pairing session..."
-        )
-        ttk.Label(
-            frame,
-            textvariable=status_var,
-            font=("", 10, "bold"),
-            wraplength=500,
-            justify=tk.LEFT,
-        ).pack(anchor=tk.W, pady=(12, 2))
-
-        detail_var = tk.StringVar(value="")
-        ttk.Label(
-            frame,
-            textvariable=detail_var,
-            foreground="#555555",
-            wraplength=500,
-            justify=tk.LEFT,
-        ).pack(anchor=tk.W, pady=(0, 4))
-
-        code_var = tk.StringVar(value="")
-        from src.platform_support import default_monospace_font
-
-        ttk.Label(
-            frame,
-            textvariable=code_var,
-            font=(default_monospace_font(), 24, "bold"),
-            justify=tk.CENTER,
-        ).pack(fill=tk.X, pady=(6, 4))
-
-        expiry_var = tk.StringVar(value="")
-        ttk.Label(
-            frame,
-            textvariable=expiry_var,
-            foreground="#666666",
-            wraplength=500,
-            justify=tk.LEFT,
-        ).pack(anchor=tk.W)
-
-        btn_frame = ttk.Frame(frame)
-        btn_frame.pack(fill=tk.X, pady=(16, 0))
-
-        def _apply_view(view) -> None:
-            previous_state = session_state["last_state"]
-            session_state["last_view"] = view
-            session_state["last_state"] = view.state
-            status_var.set(view.heading)
-            detail_var.set(view.detail)
-            code_var.set(view.code if view.code_visible else "")
-            allow_btn.configure(
-                state="normal" if view.allow_enabled else "disabled"
-            )
-            deny_btn.configure(
-                state=(
-                    "normal"
-                    if (
-                        view.deny_enabled
-                        and session_state["session_id"]
-                        and not view.terminal
-                    )
-                    else "disabled"
-                )
-            )
-            if view.state == "approved":
-                start_btn.configure(state="disabled", text="Restart Session")
-            else:
-                start_btn.configure(
-                    state="normal",
-                    text=(
-                        "Pair Another Device"
-                        if view.state == "consumed"
-                        else "Restart Session"
-                    ),
-                )
-            cancel_btn.configure(text="Close")
-            if session_state["session_id"]:
-                role_label = (
-                    "Owner (PC output)"
-                    if view.role == "owner"
-                    else "Guest (transcription only)"
-                )
-                if view.terminal:
-                    expiry_var.set(f"Role: {role_label}.")
-                else:
-                    expiry_var.set(
-                        f"Role: {role_label}. Expires in about "
-                        f"{view.expires_in} seconds."
-                    )
-            else:
-                expiry_var.set("")
-            if view.terminal and session_state["session_id"]:
-                session_state["terminal"] = True
-                allow_btn.configure(state="disabled")
-                deny_btn.configure(state="disabled")
-            if (
-                view.state == "phone_confirmed"
-                and previous_state != "phone_confirmed"
-            ):
-                try:
-                    allow_btn.focus_set()
-                except Exception:
-                    pass
-
-        def _schedule_tick() -> None:
-            if session_state["closed"]:
-                return
-            try:
-                session_state["after_id"] = root.after(300, _tick)
+                self.tray.update_menu()
             except Exception:
                 pass
-
-        def _tick() -> None:
-            session_state["after_id"] = None
-            if session_state["closed"]:
-                return
-            sid = session_state["session_id"]
-            if not sid or session_state["terminal"]:
-                return
-            try:
-                status = session_status_local(str(sid))
-            except PairingClientError as exc:
-                status_var.set(f"Pairing status error: {exc}")
-                detail_var.set("Start a new pairing session.")
-                session_state["terminal"] = True
-                allow_btn.configure(state="disabled")
-                deny_btn.configure(state="disabled")
-                start_btn.configure(state="normal", text="Restart Session")
-                cancel_btn.configure(text="Close")
-                return
-            view = session_view(status)
-            _apply_view(view)
-            if view.terminal:
-                if view.state == "consumed":
-                    try:
-                        cancel_btn.focus_set()
-                    except Exception:
-                        pass
-                elif (
-                    view.state == "expired"
-                    and not session_state["closed"]
-                    and should_auto_renew_session(
-                        view.state,
-                        auto_renews_used=int(
-                            session_state["auto_renews"] or 0
-                        ),
-                        max_auto_renews=1,
-                    )
-                ):
-                    session_state["auto_renews"] = (
-                        int(session_state["auto_renews"] or 0) + 1
-                    )
-                    start_session(auto=True)
-                return
-            _schedule_tick()
-
-        def start_session(*, auto: bool = False) -> None:
-            if session_state["closed"]:
-                return
-            if session_state["after_id"] is not None:
-                try:
-                    root.after_cancel(session_state["after_id"])
-                except Exception:
-                    pass
-                session_state["after_id"] = None
-            role = role_var.get().strip().lower()
-            if role not in ("guest", "owner"):
-                role = "guest"
-            try:
-                started = start_pairing_local(name_hint="", role=role)
-            except Exception:
-                self.logger.exception("Failed to start pairing session")
-                status_var.set("Could not start pairing.")
-                detail_var.set(
-                    "The Host API Server did not start. Check the error "
-                    "dialog or logs, then open Pair New Device... again."
-                )
-                return
-            session_state["session_id"] = started.get("session_id")
-            session_state["role"] = role
-            session_state["terminal"] = False
-            if not auto:
-                session_state["auto_renews"] = 0
-            initial_status = {
-                "state": "created",
-                "role": started.get("role", role),
-                "device_name": "",
-                "platform": "",
-                "source_ip": "",
-                "code": None,
-                "phone_confirmed": False,
-                "expires_in": started.get("expires_in", 0),
-            }
-            _apply_view(session_view(initial_status))
-            if auto:
-                detail_var.set(
-                    "Session expired - a new pairing session was started. "
-                    "Re-enter the address on the phone."
-                )
-            _schedule_tick()
-
-        def allow_session() -> None:
-            sid = session_state["session_id"]
-            last_view = session_state["last_view"]
-            if (
-                not sid
-                or session_state["terminal"]
-                or last_view is None
-                or not getattr(last_view, "allow_enabled", False)
-            ):
-                return
-            try:
-                updated = decide_session_local(str(sid), True)
-            except PairingClientError as exc:
-                detail_var.set(f"Could not approve: {exc}")
-                return
-            _apply_view(session_view(updated))
-            if not session_state["terminal"]:
-                _schedule_tick()
-
-        def deny_session() -> None:
-            sid = session_state["session_id"]
-            if not sid or session_state["terminal"]:
-                return
-            try:
-                updated = decide_session_local(str(sid), False)
-            except PairingClientError:
-                cancel_session_local(str(sid))
-                updated = None
-            _apply_view(session_view(updated))
-
-        def close_dialog() -> None:
-            if session_state["closed"]:
-                return
-            session_state["closed"] = True
-            after_id = session_state["after_id"]
-            if after_id is not None:
-                try:
-                    root.after_cancel(after_id)
-                except Exception:
-                    pass
-                session_state["after_id"] = None
-            sid = session_state["session_id"]
-            last_state = str(session_state["last_state"] or "")
-            if sid and last_state in CANCELABLE_SESSION_STATES:
-                try:
-                    cancel_session_local(str(sid))
-                except Exception:
-                    self.logger.debug(
-                        "Could not cancel pairing session", exc_info=True
-                    )
-            # Approved or terminal sessions are left untouched: closing this
-            # window must never deny an approved phone, and terminal sessions
-            # cannot be completed anyway.
-            session_state["session_id"] = None
-            try:
-                root.destroy()
-            except Exception:
-                pass
-
-        def on_return(event=None) -> None:
-            last_view = session_state["last_view"]
-            if last_view is not None and getattr(
-                last_view, "allow_enabled", False
-            ):
-                allow_session()
-
-        start_btn = ttk.Button(
-            btn_frame, text="Restart Session", command=start_session, width=16
-        )
-        start_btn.pack(side=tk.LEFT)
-        allow_btn = ttk.Button(
-            btn_frame,
-            text="Allow",
-            command=allow_session,
-            width=10,
-            state="disabled",
-        )
-        allow_btn.pack(side=tk.LEFT, padx=(6, 0))
-        deny_btn = ttk.Button(
-            btn_frame,
-            text="Deny",
-            command=deny_session,
-            width=10,
-            state="disabled",
-        )
-        deny_btn.pack(side=tk.LEFT, padx=(6, 0))
-        cancel_btn = ttk.Button(
-            btn_frame, text="Close", command=close_dialog, width=10
-        )
-        cancel_btn.pack(side=tk.RIGHT)
-
-        root.protocol("WM_DELETE_WINDOW", close_dialog)
-        root.bind("<Escape>", lambda e: close_dialog())
-        root.bind("<Return>", on_return)
+            return False
+        self._pairing_mode_preset = preset
+        self.logger.info("Pairing mode enabled (ttl=%s)", ttl_seconds)
         try:
-            endpoint_entry.focus_set()
-            endpoint_entry.select_range(0, tk.END)
+            self.tray.update_menu()
+        except Exception:
+            pass
+        return True
+
+    def _set_pairing_mode_disabled(self) -> None:
+        try:
+            pairing_ui.set_pairing_mode_local(False)
+        except Exception:
+            self.logger.exception("Could not disable pairing mode")
+        self._pairing_mode_preset = None
+        self.logger.info("Pairing mode disabled")
+        try:
+            self.tray.update_menu()
         except Exception:
             pass
 
-        def _auto_start_or_adopt() -> None:
+    def _set_pairing_allow_owner(self, allowed: bool) -> None:
+        try:
+            pairing_ui.set_pairing_mode_allow_owner_local(bool(allowed))
+        except Exception:
+            self.logger.exception(
+                "Could not update pairing mode allow_owner"
+            )
+        try:
+            self.tray.update_menu()
+        except Exception:
+            pass
+
+    def _get_pairing_mode_for_tray(self) -> dict:
+        try:
+            status = pairing_ui.pairing_mode_status_local()
+        except Exception:
+            self.logger.debug(
+                "Could not read pairing mode status for tray", exc_info=True
+            )
+            status = {
+                "enabled": False,
+                "expires_at": None,
+                "expires_in": 0,
+                "indefinite": False,
+                "pending_requests": 0,
+                "allow_owner": False,
+            }
+        if not isinstance(status, dict):
+            status = {"enabled": False}
+        result = dict(status)
+        result["preset"] = (
+            getattr(self, "_pairing_mode_preset", None)
+            if result.get("enabled")
+            else None
+        )
+        return result
+
+    def _get_pairing_endpoints(self) -> list:
+        try:
+            if not self.host.is_running:
+                return []
+            return pairing_ui.enumerate_host_endpoint_rows(
+                self.host.host, self.host.port
+            )
+        except Exception:
+            self.logger.exception("Failed to enumerate host endpoints")
+            return []
+
+    def _on_pairing_window_closed(self, turn_off: bool) -> None:
+        self._pairing_mode_window = None
+        if turn_off:
+            self._set_pairing_mode_disabled()
+        self._pairing_ui_dirty = True
+
+    def _on_pairing_popup_closed(self, session_id: str) -> None:
+        current = getattr(self, "_pairing_popup_session_id", None)
+        if current is None or str(current) == str(session_id):
+            self._pairing_request_popup = None
+            self._pairing_popup_session_id = None
+            self._pairing_ui_dirty = True
+
+    def _open_pairing_mode_window_on_main(self) -> None:
+        existing = getattr(self, "_pairing_mode_window", None)
+        if existing is not None:
             try:
-                live = current_session_local()
-            except PairingClientError as exc:
-                self.logger.debug(
-                    "Could not query live pairing session: %s", exc
+                if existing.is_open:
+                    existing.focus()
+                    return
+            except Exception:
+                pass
+            self._pairing_mode_window = None
+
+        was_off = True
+        try:
+            status = pairing_ui.pairing_mode_status_local()
+            if isinstance(status, dict):
+                was_off = not bool(status.get("enabled"))
+        except Exception:
+            self.logger.debug(
+                "Could not read pairing mode status", exc_info=True
+            )
+            was_off = True
+
+        turn_off_on_close = False
+        if was_off:
+            if self._ensure_hosting_for_pairing():
+                try:
+                    pairing_ui.set_pairing_mode_local(
+                        True, ttl_seconds=900
+                    )
+                    self._pairing_mode_preset = "15m"
+                    self.logger.info("Pairing mode enabled (ttl=%s)", 900)
+                    turn_off_on_close = True
+                    try:
+                        self.tray.update_menu()
+                    except Exception:
+                        pass
+                except Exception:
+                    self.logger.exception(
+                        "Could not enable pairing mode from window"
+                    )
+            else:
+                self.logger.warning(
+                    "Pairing mode not enabled: Host API Server did not start"
                 )
-                live = None
+                try:
+                    self.tray.update_menu()
+                except Exception:
+                    pass
+
+        try:
+            window = PairingModeWindow(
+                get_mode_status=pairing_ui.pairing_mode_status_local,
+                list_requests=pairing_ui.list_live_sessions_local,
+                decide=pairing_ui.decide_session_local,
+                cancel=pairing_ui.cancel_session_local,
+                enable_mode=lambda ttl: self._set_pairing_mode_enabled(
+                    ttl, preset_for_ttl(ttl)
+                ),
+                disable_mode=self._set_pairing_mode_disabled,
+                set_allow_owner=self._set_pairing_allow_owner,
+                get_endpoints=self._get_pairing_endpoints,
+                copy_text=self._copy_to_clipboard,
+                on_close=self._on_pairing_window_closed,
+            )
+            self._pairing_mode_window = window
+            window.show(turn_off_on_close=turn_off_on_close)
+        except Exception:
+            self.logger.exception("Failed to open Pairing Mode window")
+            self._pairing_mode_window = None
+
+    def _open_pairing_request_popup_on_main(self, session_id: str) -> None:
+        sid = str(session_id or "")
+        if not sid:
+            return
+        try:
+            popup = PairingRequestPopup(
+                sid,
+                get_status=pairing_ui.session_status_local,
+                decide=pairing_ui.decide_session_local,
+                cancel=pairing_ui.cancel_session_local,
+                on_closed=self._on_pairing_popup_closed,
+            )
+            self._pairing_request_popup = popup
+            self._pairing_popup_session_id = sid
+            popup.show()
+        except Exception:
+            self.logger.exception("Failed to open pairing request popup")
+            self._pairing_request_popup = None
+            self._pairing_popup_session_id = None
+            self._collect_tk_garbage()
+
+    def _pairing_ui_active(self) -> bool:
+        event = getattr(self, "_pairing_window_requested", None)
+        if event is not None:
+            try:
+                if event.is_set():
+                    return True
+            except Exception:
+                pass
+        if getattr(self, "_pairing_mode_window", None) is not None:
+            return True
+        if getattr(self, "_pairing_request_popup", None) is not None:
+            return True
+        return False
+
+    def _pairing_mode_is_enabled(self) -> bool:
+        try:
+            status = pairing_ui.pairing_mode_status_local()
+            return bool(
+                isinstance(status, dict) and status.get("enabled")
+            )
+        except Exception:
+            return False
+
+    def _pump_pairing_ui(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return
+        event = getattr(self, "_pairing_window_requested", None)
+        if event is not None:
+            try:
+                requested = event.is_set()
+            except Exception:
+                requested = False
+            if requested:
+                try:
+                    event.clear()
+                except Exception:
+                    pass
+                try:
+                    self._open_pairing_mode_window_on_main()
+                except Exception:
+                    self.logger.exception(
+                        "Failed to open Pairing Mode window"
+                    )
+
+        window = getattr(self, "_pairing_mode_window", None)
+        if window is not None:
+            try:
+                window.pump_once()
+            except Exception:
+                self.logger.exception("Pairing Mode window update failed")
+                try:
+                    window.close()
+                except Exception:
+                    pass
+                self._pairing_mode_window = None
+                self._pairing_ui_dirty = True
+            else:
+                try:
+                    open_now = bool(window.is_open)
+                except Exception:
+                    open_now = False
+                if not open_now:
+                    if getattr(self, "_pairing_mode_window", None) is window:
+                        self._pairing_mode_window = None
+                    self._pairing_ui_dirty = True
+
+        popup = getattr(self, "_pairing_request_popup", None)
+        if popup is not None:
+            try:
+                popup.pump_once()
             except Exception:
                 self.logger.exception(
-                    "Could not query live pairing session"
+                    "Pairing request popup update failed"
                 )
-                live = None
-            if live and live.get("state") in (
-                "created",
-                "claimed",
-                "phone_confirmed",
-                "approved",
-            ):
-                session_state["session_id"] = live.get("session_id")
-                role = str(live.get("role") or role_var.get() or "guest")
-                session_state["role"] = role
-                if role in ("guest", "owner"):
-                    role_var.set(role)
-                session_state["terminal"] = False
-                _apply_view(session_view(live))
-                _schedule_tick()
-                return
-            start_session()
+                try:
+                    popup.close()
+                except Exception:
+                    pass
+                if getattr(self, "_pairing_request_popup", None) is popup:
+                    self._pairing_request_popup = None
+                    self._pairing_popup_session_id = None
+                self._pairing_ui_dirty = True
+            else:
+                try:
+                    open_now = bool(popup.is_open)
+                except Exception:
+                    open_now = False
+                if not open_now:
+                    if getattr(self, "_pairing_request_popup", None) is popup:
+                        self._pairing_request_popup = None
+                        self._pairing_popup_session_id = None
+                    self._pairing_ui_dirty = True
 
-        _auto_start_or_adopt()
-        root.mainloop()
-
-        if result["copied"]:
-            self.logger.info(
-                "Pairing details copied to clipboard (token never logged)"
+        seen = getattr(self, "_pairing_popup_seen", None)
+        if not isinstance(seen, set):
+            seen = set()
+            self._pairing_popup_seen = seen
+        live_sessions = None
+        try:
+            live_sessions = pairing_ui.list_live_sessions_local()
+        except Exception:
+            self.logger.debug(
+                "Could not list live pairing sessions", exc_info=True
             )
+            live_sessions = None
+        if live_sessions is not None:
+            live_ids = {
+                str(item.get("session_id") or "")
+                for item in live_sessions
+                if isinstance(item, dict)
+            }
+            live_ids.discard("")
+            seen.intersection_update(live_ids)
+
+        if getattr(self, "_pairing_request_popup", None) is None:
+            try:
+                status = pairing_ui.pairing_mode_status_local()
+            except Exception:
+                status = {}
+            mode_enabled = bool(
+                isinstance(status, dict) and status.get("enabled")
+            )
+            live_for_policy = (
+                live_sessions if live_sessions is not None else []
+            )
+            try:
+                candidate = pairing_ui.should_show_request_popup(
+                    mode_enabled, live_for_policy, seen
+                )
+            except Exception:
+                self.logger.debug(
+                    "Could not evaluate pairing popup policy",
+                    exc_info=True,
+                )
+                candidate = None
+            if candidate:
+                sid = str(candidate.get("session_id") or "")
+                if sid:
+                    seen.add(sid)
+                    try:
+                        self._open_pairing_request_popup_on_main(sid)
+                    except Exception:
+                        self.logger.exception(
+                            "Failed to open pairing request popup"
+                        )
+
+        if getattr(self, "_pairing_ui_dirty", False):
+            self._pairing_ui_dirty = False
+            self._collect_tk_garbage()
+
+    def _close_pairing_ui(self) -> None:
+        popup = getattr(self, "_pairing_request_popup", None)
+        if popup is not None:
+            self._pairing_request_popup = None
+            self._pairing_popup_session_id = None
+            try:
+                popup.close(notify=False)
+            except TypeError:
+                try:
+                    popup.close()
+                except Exception:
+                    self.logger.exception(
+                        "Failed to close pairing request popup"
+                    )
+            except Exception:
+                self.logger.exception(
+                    "Failed to close pairing request popup"
+                )
+        window = getattr(self, "_pairing_mode_window", None)
+        if window is not None:
+            self._pairing_mode_window = None
+            try:
+                window.close(notify=False)
+            except TypeError:
+                try:
+                    window.close()
+                except Exception:
+                    self.logger.exception(
+                        "Failed to close Pairing Mode window"
+                    )
+            except Exception:
+                self.logger.exception(
+                    "Failed to close Pairing Mode window"
+                )
+        event = getattr(self, "_pairing_window_requested", None)
+        if event is not None:
+            try:
+                event.clear()
+            except Exception:
+                pass
+        self._pairing_ui_dirty = False
 
     def _show_pairing_error_dialog(
         self, title: str, heading: str, body: str
@@ -5673,7 +5573,7 @@ class Application:
 
         root = tk.Tk()
         root.title("Connect to Host")
-        root.geometry("540x520")
+        root.geometry("540x620")
         root.attributes("-topmost", True)
         root.resizable(True, False)
 
@@ -5733,6 +5633,25 @@ class Application:
         ttk.Entry(grid, textvariable=device_var).grid(
             row=3, column=1, sticky=tk.EW, padx=(8, 0), pady=2
         )
+
+        role_frame = ttk.Frame(form_frame)
+        role_frame.pack(anchor=tk.W, pady=(6, 0))
+        ttk.Label(role_frame, text="This device will be:").pack(
+            anchor=tk.W
+        )
+        requested_role_var = tk.StringVar(value="guest")
+        ttk.Radiobutton(
+            role_frame,
+            text="Guest - transcription only",
+            variable=requested_role_var,
+            value="guest",
+        ).pack(anchor=tk.W)
+        ttk.Radiobutton(
+            role_frame,
+            text="Owner device - PC output",
+            variable=requested_role_var,
+            value="owner",
+        ).pack(anchor=tk.W)
 
         ttk.Label(
             form_frame,
@@ -5894,10 +5813,16 @@ class Application:
                 err_var.set("Alternate URL/IP is not valid.")
                 return
             device_name = device_text or default_device
+            requested_role = (
+                (requested_role_var.get() or "guest").strip().lower()
+            )
+            if requested_role not in ("guest", "owner"):
+                requested_role = "guest"
             form = {
                 "host": host_text,
                 "port": port_value,
                 "device_name": device_name,
+                "role": requested_role,
                 "alternates": alternates,
             }
             ui["form"] = form
@@ -5917,6 +5842,7 @@ class Application:
                             host=candidate,
                             port=port_value,
                             device_name=device_name,
+                            role=requested_role,
                         )
                     except PairingClientError as exc:
                         errors.append(f"{candidate}: {exc}")
@@ -9529,11 +9455,22 @@ class Application:
             next_housekeeping = time.monotonic() + 30.0
             next_gc_collect = time.monotonic() + 5.0
             while self._running:
-                time.sleep(0.05 if self._floating_visible or getattr(self, "_settings_dialog", None) else 0.5)
+                if (
+                    getattr(self, "_floating_visible", False)
+                    or getattr(self, "_settings_dialog", None)
+                    or self._pairing_ui_active()
+                ):
+                    loop_sleep = 0.05
+                elif self._pairing_mode_is_enabled():
+                    loop_sleep = 0.25
+                else:
+                    loop_sleep = 0.5
+                time.sleep(loop_sleep)
 
                 # Process queued tkinter dialogs (must run on main thread)
                 self._process_dialog_queue()
                 self._pump_settings_dialog()
+                self._pump_pairing_ui()
 
                 # Pump the floating island's Tk event loop (it has no
                 # mainloop() of its own -- without this, its after()
@@ -9565,6 +9502,16 @@ class Application:
                     next_housekeeping = time.monotonic() + 30.0
                     self._check_auto_unload()
                     self._refresh_microphones_if_changed()
+                    try:
+                        if (
+                            self._pairing_mode_is_enabled()
+                            or self._pairing_ui_active()
+                        ):
+                            self.tray.update_menu()
+                    except Exception:
+                        self.logger.debug(
+                            "Tray menu refresh for pairing mode failed"
+                        )
 
         except KeyboardInterrupt:
             self.shutdown()
@@ -9572,6 +9519,7 @@ class Application:
             # Tk destruction stays on its creator thread even when Quit came
             # from a pystray callback. No timeout is needed to free the app loop.
             self._close_settings_dialog()
+            self._close_pairing_ui()
             self._collect_tk_garbage()
 
     def shutdown(self) -> None:

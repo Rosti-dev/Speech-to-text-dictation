@@ -23,6 +23,7 @@ Two run modes are supported:
      - **admin** (loopback only, plain HTTP, default ``127.0.0.1:9001``):
        pairing session control (``POST /pair/start``,
        ``GET /pair/session/{id}``, ``POST /pair/session/{id}/decision``),
+       pairing mode control (``GET /pair/mode``, ``POST /pair/mode``),
        ``/pair/devices`` (GET, PATCH, DELETE) and ``/model/switch`` are
        mounted. Only the desktop tray and tools on the host machine can
        reach it.
@@ -40,11 +41,19 @@ model. Models are only loaded on the first transcription request.
 
 Pairing flow (pairing v3, matching code + host Allow):
     1. Host user picks Guest/Owner and clicks "Pair New Device"; the host
-       calls admin ``POST /pair/start`` (state ``created``).
+       calls admin ``POST /pair/start`` (state ``created``). Alternatively the
+       host can turn on time-limited **pairing mode** via admin
+       ``POST /pair/mode`` (bounded TTL, optional ``allow_owner``).
     2. Phone calls public ``POST /pair/begin`` over HTTPS with its ephemeral
-       P-256 key + nonce; gets ``session_id``, ``claim_token``, host nonce and
-       ephemeral key; both sides derive the same ``XXXX-XXXX-XXXX`` code from
-       the ECDH material plus the host certificate SPKI.
+       P-256 key + nonce (and optional ``role`` ``guest``/``owner``); gets
+       ``session_id``, ``claim_token``, host nonce and ephemeral key; both
+       sides derive the same ``XXXX-XXXX-XXXX`` code from the ECDH material
+       plus the host certificate SPKI. With a host-origin ``created`` session
+       the phone claims it (host role wins). Without one: pairing mode off or
+       expired -> 409 ``pair_mode_off`` and nothing is created; mode on ->
+       a phone-origin request (up to 4 pending, 429 ``pair_busy`` beyond);
+       ``owner`` requests need ``allow_owner`` else 403
+       ``pair_role_not_allowed``.
     3. Phone user taps "Codes match" -> first ``POST /pair/complete`` poll
        marks phone-confirmed; host operator clicks Allow ->
        ``POST /pair/session/{id}/decision``; the next poll returns the token.
@@ -53,9 +62,9 @@ Pairing flow (pairing v3, matching code + host Allow):
        15 minutes.
 
 The hidden legacy PIN fallback on ``POST /pair/complete`` is accepted only
-while the shared session is still ``created`` (never claimed) so a PIN can
-never bypass the host Allow gate. Session ids, PINs, claim tokens and codes
-are never logged.
+while the shared host-origin session is still ``created`` (never claimed) so
+a PIN can never bypass the host Allow gate. Session ids, PINs, claim tokens
+and codes are never logged.
 
 Standalone combined app: ``run.py --api`` serves both routers on one HTTPS
 port; admin routes remain protected by ``_is_admin_request`` (loopback or
@@ -1949,6 +1958,21 @@ class PairStartResponse(BaseModel):
     role: str = "guest"
 
 
+class PairModeRequest(BaseModel):
+    enabled: bool
+    ttl_seconds: Optional[int] = None
+    allow_owner: Optional[bool] = None
+
+
+class PairModeResponse(BaseModel):
+    enabled: bool
+    expires_at: Optional[float] = None
+    expires_in: Optional[int] = None
+    indefinite: bool
+    pending_requests: int
+    allow_owner: bool
+
+
 class PairCompleteRequest(BaseModel):
     session_id: Optional[str] = None
     pin: str
@@ -3043,15 +3067,21 @@ async def cancel_asr_job(
 # ---------------------------------------------------------------------------
 #
 # Security model (pairing v3):
-#   * ``/pair/start``, ``/pair/session/{id}`` and ``/pair/session/{id}/decision``
-#     are on ``admin_router`` only (loopback or API_KEY bearer). A remote LAN
-#     client cannot start sessions, read session state/codes, or Allow/Deny.
+#   * ``/pair/start``, ``/pair/mode``, ``/pair/session/{id}`` and
+#     ``/pair/session/{id}/decision`` are on ``admin_router`` only (loopback
+#     or API_KEY bearer). A remote LAN client cannot start sessions, toggle
+#     pairing mode, read session state/codes, or Allow/Deny.
 #   * ``/pair/begin`` and ``/pair/complete`` are public over HTTPS. The SAS
 #     flow binds one claim, requires the phone to confirm first and the host
-#     operator to Allow before minting; no token before both. The legacy PIN
+#     operator to Allow before minting; no token before both. With a
+#     host-origin ``created`` session the phone claims it (host role wins);
+#     otherwise ``/pair/begin`` only creates a phone-origin request while
+#     pairing mode is enabled (structured 409 ``pair_mode_off`` when off or
+#     expired, 403 ``pair_role_not_allowed`` for disallowed ``owner``
+#     requests, 429 ``pair_busy`` above the pending cap). The legacy PIN
 #     fallback in ``/pair/complete`` is accepted only while the shared
-#     session is still in state ``created`` (never claimed), so a PIN can
-#     never bypass the host Allow gate.
+#     host-origin session is still in state ``created`` (never claimed), so
+#     a PIN can never bypass the host Allow gate.
 #   * ``GET /pair/me`` requires a paired-device bearer; it confirms the
 #     device and returns its role/scopes. API_KEY/loopback callers get 403
 #     ``device_token_required``.
@@ -3252,14 +3282,92 @@ async def pair_start(
     return PairStartResponse(**result)
 
 
+@admin_router.get("/pair/mode", response_model=PairModeResponse)
+async def get_pair_mode(
+    http_request: Request,
+    authorization: Optional[str] = Header(None),
+) -> PairModeResponse:
+    """Return host pairing-mode status (admin-only)."""
+    client_host = (
+        http_request.client.host if http_request and http_request.client else None
+    )
+    if not _is_admin_request(authorization=authorization, client_host=client_host):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Pairing mode can only be managed by the host. Open the "
+                "desktop tray and toggle Pairing mode, or present the API_KEY."
+            ),
+        )
+    return PairModeResponse(**get_pairing().pairing_mode_status())
+
+
+@admin_router.post("/pair/mode", response_model=PairModeResponse)
+async def set_pair_mode(
+    http_request: Request,
+    body: PairModeRequest,
+    authorization: Optional[str] = Header(None),
+) -> PairModeResponse:
+    """Enable or disable host pairing mode (admin-only).
+
+    ``enabled=true`` turns phone-initiated pairing on for ``ttl_seconds``
+    (``null``/``0`` = indefinite, max 7200) and optionally toggles
+    ``allow_owner``. ``enabled=false`` turns mode off (cancelling pending
+    phone-origin requests, never host-origin ones) and optionally updates
+    ``allow_owner`` for the next enable. Never reachable on the public LAN
+    surface.
+    """
+    client_host = (
+        http_request.client.host if http_request and http_request.client else None
+    )
+    if not _is_admin_request(authorization=authorization, client_host=client_host):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Pairing mode can only be managed by the host. Open the "
+                "desktop tray and toggle Pairing mode, or present the API_KEY."
+            ),
+        )
+    manager = get_pairing()
+    try:
+        if body.enabled:
+            status = manager.enable_pairing_mode(
+                ttl_seconds=(
+                    body.ttl_seconds
+                    if body.ttl_seconds not in (None, 0)
+                    else None
+                ),
+                allow_owner=body.allow_owner,
+            )
+        else:
+            status = manager.disable_pairing_mode()
+            if body.allow_owner is not None:
+                status = manager.set_pairing_mode_allow_owner(
+                    bool(body.allow_owner)
+                )
+    except PairingProtocolError as exc:
+        raise _http_from_pairing_error(exc) from exc
+    logger.info(
+        "Pairing mode changed via admin API (enabled=%s, allow_owner=%s, pending=%s)",
+        bool(status.get("enabled")),
+        bool(status.get("allow_owner")),
+        int(status.get("pending_requests") or 0),
+    )
+    return PairModeResponse(**status)
+
+
 @public_router.post("/pair/begin")
 async def pair_begin(http_request: Request):
     """Bind a phone's ECDH claim to the active pairing session (public).
 
     Request JSON: ``{device_name, platform, phone_nonce, phone_eph_pub}``
-    where nonces/keys are canonical unpadded base64url. Body is parsed
-    manually so malformed input yields structured 400 ``pair_invalid_claim``
-    instead of FastAPI's 422.
+    plus an optional ``role`` (``guest`` default or ``owner``); nonces/keys
+    are canonical unpadded base64url. Body is parsed manually so malformed
+    input yields structured 400 ``pair_invalid_claim`` instead of FastAPI's
+    422. Without a host-origin ``created`` session this only creates a
+    phone-origin request while the host has pairing mode enabled; otherwise
+    the structured error is 409 ``pair_mode_off`` (plus 403
+    ``pair_role_not_allowed`` / 429 ``pair_busy`` where applicable).
     """
     client_host = (
         http_request.client.host if http_request and http_request.client else None
@@ -3273,6 +3381,7 @@ async def pair_begin(http_request: Request):
             phone_nonce_b64=body.get("phone_nonce"),
             phone_eph_pub_b64=body.get("phone_eph_pub"),
             source_ip=client_host or "",
+            role=body.get("role"),
         )
     except PairingProtocolError as exc:
         raise _http_from_pairing_error(exc) from exc

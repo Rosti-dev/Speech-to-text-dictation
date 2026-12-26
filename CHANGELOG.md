@@ -4,6 +4,7 @@
 
 ### Added
 
+- Host **Pairing mode** for device pairing: in-memory, off at app start, never persisted, with tray submenu durations (5/15/60 minutes or until turned off), a modeless Pair New Device window, and admin `GET`/`POST /pair/mode`. Clients now request their own role (`guest`/`owner`) in `POST /pair/begin`; owner requests are gated by the host's **Allow Owner (PC output) requests** (`allow_owner`) setting. New pairing errors: `pair_mode_off` (409), `pair_role_not_allowed` (403), `pair_busy` (429, 4 pending requests), invalid role (400). A topmost **Pairing request** popup shows device, wanted role, matching code and Allow/Deny; closing it denies a pending request. Fixed the pairing role bug so the SAS code and stored device role follow the role granted by the host.
 - Native macOS (Apple Silicon, macOS 12+) desktop support: `install_macos.sh` (creates `~/Applications/VoxNote.app`), `start.command`, `requirements-macos.txt` (Qwen via transformers by default, optional experimental NeMo/Parakeet), a macOS source zip in `scripts/build_release.py`, a manual `macos-smoke` GitHub Actions workflow, and Darwin test isolation in `tests/conftest.py`.
 
 ## [1.0.0] - 2026-12-17

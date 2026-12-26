@@ -388,14 +388,22 @@ def test_archive_open_folder_uses_platform_open_path(monkeypatch, tmp_path):
 
 def test_main_uses_platform_monospace_font_for_pairing_codes():
     source = Path(main_module.__file__).read_text(encoding="utf-8")
+    ui_source = (
+        Path(main_module.__file__).parent / "pairing_mode_ui.py"
+    ).read_text(encoding="utf-8")
     assert '"Consolas"' not in source
-    assert source.count('font=(default_monospace_font(), 24, "bold")') == 2
+    assert '"Consolas"' not in ui_source
+    # The desktop "Connect to Host" dialog still renders its code in
+    # main.py; the host window + request popup live in pairing_mode_ui.py.
+    assert source.count('font=(default_monospace_font(), 24, "bold")') == 1
     assert (
         source.count(
             "from src.platform_support import default_monospace_font"
         )
-        == 2
+        == 1
     )
+    assert ui_source.count("default_monospace_font()") == 2
+    assert ui_source.count(', 24, "bold")') == 2
 
 
 # ---------------------------------------------------------------------------

@@ -73,6 +73,44 @@ COMPLETE_POLL_TIMEOUT_SECONDS = 130.0
 CANCELABLE_SESSION_STATES = frozenset(
     {"created", "claimed", "phone_confirmed"}
 )
+# Live request states that warrant a host popup when pairing mode is on.
+POPUP_REQUEST_STATES = frozenset({"claimed", "phone_confirmed"})
+
+
+def role_label(role: str) -> str:
+    """Return the human-readable role label used in host dialog copy."""
+    return (
+        "Owner (PC output)"
+        if str(role or "").strip().lower() == "owner"
+        else "Guest (transcription only)"
+    )
+
+
+def should_show_request_popup(
+    mode_enabled: bool,
+    live_requests: list[dict],
+    seen_ids: set[str],
+) -> Optional[dict]:
+    """Return the oldest unseen phone request that should open a popup.
+
+    ``live_requests`` is expected in oldest-first order (as returned by
+    :func:`list_live_sessions_local`). Only ``claimed`` and
+    ``phone_confirmed`` requests are eligible; nothing is shown while pairing
+    mode is off, and already-seen session ids are skipped.
+    """
+    if not mode_enabled:
+        return None
+    for request in live_requests or []:
+        if not isinstance(request, dict):
+            continue
+        state = str(request.get("state") or "").strip().lower()
+        if state not in POPUP_REQUEST_STATES:
+            continue
+        session_id = str(request.get("session_id") or "")
+        if not session_id or session_id in seen_ids:
+            continue
+        return request
+    return None
 
 
 def can_cancel_session(state: str) -> bool:
@@ -246,6 +284,58 @@ def cancel_session_local(session_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def pairing_mode_status_local() -> Dict[str, Any]:
+    """In-process lookup of host pairing-mode status."""
+    from src.api_server import get_pairing
+
+    try:
+        return get_pairing().pairing_mode_status()
+    except PairingProtocolError as exc:
+        raise _wrap_protocol_error(exc) from exc
+
+
+def set_pairing_mode_local(
+    enabled: bool,
+    ttl_seconds: Optional[int] = None,
+    allow_owner: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """In-process enable/disable of host pairing mode."""
+    from src.api_server import get_pairing
+
+    manager = get_pairing()
+    try:
+        if enabled:
+            return manager.enable_pairing_mode(
+                ttl_seconds=ttl_seconds, allow_owner=allow_owner
+            )
+        status = manager.disable_pairing_mode()
+        if allow_owner is not None:
+            status = manager.set_pairing_mode_allow_owner(bool(allow_owner))
+        return status
+    except PairingProtocolError as exc:
+        raise _wrap_protocol_error(exc) from exc
+
+
+def set_pairing_mode_allow_owner_local(value: bool) -> Dict[str, Any]:
+    """In-process toggle of whether phone-origin ``owner`` requests are allowed."""
+    from src.api_server import get_pairing
+
+    try:
+        return get_pairing().set_pairing_mode_allow_owner(bool(value))
+    except PairingProtocolError as exc:
+        raise _wrap_protocol_error(exc) from exc
+
+
+def list_live_sessions_local() -> list[Dict[str, Any]]:
+    """In-process list of all live sessions (oldest first, with origin)."""
+    from src.api_server import get_pairing
+
+    try:
+        return get_pairing().list_live_sessions()
+    except PairingProtocolError as exc:
+        raise _wrap_protocol_error(exc) from exc
+
+
 def session_view(status: Optional[Dict[str, Any]]) -> SessionView:
     """Turn a ``/pair/session`` status dict into display state.
 
@@ -287,14 +377,19 @@ def session_view(status: Optional[Dict[str, Any]]) -> SessionView:
     terminal_states = {"consumed", "denied", "expired", "cancelled"}
     terminal = state in terminal_states or state == "missing"
 
-    role_label = "Owner (PC output)" if role == "owner" else "Guest (transcription only)"
+    label = role_label(role)
+    request_role_text = (
+        "Owner device (PC output)"
+        if role == "owner"
+        else "Guest (transcription only)"
+    )
     device_bits = " ".join(
         part for part in (device_name, f"({platform})" if platform else "") if part
     )
     claimed_detail = (
-        f"{device_bits or 'A device'} is requesting to pair"
+        f"{device_bits or 'A device'}"
         + (f" from {source_ip}" if source_ip else "")
-        + "."
+        + f" wants to pair as {request_role_text}."
     )
 
     if state == "created":
@@ -317,8 +412,8 @@ def session_view(status: Optional[Dict[str, Any]]) -> SessionView:
     elif state == "phone_confirmed":
         heading = "Codes match? Approve the device"
         detail = (
-            f"{claimed_detail} The phone confirmed the code. Click Allow to "
-            f"grant access ({role_label})."
+            f"{claimed_detail} On the phone tap 'Codes match'. The phone "
+            f"confirmed the code; click Allow here to grant access ({label})."
         )
         allow_enabled = bool(phone_confirmed)
         deny_enabled = True
@@ -334,7 +429,7 @@ def session_view(status: Optional[Dict[str, Any]]) -> SessionView:
         heading = "Device paired"
         detail = (
             f"{device_name or 'The device'} paired successfully "
-            f"({role_label})."
+            f"({label})."
         )
         allow_enabled = False
         deny_enabled = False
@@ -842,15 +937,20 @@ def begin_remote_pairing(
     device_name: str,
     timeout: float = PAIR_REQUEST_TIMEOUT_SECONDS,
     platform: str = "windows",
+    role: str = "guest",
 ) -> RemotePairingCandidate:
     """Start the matching-code pairing flow with a host over HTTPS.
 
     1. Connect (accepting the self-signed host cert only for this bootstrap,
        sending no credentials) and capture the peer certificate DER.
     2. Send ``POST /pair/begin`` with a fresh P-256 ephemeral key + 16-byte
-       nonce over the same TLS connection.
+       nonce over the same TLS connection, plus the requested ``role``
+       (``guest`` or ``owner``; anything else is sent as ``guest``).
     3. Validate the response (including ``host_id`` == observed cert SPKI
        hash) and compute the matching code locally from the observed cert.
+       The response ``role`` is authoritative (host-origin sessions keep the
+       host-created role regardless of the requested one) and is what SAS is
+       derived from.
     """
     try:
         base_url = normalize_https_base_url(host, port)
@@ -861,6 +961,11 @@ def begin_remote_pairing(
     platform_value = str(platform or "windows").strip().lower()
     if platform_value not in VALID_PLATFORMS:
         platform_value = "unknown"
+    role_value = (
+        role
+        if isinstance(role, str) and role in ("guest", "owner")
+        else "guest"
+    )
 
     private_key = ec.generate_private_key(ec.SECP256R1())
     phone_eph_pub_der = private_key.public_key().public_bytes(
@@ -886,6 +991,7 @@ def begin_remote_pairing(
             "platform": platform_value,
             "phone_nonce": phone_nonce_b64,
             "phone_eph_pub": phone_eph_pub_b64,
+            "role": role_value,
         }
         response = _send_json_on_connection(
             conn,
@@ -1217,6 +1323,7 @@ __all__ = [
     "CANCELABLE_SESSION_STATES",
     "COMPLETE_POLL_TIMEOUT_SECONDS",
     "POLL_INTERVAL_SECONDS",
+    "POPUP_REQUEST_STATES",
     "HostEndpointRow",
     "PairingClientError",
     "RemotePairingCandidate",
@@ -1230,9 +1337,15 @@ __all__ = [
     "current_session_local",
     "decide_session_local",
     "enumerate_host_endpoint_rows",
+    "list_live_sessions_local",
+    "pairing_mode_status_local",
+    "role_label",
     "session_status_local",
     "session_view",
+    "set_pairing_mode_allow_owner_local",
+    "set_pairing_mode_local",
     "should_auto_renew_session",
+    "should_show_request_popup",
     "start_pairing_local",
     "_build_pair_complete_url",
 ]

@@ -2083,6 +2083,7 @@ class TestSplitPortArchitecture:
             assert required in paths, f"public_app missing {required}"
         for forbidden in (
             "/pair/start",
+            "/pair/mode",
             "/pair/session/{session_id}",
             "/pair/session/{session_id}/decision",
             "/pair/devices",
@@ -2095,6 +2096,7 @@ class TestSplitPortArchitecture:
         paths = self._route_paths(api_server.admin_app)
         for required in (
             "/pair/start",
+            "/pair/mode",
             "/pair/session/{session_id}",
             "/pair/session/{session_id}/decision",
             "/pair/devices",
@@ -2122,6 +2124,7 @@ class TestSplitPortArchitecture:
             "/pair/complete",
             "/pair/me",
             "/pair/start",
+            "/pair/mode",
             "/pair/session/{session_id}",
             "/pair/session/{session_id}/decision",
             "/pair/devices",
@@ -2411,8 +2414,25 @@ def _assert_protocol_error(exc_info, status: int, code: str) -> None:
     assert exc_info.value.code == code, exc_info.value
 
 
+def _begin_claim(
+    manager: PairingManager,
+    payload: dict,
+    *,
+    source_ip: str = "",
+    role=None,
+) -> dict:
+    return manager.begin_pairing(
+        payload["device_name"],
+        payload["platform"],
+        payload["phone_nonce"],
+        payload["phone_eph_pub"],
+        source_ip=source_ip,
+        role=role,
+    )
+
+
 class TestSasStateMachine:
-    def test_begin_without_session_is_pair_no_session(
+    def test_begin_without_session_or_mode_is_pair_mode_off(
         self, tmp_path: Path
     ) -> None:
         m = _sas_manager(tmp_path)
@@ -2424,7 +2444,8 @@ class TestSasStateMachine:
                 payload["phone_nonce"],
                 payload["phone_eph_pub"],
             )
-        _assert_protocol_error(ei, 409, "pair_no_session")
+        _assert_protocol_error(ei, 409, "pair_mode_off")
+        assert m.list_live_sessions() == []
 
     def test_begin_binds_claim_and_computes_sas_code(
         self, manager: PairingManager
@@ -2558,7 +2579,9 @@ class TestSasStateMachine:
             )
         _assert_protocol_error(ei, 400, "pair_invalid_claim")
 
-    def test_begin_after_expiry_returns_410(self, tmp_path: Path) -> None:
+    def test_begin_after_expiry_returns_pair_mode_off(
+        self, tmp_path: Path
+    ) -> None:
         clock = _FakeClock()
         m = _sas_manager(tmp_path, ttl=10, clock=clock)
         m.start_pairing()
@@ -2571,7 +2594,7 @@ class TestSasStateMachine:
                 payload["phone_nonce"],
                 payload["phone_eph_pub"],
             )
-        _assert_protocol_error(ei, 410, "pair_expired")
+        _assert_protocol_error(ei, 409, "pair_mode_off")
 
     def test_complete_created_session_not_claimed(
         self, manager: PairingManager
@@ -3019,6 +3042,803 @@ class TestCancelAndCurrentSession:
         assert m.current_session() is None
 
 
+class TestPairingMode:
+    def test_mode_off_at_startup_and_status_shape(self, tmp_path: Path) -> None:
+        m = _sas_manager(tmp_path)
+        assert m.pairing_mode_status() == {
+            "enabled": False,
+            "expires_at": None,
+            "expires_in": 0,
+            "indefinite": False,
+            "pending_requests": 0,
+            "allow_owner": False,
+        }
+
+    def test_enable_timed_status_and_countdown(self, tmp_path: Path) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, clock=clock)
+        status = m.enable_pairing_mode(ttl_seconds=60)
+        assert status["enabled"] is True
+        assert status["expires_at"] == clock.now + 60
+        assert status["expires_in"] == 60
+        assert status["indefinite"] is False
+        assert status["allow_owner"] is False
+        assert status["pending_requests"] == 0
+        clock.advance(10)
+        status = m.pairing_mode_status()
+        assert status["enabled"] is True
+        assert status["expires_in"] == 50
+
+    def test_enable_indefinite_and_zero_ttl(self, tmp_path: Path) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, clock=clock)
+        status = m.enable_pairing_mode()
+        assert status["enabled"] is True
+        assert status["expires_at"] is None
+        assert status["expires_in"] is None
+        assert status["indefinite"] is True
+        clock.advance(10_000_000)
+        assert m.pairing_mode_status()["enabled"] is True
+
+        status = m.enable_pairing_mode(ttl_seconds=0)
+        assert status["enabled"] is True
+        assert status["expires_at"] is None
+        assert status["expires_in"] is None
+        assert status["indefinite"] is True
+
+    @pytest.mark.parametrize("bad_ttl", [7201, -1, "60", 1.5, True])
+    def test_enable_ttl_validation(self, tmp_path: Path, bad_ttl) -> None:
+        m = _sas_manager(tmp_path)
+        with pytest.raises(PairingProtocolError) as ei:
+            m.enable_pairing_mode(ttl_seconds=bad_ttl)
+        _assert_protocol_error(ei, 400, "pair_invalid_claim")
+        assert "ttl_seconds must be 1..7200 or null" in str(ei.value)
+        assert m.pairing_mode_status()["enabled"] is False
+
+    @pytest.mark.parametrize("good_ttl", [1, 7200])
+    def test_enable_ttl_bounds_accepted(self, tmp_path: Path, good_ttl) -> None:
+        m = _sas_manager(tmp_path)
+        status = m.enable_pairing_mode(ttl_seconds=good_ttl)
+        assert status["enabled"] is True
+        assert status["expires_in"] == good_ttl
+        assert status["indefinite"] is False
+
+    def test_enable_while_on_resets_duration_and_keeps_pending(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, clock=clock)
+        m.enable_pairing_mode(ttl_seconds=60, allow_owner=True)
+        payload, _, _ = _make_phone_claim(device_name="Pixel")
+        begun = _begin_claim(m, payload, source_ip="192.0.2.9")
+        clock.advance(30)
+        status = m.enable_pairing_mode(ttl_seconds=120)
+        assert status["enabled"] is True
+        assert status["expires_at"] == clock.now + 120
+        assert status["expires_in"] == 120
+        assert status["allow_owner"] is True
+        assert status["pending_requests"] == 1
+        assert m.get_session_status(begun["session_id"])["state"] == "claimed"
+
+    def test_allow_owner_toggle_persists_across_disable(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=60, allow_owner=False)
+        assert m.pairing_mode_status()["allow_owner"] is False
+        assert m.set_pairing_mode_allow_owner(True)["allow_owner"] is True
+        status = m.disable_pairing_mode()
+        assert status["enabled"] is False
+        assert status["allow_owner"] is True
+        # Re-enabling without allow_owner keeps the persisted flag.
+        assert m.enable_pairing_mode(ttl_seconds=60)["allow_owner"] is True
+        assert (
+            m.enable_pairing_mode(ttl_seconds=60, allow_owner=False)[
+                "allow_owner"
+            ]
+            is False
+        )
+
+    def test_mode_expiry_timed_and_status_after_expiry(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, clock=clock)
+        m.enable_pairing_mode(ttl_seconds=5, allow_owner=True)
+        clock.advance(5)
+        status = m.pairing_mode_status()
+        assert status["enabled"] is False
+        assert status["expires_at"] is None
+        assert status["expires_in"] == 0
+        assert status["indefinite"] is False
+        # allow_owner persists even after expiry.
+        assert status["allow_owner"] is True
+
+    def test_mode_logs_are_secret_free(
+        self, tmp_path: Path, caplog
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, clock=clock)
+        caplog.set_level(logging.INFO, logger="src.pairing")
+        m.enable_pairing_mode(ttl_seconds=60, allow_owner=True)
+        payload, _, _ = _make_phone_claim(device_name="Pixel")
+        begun = _begin_claim(m, payload, source_ip="192.0.2.9")
+        clock.advance(61)
+        m.pairing_mode_status()
+        m.enable_pairing_mode()
+        m.disable_pairing_mode()
+
+        text = "\n".join(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "src.pairing"
+        )
+        assert "Pairing mode enabled (ttl=60, allow_owner=True)" in text
+        assert "Pairing mode enabled (indefinite" in text
+        assert (
+            "Pairing request from device 'Pixel' "
+            "(android, role=guest, source=192.0.2.9)"
+        ) in text
+        assert "Pairing mode expired; pending requests cancelled" in text
+        assert "Pairing mode disabled" in text
+        assert begun["session_id"] not in text
+        assert begun["claim_token"] not in text
+
+    def test_begin_mode_off_is_pair_mode_off_and_creates_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        payload, _, _ = _make_phone_claim()
+        with pytest.raises(PairingProtocolError) as ei:
+            _begin_claim(m, payload, source_ip="192.0.2.9", role="guest")
+        _assert_protocol_error(ei, 409, "pair_mode_off")
+        assert m._sessions == {}
+        assert m.list_live_sessions() == []
+        assert m.current_session() is None
+        assert m.pairing_mode_status()["pending_requests"] == 0
+
+    # ---------------- host-origin (legacy /pair/start) flow ----------------
+
+    def test_host_origin_created_claim_works_with_mode_off_and_role_wins(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        started = m.start_pairing(role="owner")
+        assert m.pairing_mode_status()["enabled"] is False
+        payload, _, _ = _make_phone_claim(
+            device_name="Pixel 9", platform="android"
+        )
+        result = _begin_claim(
+            m, payload, source_ip="192.0.2.50", role="guest"
+        )
+        assert result["session_id"] == started["session_id"]
+        assert result["role"] == "owner"
+        status = m.get_session_status(started["session_id"])
+        assert status["state"] == "claimed"
+        assert status["role"] == "owner"
+        assert status["code"] == compute_sas_code(
+            started["session_id"],
+            "owner",
+            payload["phone_nonce"],
+            result["host_nonce"],
+            payload["phone_eph_pub"],
+            result["host_eph_pub"],
+            get_identity().spki_der,
+        )
+        assert m._sessions[started["session_id"]].origin == "host"
+        assert len(m.list_live_sessions()) == 1
+
+    def test_host_origin_created_claim_with_mode_on_does_not_create_phone_request(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=60, allow_owner=True)
+        started = m.start_pairing(role="guest")
+        payload, _, _ = _make_phone_claim(device_name="Pixel 9")
+        result = _begin_claim(m, payload, role="owner")
+        assert result["session_id"] == started["session_id"]
+        assert result["role"] == "guest"
+        live = m.list_live_sessions()
+        assert len(live) == 1
+        assert live[0]["origin"] == "host"
+        assert live[0]["state"] == "claimed"
+        assert live[0]["role"] == "guest"
+
+    @pytest.mark.parametrize("mode_on", [False, True])
+    def test_host_origin_claimed_second_begin_returns_pair_session_claimed(
+        self, tmp_path: Path, mode_on: bool
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        if mode_on:
+            m.enable_pairing_mode(ttl_seconds=60)
+        m.start_pairing()
+        payload, _, _ = _make_phone_claim(device_name="First")
+        _begin_claim(m, payload)
+        payload2, _, _ = _make_phone_claim(device_name="Second")
+        with pytest.raises(PairingProtocolError) as ei:
+            _begin_claim(m, payload2)
+        _assert_protocol_error(ei, 409, "pair_session_claimed")
+        assert len(m.list_live_sessions()) == 1
+
+    # ---------------- phone-origin requests ----------------
+
+    def test_phone_origin_guest_full_flow(self, tmp_path: Path) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=120)
+        payload, _, _ = _make_phone_claim(
+            device_name="Pixel 9", platform="android"
+        )
+        begun = _begin_claim(
+            m, payload, source_ip="192.0.2.50", role=None
+        )
+        assert set(begun) == {
+            "session_id",
+            "claim_token",
+            "role",
+            "host_id",
+            "host_nonce",
+            "host_eph_pub",
+        }
+        assert begun["role"] == "guest"
+        assert begun["host_id"] == get_identity().host_id
+        sid = begun["session_id"]
+        status = m.get_session_status(sid)
+        assert status["state"] == "claimed"
+        assert status["role"] == "guest"
+        assert status["device_name"] == "Pixel 9"
+        assert status["platform"] == "android"
+        assert status["source_ip"] == "192.0.2.50"
+        assert status["code"] == compute_sas_code(
+            sid,
+            "guest",
+            payload["phone_nonce"],
+            begun["host_nonce"],
+            payload["phone_eph_pub"],
+            begun["host_eph_pub"],
+            get_identity().spki_der,
+        )
+        assert m._sessions[sid].origin == "phone"
+        assert "claim_token" not in json.dumps(status)
+        assert "claim_token" not in json.dumps(m.list_live_sessions())
+
+        pending = m.complete_pairing_sas(sid, begun["claim_token"])
+        assert pending == {
+            "status": "pending",
+            "session_id": sid,
+            "role": "guest",
+        }
+        assert m.get_session_status(sid)["state"] == "phone_confirmed"
+        allowed = m.decide_pairing(sid, True)
+        assert allowed["state"] == "approved"
+        approved = m.complete_pairing_sas(sid, begun["claim_token"])
+        assert approved["status"] == "approved"
+        assert approved["role"] == "guest"
+        assert approved["name"] == "Pixel 9"
+        assert approved["token"]
+        assert m.validate_bearer(approved["token"]) == approved["device_id"]
+        device = m.list_devices()[0]
+        assert device["role"] == "guest"
+        assert device["platform"] == "android"
+        assert device["allow_remote_host_output"] is False
+
+    def test_phone_origin_pin_fallback_never_works(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=60)
+        payload, _, _ = _make_phone_claim(device_name="Pixel")
+        begun = _begin_claim(m, payload, source_ip="192.0.2.9")
+        with pytest.raises(PairingProtocolError) as ei:
+            m.complete_pairing(begun["session_id"], "000000000000", "X")
+        _assert_protocol_error(ei, 409, "pair_invalid_claim")
+        with pytest.raises(PairingError):
+            m.complete_pairing_by_pin("000000000000", "X")
+        assert m.list_devices() == []
+
+    def test_phone_origin_owner_requires_allow_owner(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=120)
+        payload, _, _ = _make_phone_claim(device_name="Owner Phone")
+        with pytest.raises(PairingProtocolError) as ei:
+            _begin_claim(
+                m, payload, source_ip="192.0.2.9", role="owner"
+            )
+        _assert_protocol_error(ei, 403, "pair_role_not_allowed")
+        assert "Allow Owner requests" in str(ei.value)
+        assert m._sessions == {}
+        assert m.list_live_sessions() == []
+
+        status = m.enable_pairing_mode(ttl_seconds=120, allow_owner=True)
+        assert status["allow_owner"] is True
+        begun = _begin_claim(
+            m, payload, source_ip="192.0.2.9", role="owner"
+        )
+        assert begun["role"] == "owner"
+        sid = begun["session_id"]
+        assert m.get_session_status(sid)["role"] == "owner"
+        m.complete_pairing_sas(sid, begun["claim_token"])
+        m.decide_pairing(sid, True)
+        approved = m.complete_pairing_sas(sid, begun["claim_token"])
+        assert approved["role"] == "owner"
+        device = m.list_devices()[0]
+        assert device["role"] == "owner"
+        assert device["allow_remote_host_output"] is True
+
+    @pytest.mark.parametrize("mode_on", [False, True])
+    @pytest.mark.parametrize("bad_role", ["admin", "", 123, True])
+    def test_invalid_role_400_precedes_mode_check(
+        self, tmp_path: Path, mode_on: bool, bad_role
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        if mode_on:
+            m.enable_pairing_mode(ttl_seconds=60, allow_owner=True)
+        payload, _, _ = _make_phone_claim()
+        with pytest.raises(PairingProtocolError) as ei:
+            _begin_claim(m, payload, role=bad_role)
+        _assert_protocol_error(ei, 400, "pair_invalid_claim")
+        assert m._sessions == {}
+
+    @pytest.mark.parametrize("mode_on", [False, True])
+    def test_invalid_payload_400_precedes_mode_check(
+        self, tmp_path: Path, mode_on: bool
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        if mode_on:
+            m.enable_pairing_mode(ttl_seconds=60)
+        payload, _, _ = _make_phone_claim()
+        payload["device_name"] = ""
+        with pytest.raises(PairingProtocolError) as ei:
+            _begin_claim(m, payload)
+        _assert_protocol_error(ei, 400, "pair_invalid_claim")
+        assert m._sessions == {}
+
+    def test_multiple_phone_requests_distinct_and_live_order(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, clock=clock)
+        m.enable_pairing_mode(ttl_seconds=120)
+        begun = []
+        for name in ("Phone A", "Phone B", "Phone C"):
+            payload, _, _ = _make_phone_claim(device_name=name)
+            begun.append(_begin_claim(m, payload, source_ip="192.0.2.9"))
+            clock.advance(1)
+        assert len({b["session_id"] for b in begun}) == 3
+        assert len({b["claim_token"] for b in begun}) == 3
+        live = m.list_live_sessions()
+        assert [s["device_name"] for s in live] == [
+            "Phone A",
+            "Phone B",
+            "Phone C",
+        ]
+        assert len({s["code"] for s in live}) == 3
+        assert all(s["origin"] == "phone" for s in live)
+        assert all(s["state"] == "claimed" for s in live)
+        assert m.pairing_mode_status()["pending_requests"] == 3
+
+    def test_cap_four_then_pair_busy_counts_approved(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=120)
+        tokens = {}
+        for index in range(4):
+            payload, _, _ = _make_phone_claim(
+                device_name=f"Phone {index}"
+            )
+            begun = _begin_claim(m, payload, source_ip="192.0.2.9")
+            tokens[index] = begun
+        assert m.pairing_mode_status()["pending_requests"] == 4
+        payload5, _, _ = _make_phone_claim(device_name="Phone 4")
+        with pytest.raises(PairingProtocolError) as ei:
+            _begin_claim(m, payload5, source_ip="192.0.2.9")
+        _assert_protocol_error(ei, 429, "pair_busy")
+
+        # Approved still counts toward the pending cap.
+        first = tokens[0]
+        sid0 = first["session_id"]
+        m.complete_pairing_sas(sid0, first["claim_token"])
+        m.decide_pairing(sid0, True)
+        assert m.get_session_status(sid0)["state"] == "approved"
+        assert m.pairing_mode_status()["pending_requests"] == 3
+        with pytest.raises(PairingProtocolError) as ei:
+            _begin_claim(m, payload5, source_ip="192.0.2.9")
+        _assert_protocol_error(ei, 429, "pair_busy")
+
+        # Completing the approved request frees a slot.
+        m.complete_pairing_sas(sid0, first["claim_token"])
+        fifth = _begin_claim(m, payload5, source_ip="192.0.2.9")
+        assert fifth["session_id"] not in {
+            t["session_id"] for t in tokens.values()
+        }
+        # Cancelling a pending request frees a slot too.
+        sid1 = tokens[1]["session_id"]
+        m.cancel_pairing(sid1)
+        payload6, _, _ = _make_phone_claim(device_name="Phone 5")
+        assert _begin_claim(m, payload6, source_ip="192.0.2.9")[
+            "session_id"
+        ]
+
+    def test_dedupe_same_source_and_name_cancels_claimed(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=120)
+        payload1, _, _ = _make_phone_claim(device_name="Pixel")
+        first = _begin_claim(m, payload1, source_ip="192.0.2.7")
+        payload2, _, _ = _make_phone_claim(device_name="Pixel")
+        second = _begin_claim(m, payload2, source_ip="192.0.2.7")
+        assert second["session_id"] != first["session_id"]
+        assert (
+            m.get_session_status(first["session_id"])["state"] == "cancelled"
+        )
+        live = m.list_live_sessions()
+        assert [s["session_id"] for s in live] == [second["session_id"]]
+        assert m.pairing_mode_status()["pending_requests"] == 1
+        with pytest.raises(PairingProtocolError) as ei:
+            m.complete_pairing_sas(
+                first["session_id"], first["claim_token"]
+            )
+        _assert_protocol_error(ei, 403, "pair_cancelled")
+
+    def test_dedupe_requires_same_source_and_name(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=120)
+        started = []
+        for name, source in (
+            ("Pixel", "192.0.2.7"),
+            ("Other", "192.0.2.7"),  # different name, same source
+            ("Pixel", "192.0.2.8"),  # same name, different source
+            ("Pixel", ""),  # empty source never dedupes
+        ):
+            payload, _, _ = _make_phone_claim(device_name=name)
+            begun = _begin_claim(m, payload, source_ip=source)
+            started.append(begun["session_id"])
+        live = m.list_live_sessions()
+        assert len(live) == 4
+        assert all(s["state"] == "claimed" for s in live)
+        assert {s["session_id"] for s in live} == set(started)
+
+    def test_dedupe_never_cancels_phone_confirmed_or_approved(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=120)
+        payload1, _, _ = _make_phone_claim(device_name="Pixel")
+        first = _begin_claim(m, payload1, source_ip="192.0.2.7")
+        m.complete_pairing_sas(first["session_id"], first["claim_token"])
+        assert (
+            m.get_session_status(first["session_id"])["state"]
+            == "phone_confirmed"
+        )
+        payload2, _, _ = _make_phone_claim(device_name="Pixel")
+        second = _begin_claim(m, payload2, source_ip="192.0.2.7")
+        assert (
+            m.get_session_status(first["session_id"])["state"]
+            == "phone_confirmed"
+        )
+        assert (
+            m.get_session_status(second["session_id"])["state"] == "claimed"
+        )
+
+        m.decide_pairing(first["session_id"], True)
+        assert m.get_session_status(first["session_id"])["state"] == "approved"
+        payload3, _, _ = _make_phone_claim(device_name="Pixel")
+        third = _begin_claim(m, payload3, source_ip="192.0.2.7")
+        assert m.get_session_status(first["session_id"])["state"] == "approved"
+        # The claimed second request is stale and gets replaced.
+        assert (
+            m.get_session_status(second["session_id"])["state"] == "cancelled"
+        )
+        assert m.get_session_status(third["session_id"])["state"] == "claimed"
+
+    def test_disable_cancels_phone_live_only_and_approved_completes(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=120)
+        payload_a, _, _ = _make_phone_claim(device_name="Claimed")
+        claimed = _begin_claim(m, payload_a, source_ip="192.0.2.1")
+        payload_b, _, _ = _make_phone_claim(device_name="Confirmed")
+        confirmed = _begin_claim(m, payload_b, source_ip="192.0.2.2")
+        m.complete_pairing_sas(
+            confirmed["session_id"], confirmed["claim_token"]
+        )
+        payload_c, _, _ = _make_phone_claim(device_name="Approved")
+        approved = _begin_claim(m, payload_c, source_ip="192.0.2.3")
+        m.complete_pairing_sas(
+            approved["session_id"], approved["claim_token"]
+        )
+        m.decide_pairing(approved["session_id"], True)
+
+        status = m.disable_pairing_mode()
+        assert status["enabled"] is False
+        assert (
+            m.get_session_status(claimed["session_id"])["state"] == "cancelled"
+        )
+        assert (
+            m.get_session_status(confirmed["session_id"])["state"]
+            == "cancelled"
+        )
+        assert (
+            m.get_session_status(approved["session_id"])["state"] == "approved"
+        )
+        live = m.list_live_sessions()
+        assert [s["session_id"] for s in live] == [approved["session_id"]]
+        assert live[0]["state"] == "approved"
+
+        with pytest.raises(PairingProtocolError) as ei:
+            m.complete_pairing_sas(
+                claimed["session_id"], claimed["claim_token"]
+            )
+        _assert_protocol_error(ei, 403, "pair_cancelled")
+        with pytest.raises(PairingProtocolError) as ei2:
+            m.complete_pairing_sas(
+                confirmed["session_id"], confirmed["claim_token"]
+            )
+        _assert_protocol_error(ei2, 403, "pair_cancelled")
+
+        completed = m.complete_pairing_sas(
+            approved["session_id"], approved["claim_token"]
+        )
+        assert completed["status"] == "approved"
+        assert completed["token"]
+        assert len(m.list_devices()) == 1
+
+    def test_disable_cancels_phone_origin_created_state_defensively(
+        self, tmp_path: Path
+    ) -> None:
+        from src.pairing import PairingSession
+
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=60)
+        now = m._now()
+        m._sessions["phone-created"] = PairingSession(
+            session_id="phone-created",
+            pin_hash="x",
+            created_at=now,
+            expires_at=now + 120,
+            max_attempts=5,
+            origin="phone",
+            state="created",
+            role="guest",
+        )
+        m._sessions["host-created"] = PairingSession(
+            session_id="host-created",
+            pin_hash="y",
+            created_at=now,
+            expires_at=now + 120,
+            max_attempts=5,
+            origin="host",
+            state="created",
+            role="guest",
+        )
+        status = m.disable_pairing_mode()
+        assert status["enabled"] is False
+        assert m._sessions["phone-created"].state == "cancelled"
+        assert m._sessions["host-created"].state == "created"
+
+    def test_disable_leaves_host_origin_sessions_untouched(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        started = m.start_pairing(role="guest")
+        m.enable_pairing_mode(ttl_seconds=60)
+        m.disable_pairing_mode()
+        assert (
+            m.get_session_status(started["session_id"])["state"] == "created"
+        )
+        payload, _, _ = _make_phone_claim()
+        begun = _begin_claim(m, payload)
+        assert begun["session_id"] == started["session_id"]
+
+        m2 = _sas_manager(tmp_path / "second")
+        started2 = m2.start_pairing()
+        payload2, _, _ = _make_phone_claim(device_name="Pixel 2")
+        begun2 = _begin_claim(m2, payload2)
+        m2.enable_pairing_mode(ttl_seconds=60)
+        m2.disable_pairing_mode()
+        assert (
+            m2.get_session_status(started2["session_id"])["state"] == "claimed"
+        )
+        assert (
+            m2.complete_pairing_sas(
+                started2["session_id"], begun2["claim_token"]
+            )["status"]
+            == "pending"
+        )
+
+    def test_mode_expiry_never_cancels_host_origin_sessions(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=120, clock=clock)
+        started = m.start_pairing(role="owner")
+        m.enable_pairing_mode(ttl_seconds=10)
+        clock.advance(11)
+        status = m.pairing_mode_status()
+        assert status["enabled"] is False
+        assert (
+            m.get_session_status(started["session_id"])["state"] == "created"
+        )
+        payload, _, _ = _make_phone_claim()
+        begun = _begin_claim(m, payload, role="guest")
+        assert begun["session_id"] == started["session_id"]
+        assert begun["role"] == "owner"
+
+        m2 = _sas_manager(tmp_path / "second", ttl=120, clock=clock)
+        started2 = m2.start_pairing()
+        payload2, _, _ = _make_phone_claim(device_name="Pixel 2")
+        begun2 = _begin_claim(m2, payload2)
+        m2.enable_pairing_mode(ttl_seconds=10)
+        clock.advance(11)
+        assert (
+            m2.get_session_status(started2["session_id"])["state"] == "claimed"
+        )
+        assert (
+            m2.complete_pairing_sas(
+                started2["session_id"], begun2["claim_token"]
+            )["status"]
+            == "pending"
+        )
+
+    # ---------------- expiry ordering with a fake clock ----------------
+
+    def test_mode_expiry_before_session_poll_returns_403_cancelled(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=120, clock=clock)
+        m.enable_pairing_mode(ttl_seconds=10)
+        payload, _, _ = _make_phone_claim(device_name="Pixel")
+        begun = _begin_claim(m, payload, source_ip="192.0.2.9")
+        clock.advance(11)
+        with pytest.raises(PairingProtocolError) as ei:
+            m.complete_pairing_sas(
+                begun["session_id"], begun["claim_token"]
+            )
+        _assert_protocol_error(ei, 403, "pair_cancelled")
+        assert m.get_session_status(begun["session_id"])["state"] == "cancelled"
+        mode = m.pairing_mode_status()
+        assert mode["enabled"] is False
+        assert mode["pending_requests"] == 0
+
+    def test_mode_expiry_equal_ttl_purges_first_poll_410_expired(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=10, clock=clock)
+        m.enable_pairing_mode(ttl_seconds=10)
+        payload, _, _ = _make_phone_claim(device_name="Pixel")
+        begun = _begin_claim(m, payload, source_ip="192.0.2.9")
+        clock.advance(10)
+        with pytest.raises(PairingProtocolError) as ei:
+            m.complete_pairing_sas(
+                begun["session_id"], begun["claim_token"]
+            )
+        _assert_protocol_error(ei, 410, "pair_expired")
+        assert m.get_session_status(begun["session_id"])["state"] == "expired"
+        assert m.pairing_mode_status()["enabled"] is False
+
+    def test_session_expiry_before_mode_expiry_returns_410(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=10, clock=clock)
+        m.enable_pairing_mode(ttl_seconds=60)
+        payload, _, _ = _make_phone_claim(device_name="Pixel")
+        begun = _begin_claim(m, payload, source_ip="192.0.2.9")
+        clock.advance(11)
+        with pytest.raises(PairingProtocolError) as ei:
+            m.complete_pairing_sas(
+                begun["session_id"], begun["claim_token"]
+            )
+        _assert_protocol_error(ei, 410, "pair_expired")
+        status = m.pairing_mode_status()
+        assert status["enabled"] is True
+        assert status["expires_in"] == 49
+
+    # ---------------- live lists / status / current ----------------
+
+    def test_list_live_sessions_origin_order_and_no_secrets(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        started = m.start_pairing(role="owner")
+        live = m.list_live_sessions()
+        assert len(live) == 1
+        assert live[0]["origin"] == "host"
+        assert live[0]["session_id"] == started["session_id"]
+        assert live[0]["state"] == "created"
+        assert live[0]["code"] is None
+        assert set(live[0]) == {
+            "session_id",
+            "state",
+            "role",
+            "device_name",
+            "platform",
+            "source_ip",
+            "code",
+            "phone_confirmed",
+            "expires_in",
+            "host_id",
+            "origin",
+        }
+
+        m2 = _sas_manager(tmp_path / "second")
+        m2.enable_pairing_mode(ttl_seconds=60)
+        payload, _, _ = _make_phone_claim(device_name="Pixel")
+        begun = _begin_claim(m2, payload, source_ip="192.0.2.9")
+        live2 = m2.list_live_sessions()
+        assert len(live2) == 1
+        assert live2[0]["origin"] == "phone"
+        assert live2[0]["state"] == "claimed"
+        assert "claim_token" not in json.dumps(live2)
+        assert begun["claim_token"] not in json.dumps(live2)
+        assert "pin" not in live2[0]
+        assert "pin_hash" not in live2[0]
+
+    def test_current_session_advances_clock_and_returns_latest(
+        self, tmp_path: Path
+    ) -> None:
+        clock = _FakeClock()
+        m = _sas_manager(tmp_path, ttl=120, clock=clock)
+        m.enable_pairing_mode(ttl_seconds=5)
+        payload_a, _, _ = _make_phone_claim(device_name="Phone A")
+        first = _begin_claim(m, payload_a, source_ip="192.0.2.1")
+        clock.advance(1)
+        payload_b, _, _ = _make_phone_claim(device_name="Phone B")
+        second = _begin_claim(m, payload_b, source_ip="192.0.2.2")
+        current = m.current_session()
+        assert current is not None
+        assert current["session_id"] == second["session_id"]
+        assert "origin" not in current
+        assert current["session_id"] != first["session_id"]
+        # Advancing past the mode deadline makes current_session expire the
+        # mode (and cancel the phone requests) as part of its clock advance.
+        clock.advance(5)
+        assert m.current_session() is None
+        assert m.pairing_mode_status()["enabled"] is False
+        assert (
+            m.get_session_status(first["session_id"])["state"] == "cancelled"
+        )
+
+    def test_pairing_mode_status_pending_requests_counts(
+        self, tmp_path: Path
+    ) -> None:
+        m = _sas_manager(tmp_path)
+        m.enable_pairing_mode(ttl_seconds=60)
+        payload_a, _, _ = _make_phone_claim(device_name="Phone A")
+        a = _begin_claim(m, payload_a, source_ip="192.0.2.1")
+        assert m.pairing_mode_status()["pending_requests"] == 1
+        m.complete_pairing_sas(a["session_id"], a["claim_token"])
+        assert m.pairing_mode_status()["pending_requests"] == 1
+        payload_b, _, _ = _make_phone_claim(device_name="Phone B")
+        b = _begin_claim(m, payload_b, source_ip="192.0.2.2")
+        assert m.pairing_mode_status()["pending_requests"] == 2
+        m.decide_pairing(a["session_id"], True)
+        assert m.pairing_mode_status()["pending_requests"] == 1
+        m.complete_pairing_sas(a["session_id"], a["claim_token"])
+        assert m.pairing_mode_status()["pending_requests"] == 1
+        m.cancel_pairing(b["session_id"])
+        assert m.pairing_mode_status()["pending_requests"] == 0
+
+        m2 = _sas_manager(tmp_path / "host")
+        started = m2.start_pairing()
+        assert m2.pairing_mode_status()["pending_requests"] == 1
+        payload, _, _ = _make_phone_claim()
+        begun = _begin_claim(m2, payload)
+        assert m2.pairing_mode_status()["pending_requests"] == 1
+        m2.complete_pairing_sas(started["session_id"], begun["claim_token"])
+        assert m2.pairing_mode_status()["pending_requests"] == 1
+        m2.decide_pairing(started["session_id"], True)
+        assert m2.pairing_mode_status()["pending_requests"] == 0
+
+
 class TestPairingV3Http:
     def test_health_includes_host_id(self, client: TestClient) -> None:
         resp = client.get("/health")
@@ -3052,7 +3872,7 @@ class TestPairingV3Http:
         payload, _, _ = _make_phone_claim()
         no_session = client.post("/pair/begin", json=payload)
         assert no_session.status_code == 409
-        assert no_session.json()["detail"]["code"] == "pair_no_session"
+        assert no_session.json()["detail"]["code"] == "pair_mode_off"
 
         for resp in (
             client.post("/pair/begin", json=[1, 2, 3]),
@@ -3255,8 +4075,8 @@ class TestPairingV3Http:
         assert status.status_code == 410
         assert status.json()["detail"]["code"] == "pair_expired"
         begin = client.post("/pair/begin", json=payload)
-        assert begin.status_code == 410
-        assert begin.json()["detail"]["code"] == "pair_expired"
+        assert begin.status_code == 409
+        assert begin.json()["detail"]["code"] == "pair_mode_off"
 
     def test_legacy_pin_completion_returns_role_and_host_id(
         self, client: TestClient
@@ -3509,3 +4329,277 @@ class TestPairingV3Http:
             "/health", headers={"Authorization": f"Bearer {old_token}"}
         )
         assert health.status_code == 401
+
+    def test_pair_mode_admin_gate_on_admin_app_and_404_on_public_app(
+        self, pairing_store: Path, monkeypatch
+    ) -> None:
+        with TestClient(api_server.admin_app) as admin_client:
+            resp = admin_client.get("/pair/mode")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert set(body) == {
+                "enabled",
+                "expires_at",
+                "expires_in",
+                "indefinite",
+                "pending_requests",
+                "allow_owner",
+            }
+            assert body == {
+                "enabled": False,
+                "expires_at": None,
+                "expires_in": 0,
+                "indefinite": False,
+                "pending_requests": 0,
+                "allow_owner": False,
+            }
+            enabled = admin_client.post(
+                "/pair/mode", json={"enabled": True, "ttl_seconds": 60}
+            )
+            assert enabled.status_code == 200
+            assert enabled.json()["enabled"] is True
+            assert enabled.json()["expires_in"] == 60
+            with monkeypatch.context() as patch_ctx:
+                patch_ctx.setattr(
+                    api_server, "_is_admin_request", lambda *a, **k: False
+                )
+                assert admin_client.get("/pair/mode").status_code == 403
+                assert (
+                    admin_client.post(
+                        "/pair/mode", json={"enabled": False}
+                    ).status_code
+                    == 403
+                )
+            assert admin_client.get("/pair/mode").json()["enabled"] is True
+        with TestClient(api_server.public_app) as public_client:
+            assert public_client.get("/pair/mode").status_code == 404
+            assert (
+                public_client.post(
+                    "/pair/mode", json={"enabled": False}
+                ).status_code
+                == 404
+            )
+
+    def test_pair_mode_admin_gate_rejects_non_admin_403(
+        self, client: TestClient, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            api_server, "_is_admin_request", lambda *a, **k: False
+        )
+        get_resp = client.get("/pair/mode")
+        assert get_resp.status_code == 403
+        assert "host" in get_resp.json()["detail"].lower()
+        post_resp = client.post("/pair/mode", json={"enabled": True})
+        assert post_resp.status_code == 403
+        assert "host" in post_resp.json()["detail"].lower()
+        assert api_server.get_pairing().pairing_mode_status()["enabled"] is False
+
+    def test_pair_mode_http_enable_disable_allow_owner_ttl_validation(
+        self, client: TestClient
+    ) -> None:
+        initial = client.get("/pair/mode").json()
+        assert initial["enabled"] is False
+
+        timed = client.post(
+            "/pair/mode",
+            json={"enabled": True, "ttl_seconds": 60, "allow_owner": True},
+        )
+        assert timed.status_code == 200, timed.text
+        body = timed.json()
+        assert body["enabled"] is True
+        assert isinstance(body["expires_at"], float)
+        assert 59 <= body["expires_in"] <= 60
+        assert body["indefinite"] is False
+        assert body["allow_owner"] is True
+
+        indefinite = client.post(
+            "/pair/mode", json={"enabled": True, "ttl_seconds": 0}
+        )
+        assert indefinite.status_code == 200
+        body = indefinite.json()
+        assert body["indefinite"] is True
+        assert body["expires_at"] is None
+        assert body["expires_in"] is None
+        assert body["allow_owner"] is True
+
+        no_owner = client.post(
+            "/pair/mode", json={"enabled": True, "allow_owner": False}
+        )
+        assert no_owner.status_code == 200
+        assert no_owner.json()["allow_owner"] is False
+        assert no_owner.json()["indefinite"] is True
+
+        for bad_ttl in (7201, -1):
+            bad = client.post(
+                "/pair/mode",
+                json={"enabled": True, "ttl_seconds": bad_ttl},
+            )
+            assert bad.status_code == 400, bad.text
+            detail = bad.json()["detail"]
+            assert detail["code"] == "pair_invalid_claim"
+            assert detail["message"] == "ttl_seconds must be 1..7200 or null"
+        # Invalid ttl leaves the previous mode state untouched.
+        assert client.get("/pair/mode").json()["enabled"] is True
+
+        disabled = client.post(
+            "/pair/mode", json={"enabled": False, "allow_owner": True}
+        )
+        assert disabled.status_code == 200
+        body = disabled.json()
+        assert body["enabled"] is False
+        assert body["expires_at"] is None
+        assert body["expires_in"] == 0
+        assert body["indefinite"] is False
+        assert body["allow_owner"] is True
+
+    def test_pair_begin_off_no_session_and_no_popup_state(
+        self, client: TestClient
+    ) -> None:
+        payload, _, _ = _make_phone_claim()
+        resp = client.post("/pair/begin", json=payload)
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert detail["code"] == "pair_mode_off"
+        assert "Pairing mode is off" in detail["message"]
+        manager = api_server.get_pairing()
+        assert manager.list_live_sessions() == []
+        assert manager.current_session() is None
+        assert manager.list_devices() == []
+        # Mode off wins over an owner role request as well.
+        owner = client.post("/pair/begin", json={**payload, "role": "owner"})
+        assert owner.status_code == 409
+        assert owner.json()["detail"]["code"] == "pair_mode_off"
+
+    def test_pair_begin_invalid_role_400_even_with_mode_off(
+        self, client: TestClient
+    ) -> None:
+        payload, _, _ = _make_phone_claim()
+        for bad_role in ("admin", 123):
+            resp = client.post(
+                "/pair/begin", json={**payload, "role": bad_role}
+            )
+            assert resp.status_code == 400, resp.text
+            assert resp.json()["detail"]["code"] == "pair_invalid_claim"
+        assert api_server.get_pairing().list_live_sessions() == []
+
+    def test_host_origin_role_wins_over_requested_role_http(
+        self, client: TestClient
+    ) -> None:
+        start = client.post("/pair/start", json={"role": "owner"}).json()
+        assert client.get("/pair/mode").json()["enabled"] is False
+        payload, _, _ = _make_phone_claim(
+            device_name="Pixel", platform="android"
+        )
+        begun = client.post(
+            "/pair/begin", json={**payload, "role": "guest"}
+        )
+        assert begun.status_code == 200, begun.text
+        body = begun.json()
+        assert body["session_id"] == start["session_id"]
+        assert body["role"] == "owner"
+        status = client.get(f"/pair/session/{start['session_id']}").json()
+        assert status["state"] == "claimed"
+        assert status["role"] == "owner"
+        assert status["code"] == compute_sas_code(
+            start["session_id"],
+            "owner",
+            payload["phone_nonce"],
+            body["host_nonce"],
+            payload["phone_eph_pub"],
+            body["host_eph_pub"],
+            get_identity().spki_der,
+        )
+        # Host-origin claim does not enable or require pairing mode.
+        assert client.get("/pair/mode").json()["enabled"] is False
+
+    def test_pair_begin_phone_origin_owner_busy_and_full_flow_http(
+        self, client: TestClient
+    ) -> None:
+        enable = client.post(
+            "/pair/mode",
+            json={"enabled": True, "ttl_seconds": 120, "allow_owner": False},
+        )
+        assert enable.status_code == 200
+        payload, _, _ = _make_phone_claim(device_name="Owner Phone")
+        denied = client.post(
+            "/pair/begin", json={**payload, "role": "owner"}
+        )
+        assert denied.status_code == 403
+        assert denied.json()["detail"]["code"] == "pair_role_not_allowed"
+        assert api_server.get_pairing().list_live_sessions() == []
+
+        assert (
+            client.post(
+                "/pair/mode", json={"enabled": True, "allow_owner": True}
+            ).status_code
+            == 200
+        )
+        owner_begin = client.post(
+            "/pair/begin", json={**payload, "role": "owner"}
+        )
+        assert owner_begin.status_code == 200, owner_begin.text
+        owner = owner_begin.json()
+        assert owner["role"] == "owner"
+        assert "origin" not in owner
+        sid = owner["session_id"]
+        status = client.get(f"/pair/session/{sid}").json()
+        assert status["state"] == "claimed"
+        assert status["role"] == "owner"
+
+        guests = []
+        for index in range(3):
+            claim, _, _ = _make_phone_claim(device_name=f"Guest {index}")
+            resp = client.post(
+                "/pair/begin", json={**claim, "role": "guest"}
+            )
+            assert resp.status_code == 200, resp.text
+            guests.append(resp.json())
+        assert len({owner["session_id"], *(g["session_id"] for g in guests)}) == 4
+        assert client.get("/pair/mode").json()["pending_requests"] == 4
+        busy_payload, _, _ = _make_phone_claim(device_name="Too Many")
+        busy = client.post("/pair/begin", json=busy_payload)
+        assert busy.status_code == 429
+        assert busy.json()["detail"]["code"] == "pair_busy"
+        assert "Try again shortly" in busy.json()["detail"]["message"]
+
+        poll = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": owner["claim_token"]},
+        )
+        assert poll.status_code == 200
+        assert poll.json()["status"] == "pending"
+        decision = client.post(
+            f"/pair/session/{sid}/decision", json={"allow": True}
+        )
+        assert decision.status_code == 200
+        assert decision.json()["state"] == "approved"
+        finished = client.post(
+            "/pair/complete",
+            json={"session_id": sid, "claim_token": owner["claim_token"]},
+        )
+        assert finished.status_code == 200
+        body = finished.json()
+        assert body["status"] == "approved"
+        assert body["role"] == "owner"
+        assert body["token"]
+        me = client.get(
+            "/pair/me",
+            headers={"Authorization": f"Bearer {body['token']}"},
+        )
+        assert me.status_code == 200
+        assert me.json()["role"] == "owner"
+
+        # Disabling pairing mode cancels the still-pending phone requests.
+        disabled = client.post("/pair/mode", json={"enabled": False})
+        assert disabled.status_code == 200
+        assert disabled.json()["pending_requests"] == 0
+        guest_poll = client.post(
+            "/pair/complete",
+            json={
+                "session_id": guests[0]["session_id"],
+                "claim_token": guests[0]["claim_token"],
+            },
+        )
+        assert guest_poll.status_code == 403
+        assert guest_poll.json()["detail"]["code"] == "pair_cancelled"
+        assert api_server.get_pairing().list_live_sessions() == []
