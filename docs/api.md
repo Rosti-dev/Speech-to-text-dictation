@@ -698,7 +698,7 @@ Never commit `API_KEY` or any paired token to `config.yaml`. The on-disk pairing
 
 Use with a custom Android keyboard or other LAN client:
 
-1. On the host PC, enable **Host API Server** in the tray, click **Pair New Device...**, pick the role (Guest default / Owner) and click **Start**.
+1. On the host PC, click **Pair New Device...** in the tray (the dialog turns **Host API Server** on automatically if needed and starts a pairing session as soon as it opens), then pick the role (Guest default / Owner).
 2. In the Android client, enter the host `https://YOUR_PC_IP:9000` address. Generate a P-256 ephemeral key + nonce, call `POST /pair/begin`, validate the returned `host_id` against the TLS certificate SPKI, and compute the matching code locally with the formula above. Show it in monospace; when the user taps **Codes match**, poll `POST /pair/complete` with `{session_id, claim_token}` until the host operator clicks Allow. On `approved`, call `GET /pair/me` with the new token to confirm the device (unconfirmed devices expire after 15 minutes), pin the host certificate/`host_id`, persist the token, and send `Authorization: Bearer <token>` on subsequent `/asr` requests.
 3. Press the microphone button to record and transcribe. The transcription uses whichever model is currently selected on the host's tray.
 

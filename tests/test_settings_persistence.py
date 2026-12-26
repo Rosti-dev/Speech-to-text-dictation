@@ -113,10 +113,9 @@ class TestSessionPrefsRoundtrip:
 
 
 class TestApplicationPersistence:
-    def test_toggle_persists_enabled_true(self, tmp_prefs_dir):
+    def _toggle_app(self):
         from src.main import Application
 
-        reset_user_prefs()
         app = Application.__new__(Application)
         app.host = MagicMock()
         app.host.is_running = False
@@ -128,20 +127,36 @@ class TestApplicationPersistence:
         app._model_is_loaded = False
         app._model_is_loading = False
         app._model_load_event = MagicMock()
-        # Stub out the heavy host.start to avoid real network calls.
         app.host.start = MagicMock()
         app._persist = MagicMock()
         app._update_tray_state = MagicMock()
+        return app
 
-        app._start_api_hosting = MagicMock()  # bypass real start
+    def test_toggle_persists_enabled_true(self, tmp_prefs_dir):
+        reset_user_prefs()
+        app = self._toggle_app()
+
+        def _fake_start():
+            app.host.is_running = True
+
+        app._start_api_hosting = MagicMock(side_effect=_fake_start)
 
         app._toggle_api_hosting()
-        # Toggle calls _start_api_hosting which should write True.
-        # Since we stubbed _start_api_hosting, do it manually.
-        update_pref(api_host_enabled=True)
 
         reloaded = load_user_prefs()
         assert reloaded.api_host.enabled is True
+
+    def test_toggle_does_not_persist_enabled_true_when_start_fails(
+        self, tmp_prefs_dir
+    ):
+        reset_user_prefs()
+        app = self._toggle_app()
+        app._start_api_hosting = MagicMock()  # leaves host.is_running False
+
+        app._toggle_api_hosting()
+
+        reloaded = load_user_prefs()
+        assert reloaded.api_host.enabled is not True
 
     def test_toggle_persists_enabled_false(self, tmp_prefs_dir):
         reset_user_prefs()

@@ -32,8 +32,8 @@ A native Android client for the same self-hosted host lives in `android_app/`. I
 
 Quick start:
 
-1. On the host PC, start the desktop app, enable **Host API Server** in the tray and run **Pair New Device...**. Pick the device role (Guest or Owner), show the `https://...` host address to the phone, compare the matching code on both screens, and click **Allow** in the host dialog. See [Host PC setup](#host-pc-setup).
-2. Open VoxNote, enter the host `https://` address and port, tap **Codes match** when the codes match, then allow microphone and notification permissions.
+1. On the host PC, start the desktop app and run **Pair New Device...** (it turns Host API Server on automatically). Pick the device role (Guest or Owner), show the `https://...` host address to the phone, compare the matching code on both screens, tap **Codes match** on the phone, and click **Allow** in the host dialog. See [Host PC setup](#host-pc-setup).
+2. Open VoxNote, go to **Pair with host**, enter the host `https://` address (and optional device name) and tap **Pair**. Both screens now show the same matching code; tap **Codes match** when they match, then allow microphone and notification permissions.
 3. Optional features:
    - **Voice keyboard:** Settings > Voice keyboard > open the system keyboard settings, enable **VoxNote**, then choose it as the active keyboard.
    - **Floating microphone bubble:** Settings > Floating mic button; grant "Display over other apps" and enable the VoxNote accessibility service.
@@ -115,7 +115,7 @@ chmod +x install_macos.sh start.command
 - **Models:** the default working model on macOS is **Qwen** (`transformers`, CPU). **Parakeet** needs the optional NeMo stack (`./install_macos.sh --with-parakeet`); it is experimental on macOS and currently guarded to Windows, so Qwen is the default working model. If NeMo fails to install, setup continues with Qwen.
 - **Hotkeys:** the default is `ctrl+alt+f9`; Command and Option combinations are supported, while the AltGr tap workaround is Windows-only. Use the **Hotkeys** dialog to capture the keys you press.
 - **System audio:** capture needs a virtual loopback device such as BlackHole or Loopback; install it and select it as the system-audio input in the menu.
-- **LAN / Tailscale host:** start the app, enable **Host API Server**, choose **Pair New Device...**, and enter the Mac's LAN address or Tailscale `100.x` address on the phone.
+- **LAN / Tailscale host:** start the app and choose **Pair New Device...** (it turns **Host API Server** on automatically), then enter the Mac's LAN address or Tailscale `100.x` address on the phone, compare the matching code, tap **Codes match** on the phone, and click **Allow** on the Mac.
 - **Headless host:** from the source folder run:
 
 ```bash
@@ -438,16 +438,17 @@ The recommended setup uses **pairing v3** (matching code + host Allow) from the 
 
 1. Install and start the app the same way as for local dictation - preferably the silent **VoxNote** desktop shortcut (`VoxNote.lnk`, or double-click `launch.pyw`): both run consoleless via `pythonw.exe`. `start.bat` works too but always flashes a `cmd.exe` window, so avoid it for everyday starts.
 2. Decide how the host should be reachable on the LAN. Either:
-   - Right-click the tray icon, open the API settings, and set `api_host.host` in `config.yaml` to a LAN IP (for example `192.168.1.50`) instead of `127.0.0.1`, then restart, or
+   - Right-click the tray icon, open **Host API Server** and pick the bind address (for example **All interfaces (0.0.0.0)** or a specific LAN IP; the choice persists), or
+   - Set `api_host.host` in `config.yaml` to a LAN IP (for example `192.168.1.50`) instead of `127.0.0.1`, then restart, or
    - Start the app with `python run.py --api --host YOUR_LAN_IP --port 9000` for a headless host.
 
    The committed defaults keep the host on `127.0.0.1` so a fresh checkout does not broadcast to your LAN. Only widen the bind on networks you trust.
-3. Right-click the tray icon and enable **Host API Server**. The tray shows the live endpoint (for example `https://192.168.1.50:9000`) once the HTTPS server is up.
-4. Right-click the tray icon and choose **Pair New Device...**. Pick the new device role:
+3. Right-click the tray icon and choose **Pair New Device...**. The dialog turns **Host API Server** on automatically if it was off (and keeps it on across restarts until you choose **Turn off**), starts a pairing session as soon as it opens, and shows the `https://` host endpoint(s) - LAN and Tailscale when available - with Copy buttons. Pick the new device role:
    - **Guest - transcription only** (default), or
    - **Owner device - PC output** (allows host-side paste by default, subject to the host-wide master switch).
-   Click **Start**. The dialog shows the `https://` host endpoint(s); no PIN is displayed in the normal flow.
-5. On the phone/laptop, enter the host `https://` address and connect. The host dialog then shows the device name/platform/source IP and a large matching code (`XXXX-XXXX-XXXX`). Compare it with the code shown on the client screen. When the client user taps **Codes match**, **Allow** becomes enabled on the host; click **Allow** (or **Deny**). Sessions expire after about two minutes; Close/Cancel ends the session.
+4. On the phone, open VoxNote and choose **Pair with host**, enter the `https://` address shown on the host, and tap **Pair**. Nothing is typed on either device except that address: both screens now show the same 12-character matching code (`XXXX-XXXX-XXXX`). Compare them, tap **Codes match** on the phone, then click **Allow** on the host. The host dialog shows the device name/platform/source IP. Never click **Allow** unless the codes match. Sessions expire after about two minutes; **Restart Session** creates a fresh code, and **Close** cancels an unapproved request.
+
+The desktop client ("Connect to Host...") follows the same matching-code flow: enter the `https://` address, click **Connect**, compare the code, click **Codes match** on the client, then **Allow** on the host.
 
 The hidden legacy PIN fallback (`POST /pair/complete` with `pin`) is kept only for headless setups and is accepted only while a session is still in state `created` (never claimed by method 3). Every paired client must call `GET /pair/me` right after pairing (the desktop client does this before saving the token); unconfirmed devices are auto-revoked 15 minutes after pairing.
 

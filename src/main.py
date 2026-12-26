@@ -5100,10 +5100,11 @@ class Application:
         frame.pack(fill=tk.BOTH, expand=True)
 
         instructions = (
-            "1) Phone: tap Pair with host and enter the URL below.\n"
-            "2) Both screens show a 12-character code. Compare them.\n"
+            "1) Phone: open VoxNote > Pair with host and enter the URL below.\n"
+            "2) Both screens show the same 12-character code. Compare them.\n"
             "3) Phone: tap Codes match.\n"
-            "4) Here: click Allow."
+            "4) Here: click Allow.\n"
+            "No code is typed on either device; you only compare it."
         )
         ttk.Label(
             frame,
@@ -5396,7 +5397,8 @@ class Application:
                 self.logger.exception("Failed to start pairing session")
                 status_var.set("Could not start pairing.")
                 detail_var.set(
-                    "Make sure the Host API Server is enabled and try again."
+                    "The Host API Server did not start. Check the error "
+                    "dialog or logs, then open Pair New Device... again."
                 )
                 return
             session_state["session_id"] = started.get("session_id")
@@ -8685,10 +8687,15 @@ class Application:
                 self.logger.debug("Could not persist api_host_enabled=False")
         else:
             self._start_api_hosting()
-            try:
-                update_user_pref(api_host_enabled=True)
-            except Exception:
-                self.logger.debug("Could not persist api_host_enabled=True")
+            # Only persist "on" when the server actually came up. A failed
+            # start has already shown its error dialog; remembering a
+            # non-running host as enabled would make the next launch retry a
+            # broken bind instead of leaving the tray honestly off.
+            if self.host.is_running:
+                try:
+                    update_user_pref(api_host_enabled=True)
+                except Exception:
+                    self.logger.debug("Could not persist api_host_enabled=True")
 
     def _apply_remote_host_output_pref(self) -> bool:
         """Apply the persisted host master switch before serving traffic."""
