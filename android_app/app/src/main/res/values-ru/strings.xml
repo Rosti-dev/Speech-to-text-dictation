@@ -138,8 +138,6 @@
     <string name="history_meeting_copy">Скопировать всю встречу</string>
 
     <!-- Ошибки сопряжения -->
-    <string name="pair_error_auth">Неверный PIN или host отклонил запрос - проверьте PIN и адрес host</string>
-    <string name="pair_error_reach">Не удаётся связаться с host - проверьте IP/порт и Wi-Fi</string>
     <string name="pair_error_detail_label">Подробности</string>
     <string name="dictation_host_not_allowed">Хост не разрешил удалённый ввод для этого устройства.</string>
     <string name="ime_remote_not_allowed">Хост не разрешил удалённый ввод для этого устройства</string>

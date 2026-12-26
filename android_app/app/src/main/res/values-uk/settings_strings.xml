@@ -108,4 +108,14 @@
     <string name="settings_updates_installed">Оновлення встановлено.</string>
     <string name="settings_updates_error">Не вдалося оновити: %1$s</string>
     <string name="settings_updates_install_failed">Не вдалося встановити оновлення.</string>
+    <string name="settings_updates_source_title">Джерело оновлень</string>
+    <string name="settings_updates_repo_label">Репозиторій GitHub</string>
+    <string name="settings_updates_repo_hint">owner/name або https://github.com/owner/name. Залиште порожнім для репозиторію за замовчуванням Rosti-dev/Speech-to-text-dictation.</string>
+    <string name="settings_updates_repo_invalid">Введіть owner/name або URL репозиторію на github.com, наприклад owner/repo.</string>
+    <string name="settings_updates_token_label">Токен GitHub (необовʼязково)</string>
+    <string name="settings_updates_token_hint">Потрібен лише для приватних репозиторіїв. Залиште порожнім, щоб видалити збережений токен.</string>
+    <string name="settings_updates_source_save">Зберегти джерело оновлень</string>
+    <string name="settings_updates_open_release">Відкрити останній реліз на GitHub</string>
+    <string name="settings_updates_token_invalid">Токен недійсний. Він не повинен містити пробіли чи символи поза ASCII.</string>
+    <string name="settings_updates_source_failed">Не вдалося зберегти джерело оновлень. Спробуйте ще раз.</string>
 </resources>

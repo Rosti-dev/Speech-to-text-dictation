@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -34,12 +35,14 @@ class UpdatePolicyTest {
         digest: String? = null,
         url: String = "https://github.com/Rosti-dev/Speech-to-text-dictation/releases/download/v1.0.1/$name",
         updatedAt: String? = null,
+        apiUrl: String? = null,
     ) = GitHubAsset(
         name = name,
         size = size,
         digest = digest,
         browser_download_url = url,
         updated_at = updatedAt,
+        url = apiUrl,
     )
 
     private fun release(
@@ -93,6 +96,10 @@ class UpdatePolicyTest {
             "https://github.com/Rosti-dev/Speech-to-text-dictation/releases/download/v1.0/VoxNote-1.0.apk",
             asset.browser_download_url,
         )
+        assertEquals(
+            "https://api.github.com/repos/Rosti-dev/Speech-to-text-dictation/releases/assets/895296373",
+            asset.url,
+        )
 
         assertEquals(UpdatePolicy.Semver(1, 0, 0), UpdatePolicy.parseTag("v1.0"))
         assertEquals(snapshotDigestHex, UpdatePolicy.digestHex(asset.digest))
@@ -104,6 +111,275 @@ class UpdatePolicyTest {
         assertEquals(asset, selected.asset)
         assertEquals(UpdatePolicy.Semver(1, 0, 0), selected.semver)
         assertEquals("sha256:$snapshotDigestHex", selected.assetFingerprint)
+    }
+
+    // --- Repository normalization and URLs ---------------------------------
+
+    @Test
+    fun normalizesRepoInput() {
+        val accepted = mapOf(
+            "owner/name" to "owner/name",
+            "  owner/name  " to "owner/name",
+            "github.com/owner/name" to "owner/name",
+            "https://github.com/owner/name" to "owner/name",
+            "https://github.com/owner/name/" to "owner/name",
+            "https://github.com/owner/name.git" to "owner/name",
+            "owner/name.git" to "owner/name",
+            "https://GitHub.com/owner/name" to "owner/name",
+            "My-Org.Name/My_Repo.v2" to "My-Org.Name/My_Repo.v2",
+        )
+        for ((raw, expected) in accepted) {
+            assertEquals("for input '$raw'", expected, UpdatePolicy.normalizeRepo(raw))
+        }
+        val rejected = listOf(
+            "",
+            "   ",
+            "owner",
+            "owner/name/extra",
+            "https://gitlab.com/a/b",
+            "http://github.com/a/b",
+            "owner name/repo",
+            "owner/repo name",
+            "owner /repo",
+            "..",
+            "../repo",
+            "owner/..",
+            ".",
+            "./repo",
+            "github.com",
+            "https://github.com",
+            "https://github.com/",
+            "github.com/owner",
+            "github.com.evil/owner/name",
+            "owner/name//",
+            "/owner/name",
+            "owner//name",
+            "owner/name?x=1",
+            "github.com//owner/name",
+            "https://github.com//owner/name",
+            "owner/name.git.git",
+            "https://github.com/owner/name.git.git",
+            "owner/.git",
+            "owner/...",
+        )
+        for (raw in rejected) {
+            assertNull("expected null for '$raw'", UpdatePolicy.normalizeRepo(raw))
+        }
+    }
+
+    @Test
+    fun buildsRepoUrlsAndEffectiveRepo() {
+        assertEquals(
+            "https://api.github.com/repos/owner/name/releases?per_page=30",
+            UpdatePolicy.releasesUrl("owner/name"),
+        )
+        assertEquals("https://github.com/owner/name", UpdatePolicy.repoWebUrl("owner/name"))
+        assertEquals(
+            "https://api.github.com/repos/Rosti-dev/Speech-to-text-dictation/releases?per_page=30",
+            UpdatePolicy.releasesUrl(UpdatePolicy.DEFAULT_REPO),
+        )
+        assertEquals(UpdatePolicy.DEFAULT_REPO, UpdatePolicy.effectiveRepo(""))
+        assertEquals(UpdatePolicy.DEFAULT_REPO, UpdatePolicy.effectiveRepo("not a repo"))
+        assertEquals("owner/name", UpdatePolicy.effectiveRepo("https://github.com/owner/name/"))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdatePolicy.releasesUrl("not a repo")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdatePolicy.releasesUrl("owner/name/extra")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdatePolicy.repoWebUrl("")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdatePolicy.repoWebUrl("https://gitlab.com/a/b")
+        }
+        assertEquals(
+            "https://github.com/owner/name",
+            UpdatePolicy.repoWebUrl("https://github.com/owner/name/"),
+        )
+    }
+
+    @Test
+    fun validatesTokens() {
+        assertTrue(UpdatePolicy.isValidToken(""))
+        assertTrue(UpdatePolicy.isValidToken("ghp_Abc123-._~"))
+        assertTrue(UpdatePolicy.isValidToken("!".repeat(64)))
+        assertFalse(UpdatePolicy.isValidToken(" "))
+        assertFalse(UpdatePolicy.isValidToken("   "))
+        assertFalse(UpdatePolicy.isValidToken("abc def"))
+        assertFalse(UpdatePolicy.isValidToken(" abc"))
+        assertFalse(UpdatePolicy.isValidToken("abc "))
+        assertFalse(UpdatePolicy.isValidToken("abc\tdef"))
+        assertFalse(UpdatePolicy.isValidToken("abc\n"))
+        assertFalse(UpdatePolicy.isValidToken("abc\r\nX-Injected: 1"))
+        assertFalse(UpdatePolicy.isValidToken("abc\u0000def"))
+        assertFalse(UpdatePolicy.isValidToken("äbc"))
+        assertFalse(UpdatePolicy.isValidToken("токен"))
+    }
+
+    @Test
+    fun validatesReleaseWebUrlsForRepo() {
+        assertTrue(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com/owner/name/releases",
+                "owner/name",
+            )
+        )
+        assertTrue(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com/owner/name/releases/tag/v1.0",
+                "owner/name",
+            )
+        )
+        assertTrue(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com/owner/name/releases/latest",
+                "https://github.com/owner/name/",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com/other/name/releases/tag/v1.0",
+                "owner/name",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "http://github.com/owner/name/releases/tag/v1.0",
+                "owner/name",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com:444/owner/name/releases/tag/v1.0",
+                "owner/name",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://user:pass@github.com/owner/name/releases/tag/v1.0",
+                "owner/name",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com.evil.example/owner/name/releases",
+                "owner/name",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://api.github.com/repos/owner/name/releases",
+                "owner/name",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com/owner/name/releasesfoo",
+                "owner/name",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com/owner/namereleases",
+                "owner/name",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com/owner/name/releases",
+                "not a repo",
+            )
+        )
+        assertFalse(
+            UpdatePolicy.isAllowedReleaseWebUrl(
+                "https://github.com/owner/name/releases",
+                "",
+            )
+        )
+        assertFalse(UpdatePolicy.isAllowedReleaseWebUrl("", "owner/name"))
+        assertFalse(UpdatePolicy.isAllowedReleaseWebUrl("not a url", "owner/name"))
+    }
+
+    @Test
+    fun identifiesApiGithubUrls() {
+        assertTrue(
+            UpdatePolicy.isApiGitHubUrl(
+                "https://api.github.com/repos/o/r/releases/assets/1"
+            )
+        )
+        assertTrue(UpdatePolicy.isApiGitHubUrl("https://API.GITHUB.COM/repos/o/r/releases"))
+        assertFalse(UpdatePolicy.isApiGitHubUrl("http://api.github.com/repos/o/r/releases"))
+        assertFalse(
+            UpdatePolicy.isApiGitHubUrl("https://api.github.com:444/repos/o/r/releases")
+        )
+        assertFalse(
+            UpdatePolicy.isApiGitHubUrl("https://github.com/o/r/releases/download/v1/a.apk")
+        )
+        assertFalse(
+            UpdatePolicy.isApiGitHubUrl("https://objects.githubusercontent.com/x")
+        )
+        assertFalse(UpdatePolicy.isApiGitHubUrl("https://user:pass@api.github.com/x"))
+        assertFalse(UpdatePolicy.isApiGitHubUrl("https://api.github.com.evil.example/x"))
+        assertFalse(UpdatePolicy.isApiGitHubUrl("not a url"))
+        assertFalse(UpdatePolicy.isApiGitHubUrl(""))
+    }
+
+    @Test
+    fun choosesDownloadUrlByTokenAndAllowlist() {
+        val api = "https://api.github.com/repos/o/r/releases/assets/1"
+        val browser = "https://github.com/o/r/releases/download/v1/VoxNote-1.0-vc4.apk"
+
+        val both = asset(name = "VoxNote-1.0-vc4.apk", url = browser, apiUrl = api)
+        assertEquals(api, UpdatePolicy.downloadUrlFor(both, hasToken = true))
+        assertEquals(browser, UpdatePolicy.downloadUrlFor(both, hasToken = false))
+
+        val browserOnly = asset(name = "VoxNote-1.0-vc4.apk", url = browser)
+        assertEquals(browser, UpdatePolicy.downloadUrlFor(browserOnly, hasToken = true))
+
+        val githubNotApi = asset(
+            name = "VoxNote-1.0-vc4.apk",
+            url = browser,
+            apiUrl = "https://github.com/o/r/releases/assets/1",
+        )
+        assertEquals(browser, UpdatePolicy.downloadUrlFor(githubNotApi, hasToken = true))
+
+        val evilApi = asset(
+            name = "VoxNote-1.0-vc4.apk",
+            url = browser,
+            apiUrl = "https://evil.example/releases/assets/1",
+        )
+        assertEquals(browser, UpdatePolicy.downloadUrlFor(evilApi, hasToken = true))
+
+        val evilBoth = asset(
+            name = "VoxNote-1.0-vc4.apk",
+            url = "https://evil.example/a.apk",
+            apiUrl = "http://api.github.com/repos/o/r/releases/assets/1",
+        )
+        assertNull(UpdatePolicy.downloadUrlFor(evilBoth, hasToken = true))
+        assertNull(UpdatePolicy.downloadUrlFor(evilBoth, hasToken = false))
+    }
+
+    @Test
+    fun selectsAssetWithValidApiUrlAndInvalidBrowserUrl() {
+        val api = "https://api.github.com/repos/o/r/releases/assets/1"
+        val apiOnly = asset(
+            name = "VoxNote-1.0-vc4.apk",
+            url = "https://evil.example/a.apk",
+            apiUrl = api,
+        )
+        assertEquals(apiOnly, UpdatePolicy.selectApkAsset(listOf(apiOnly)))
+        assertEquals(api, UpdatePolicy.downloadUrlFor(apiOnly, hasToken = true))
+        assertNull(UpdatePolicy.downloadUrlFor(apiOnly, hasToken = false))
+
+        val githubNotApiOnly = asset(
+            name = "VoxNote-1.0-vc5.apk",
+            url = "https://evil.example/a.apk",
+            apiUrl = "https://github.com/o/r/releases/assets/1",
+        )
+        assertNull(UpdatePolicy.selectApkAsset(listOf(githubNotApiOnly)))
+        assertNull(UpdatePolicy.downloadUrlFor(githubNotApiOnly, hasToken = true))
     }
 
     // --- Semver / tag parsing ---------------------------------------------
@@ -394,6 +670,61 @@ class UpdatePolicyTest {
             "nohash:v1.0.1:VoxNote-1.0.apk:1234:2026-12-17T10:32:19Z",
             withUpdatedAt.assetFingerprint,
         )
+
+        assertEquals(
+            "owner/repo|sha256:$snapshotDigestHex",
+            UpdatePolicy.assetFingerprint(withDigest, "owner/repo"),
+        )
+        assertEquals(
+            "owner/repo|nohash:v1.0.1:VoxNote-1.0.apk:1234:",
+            UpdatePolicy.assetFingerprint(withoutDigest, "owner/repo"),
+        )
+    }
+
+    @Test
+    fun decodesUpdateCacheWithRepoAndAuthorization() {
+        val json = Json { ignoreUnknownKeys = true }
+        val decoded = json.decodeFromString<UpdateCache>(
+            """{"etag":"W/\"abc\"","body":"[]","repo":"owner/name","authorized":true}"""
+        )
+        assertEquals("W/\"abc\"", decoded.etag)
+        assertEquals("[]", decoded.body)
+        assertEquals("owner/name", decoded.repo)
+        assertTrue(decoded.authorized)
+
+        val legacy = json.decodeFromString<UpdateCache>("""{"etag":null,"body":"[]"}""")
+        assertEquals("", legacy.repo)
+        assertFalse(legacy.authorized)
+    }
+
+    @Test
+    fun repoScopedFingerprintSeparatesSeenStateAcrossRepos() {
+        val sel = selected(name = "VoxNote-1.0.apk")
+        val repoA = UpdatePolicy.assetFingerprint(sel, "owner/a")
+        val repoB = UpdatePolicy.assetFingerprint(sel, "owner/b")
+        assertEquals(
+            UpdatePolicy.Availability.UP_TO_DATE,
+            UpdatePolicy.decideAvailability(
+                installedSha256 = null,
+                lastSeenFingerprint = repoA,
+                lastSeenVersionCode = 3L,
+                installedVersionCode = 3L,
+                selected = sel,
+                repo = "owner/a",
+            ),
+        )
+        assertEquals(
+            UpdatePolicy.Availability.AVAILABLE,
+            UpdatePolicy.decideAvailability(
+                installedSha256 = null,
+                lastSeenFingerprint = repoA,
+                lastSeenVersionCode = 3L,
+                installedVersionCode = 3L,
+                selected = sel,
+                repo = "owner/b",
+            ),
+        )
+        assertTrue(repoB.startsWith("owner/b|"))
     }
 
     @Test

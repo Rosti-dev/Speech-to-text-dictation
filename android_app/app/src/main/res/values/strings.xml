@@ -138,8 +138,6 @@
     <string name="history_meeting_copy">Copy the whole meeting</string>
 
     <!-- Pairing errors -->
-    <string name="pair_error_auth">Wrong PIN or host rejected the request - check the PIN and host address</string>
-    <string name="pair_error_reach">Cannot reach the host - check the IP/port and Wi-Fi</string>
     <string name="pair_error_detail_label">Details</string>
     <string name="dictation_host_not_allowed">The host has not allowed remote typing for this device.</string>
     <string name="ime_remote_not_allowed">Host has not allowed remote typing for this device</string>

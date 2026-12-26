@@ -37,6 +37,7 @@ import com.srs.android.data.SettingsStore
 import com.srs.android.data.TranscriptEntry
 import com.srs.android.data.TranscriptStore
 import com.srs.android.data.TranscriptText
+import com.srs.android.data.UpdatePolicy
 import com.srs.android.data.UpdatePolicy.SelectedRelease
 import com.srs.android.data.JobTarget
 import com.srs.android.update.UpdateManager
@@ -1368,6 +1369,8 @@ class SrsViewModel(
             val tag: String,
             val assetName: String,
             val sizeBytes: Long,
+            val repo: String,
+            val token: String,
         ) : UpdateUiState
         data class Downloading(val doneBytes: Long, val totalBytes: Long) : UpdateUiState
         data object Installing : UpdateUiState
@@ -1383,8 +1386,90 @@ class SrsViewModel(
     fun setUpdateAutoCheck(enabled: Boolean) =
         viewModelScope.launch { settings.setUpdateAutoCheck(enabled) }
 
+    /** Custom GitHub update repository ("owner/name"); "" means the default. */
+    val updateRepoRaw: StateFlow<String> = settings.updateRepoRaw
+
+    enum class SaveUpdateResult { OK, INVALID_REPO, INVALID_TOKEN, SAVE_FAILED }
+
     private var pendingUpdate: SelectedRelease? = null
+    private var pendingRepo: String? = null
+    private var pendingToken: String? = null
+    private var lastReleaseHtmlUrl: String? = null
     private var updateJob: Job? = null
+
+    /** Newest release page URL from the last successful check (if known). */
+    fun latestReleaseUrl(): String? = lastReleaseHtmlUrl
+
+    private fun setLatestReleaseUrl(raw: String?, repo: String) {
+        lastReleaseHtmlUrl = raw?.takeIf {
+            it.isNotBlank() && UpdatePolicy.isAllowedReleaseWebUrl(it, repo)
+        }
+    }
+
+    private fun clearPendingUpdate() {
+        pendingUpdate = null
+        pendingRepo = null
+        pendingToken = null
+    }
+
+    /** Load the stored update token off the main thread for the settings field. */
+    suspend fun loadUpdateTokenDraft(): String =
+        runCatching { settings.loadUpdateToken() }.getOrDefault("")
+
+    /**
+     * Persist the update source and return only after persistence completed.
+     *
+     * Blank repo input stores "" (default repository). A null or unedited
+     * token ([tokenEdited] false) keeps the existing token; a blank edited
+     * token clears it. Changing the effective repo clears the cached releases
+     * response and the check throttle; seen fingerprints are repo-scoped.
+     * Cancels an in-flight check/download and resets the update state.
+     */
+    suspend fun saveUpdateSource(
+        repoInput: String,
+        tokenInput: String?,
+        tokenEdited: Boolean,
+    ): SaveUpdateResult {
+        val rawRepo = repoInput.trim()
+        val normalizedRepo = if (rawRepo.isEmpty()) {
+            ""
+        } else {
+            UpdatePolicy.normalizeRepo(rawRepo) ?: return SaveUpdateResult.INVALID_REPO
+        }
+        val rawToken = tokenInput.orEmpty()
+        val tokenToSave: String? = when {
+            !tokenEdited -> null
+            rawToken.isBlank() -> ""
+            !UpdatePolicy.isValidToken(rawToken) -> return SaveUpdateResult.INVALID_TOKEN
+            else -> rawToken
+        }
+
+        updateJob?.cancel()
+        updateJob = null
+        clearPendingUpdate()
+        _updateUiState.value = UpdateUiState.Idle
+
+        val currentRaw = runCatching { settings.loadUpdateRepo() }
+            .getOrElse { return SaveUpdateResult.SAVE_FAILED }
+        val repoChanged =
+            UpdatePolicy.effectiveRepo(normalizedRepo) != UpdatePolicy.effectiveRepo(currentRaw)
+        if (repoChanged || normalizedRepo != currentRaw) {
+            val saved = runCatching { settings.setUpdateRepo(normalizedRepo) }.isSuccess
+            if (!saved) return SaveUpdateResult.SAVE_FAILED
+        }
+        if (repoChanged) {
+            SrsApplication.instance.updates.clearCache()
+            val cleared = runCatching { settings.clearUpdateThrottle() }.isSuccess
+            if (!cleared) return SaveUpdateResult.SAVE_FAILED
+            lastReleaseHtmlUrl = null
+        }
+        if (tokenToSave != null) {
+            val saved = runCatching { settings.saveUpdateToken(tokenToSave) }
+                .getOrDefault(false)
+            if (!saved) return SaveUpdateResult.SAVE_FAILED
+        }
+        return SaveUpdateResult.OK
+    }
 
     private fun installFailedMessage(message: String?): String =
         message?.takeIf { it.isNotBlank() }
@@ -1401,11 +1486,15 @@ class SrsViewModel(
         }.getOrDefault(false)
         if (!allowed) return
         val selected = pendingUpdate
-        _updateUiState.value = if (selected != null) {
+        val repo = pendingRepo
+        val token = pendingToken
+        _updateUiState.value = if (selected != null && repo != null && token != null) {
             UpdateUiState.Available(
                 selected.tag,
                 selected.asset.name,
                 selected.asset.size,
+                repo,
+                token,
             )
         } else {
             UpdateUiState.Idle
@@ -1434,15 +1523,24 @@ class SrsViewModel(
                 _updateUiState.value = UpdateUiState.Checking
                 when (val outcome = SrsApplication.instance.updates.checkLatest()) {
                     is UpdateManager.CheckOutcome.UpToDate -> {
-                        pendingUpdate = null
+                        clearPendingUpdate()
+                        setLatestReleaseUrl(outcome.htmlUrl, outcome.repo)
                         _updateUiState.value = UpdateUiState.UpToDate(outcome.tag)
                     }
                     is UpdateManager.CheckOutcome.Available -> {
                         pendingUpdate = outcome.selected
+                        pendingRepo = outcome.repo
+                        pendingToken = outcome.token
+                        setLatestReleaseUrl(
+                            outcome.selected.release.html_url,
+                            outcome.repo,
+                        )
                         _updateUiState.value = UpdateUiState.Available(
                             outcome.selected.tag,
                             outcome.selected.asset.name,
                             outcome.selected.asset.size,
+                            outcome.repo,
+                            outcome.token,
                         )
                     }
                     is UpdateManager.CheckOutcome.Error -> {
@@ -1468,12 +1566,16 @@ class SrsViewModel(
     /** Download, verify and hand the pending update to the system installer. */
     fun downloadAndInstallUpdate() {
         val selected = pendingUpdate ?: return
+        val repo = pendingRepo ?: return
+        val token = pendingToken ?: return
         if (updateJob?.isActive == true) return
         _updateUiState.value = UpdateUiState.Downloading(0L, selected.asset.size)
         updateJob = viewModelScope.launch {
             try {
                 val outcome = SrsApplication.instance.updates.downloadAndInstall(
                     selected,
+                    repo,
+                    token,
                     onProgress = { done, total ->
                         if (_updateUiState.value is UpdateUiState.Downloading) {
                             _updateUiState.value = UpdateUiState.Downloading(done, total)
@@ -1484,7 +1586,7 @@ class SrsViewModel(
                     UpdateManager.InstallOutcome.NeedPermission ->
                         _updateUiState.value = UpdateUiState.NeedPermission
                     is UpdateManager.InstallOutcome.UpToDate -> {
-                        pendingUpdate = null
+                        clearPendingUpdate()
                         _updateUiState.value = UpdateUiState.UpToDate(outcome.tag)
                     }
                     UpdateManager.InstallOutcome.Installing ->

@@ -28,10 +28,14 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -47,7 +51,9 @@ import com.srs.android.data.HostUrl
 import com.srs.android.data.LocaleHelper
 import com.srs.android.data.NotesExporter
 import com.srs.android.data.SettingsStore
+import com.srs.android.data.UpdatePolicy
 import com.srs.android.overlay.FloatingBubbleService
+import com.srs.android.ui.SrsViewModel.SaveUpdateResult
 import com.srs.android.ui.SrsViewModel.UpdateUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -64,7 +70,8 @@ import kotlin.math.roundToInt
  * Most of the time the user lives on MainScreen. Settings opens via the
  * overflow menu when the user wants to change the streaming mode, the
  * language, where dictation lands (this phone vs the host PC), how to set the
- * app up as a keyboard, or re-pair after the host's PIN expired/changed.
+ * app up as a keyboard, or re-pair when the host identity changed or the
+ * pairing was reset.
  */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -104,6 +111,21 @@ fun SettingsScreen(
     val bubbleEnabled by vm.floatingBubble.collectAsState(false)
     val updateUiState by vm.updateUiState.collectAsState()
     val updateAutoCheck by vm.updateAutoCheck.collectAsState()
+    val updateRepoRaw by vm.updateRepoRaw.collectAsState()
+    var repoDraft by remember { mutableStateOf(updateRepoRaw) }
+    var repoEdited by remember { mutableStateOf(false) }
+    var repoFocused by remember { mutableStateOf(false) }
+    var tokenDraft by remember { mutableStateOf("") }
+    var tokenEdited by remember { mutableStateOf(false) }
+    var saveResultError by remember { mutableStateOf<SaveUpdateResult?>(null) }
+
+    LaunchedEffect(updateRepoRaw) {
+        if (!repoEdited && !repoFocused) repoDraft = updateRepoRaw
+    }
+    LaunchedEffect(Unit) {
+        val loaded = vm.loadUpdateTokenDraft()
+        if (!tokenEdited) tokenDraft = loaded
+    }
 
     var languageDraft by remember(language) { mutableStateOf(language) }
 
@@ -247,6 +269,14 @@ fun SettingsScreen(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${context.packageName}"),
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+    val openReleaseUrl: (String) -> Unit = { url ->
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }
     }
@@ -1239,6 +1269,11 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                             )
                         }
+                        vm.latestReleaseUrl()?.let { url ->
+                            TextButton(onClick = { openReleaseUrl(url) }) {
+                                Text(stringResource(R.string.settings_updates_open_release))
+                            }
+                        }
                     }
                     is UpdateUiState.Available -> {
                         Text(stringResource(R.string.settings_updates_available, st.tag))
@@ -1263,6 +1298,11 @@ fun SettingsScreen(
                             )
                             OutlinedButton(onClick = openUpdateInstallSettings) {
                                 Text(stringResource(R.string.settings_updates_allow_installs))
+                            }
+                        }
+                        vm.latestReleaseUrl()?.let { url ->
+                            TextButton(onClick = { openReleaseUrl(url) }) {
+                                Text(stringResource(R.string.settings_updates_open_release))
                             }
                         }
                     }
@@ -1328,6 +1368,97 @@ fun SettingsScreen(
                     ) {
                         Text(stringResource(R.string.settings_updates_check_now))
                     }
+                }
+                Text(
+                    stringResource(R.string.settings_updates_source_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                val repoLocalInvalid =
+                    repoDraft.isNotBlank() && UpdatePolicy.normalizeRepo(repoDraft) == null
+                val repoInvalid = repoLocalInvalid || saveResultError == SaveUpdateResult.INVALID_REPO
+                val tokenInvalid = saveResultError == SaveUpdateResult.INVALID_TOKEN
+                OutlinedTextField(
+                    value = repoDraft,
+                    onValueChange = {
+                        repoDraft = it
+                        repoEdited = true
+                        saveResultError = null
+                    },
+                    label = { Text(stringResource(R.string.settings_updates_repo_label)) },
+                    placeholder = { Text(UpdatePolicy.DEFAULT_REPO) },
+                    supportingText = {
+                        Text(
+                            stringResource(
+                                if (repoInvalid) {
+                                    R.string.settings_updates_repo_invalid
+                                } else {
+                                    R.string.settings_updates_repo_hint
+                                }
+                            )
+                        )
+                    },
+                    isError = repoInvalid,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { repoFocused = it.isFocused },
+                )
+                OutlinedTextField(
+                    value = tokenDraft,
+                    onValueChange = {
+                        tokenDraft = it
+                        tokenEdited = true
+                        saveResultError = null
+                    },
+                    label = { Text(stringResource(R.string.settings_updates_token_label)) },
+                    supportingText = {
+                        Text(
+                            stringResource(
+                                if (tokenInvalid) {
+                                    R.string.settings_updates_token_invalid
+                                } else {
+                                    R.string.settings_updates_token_hint
+                                }
+                            )
+                        )
+                    },
+                    isError = tokenInvalid,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { password() },
+                )
+                OutlinedButton(
+                    onClick = {
+                        uiScope.launch {
+                            val result = vm.saveUpdateSource(repoDraft, tokenDraft, tokenEdited)
+                            if (result == SaveUpdateResult.OK) {
+                                saveResultError = null
+                                repoEdited = false
+                                val trimmed = repoDraft.trim()
+                                repoDraft = if (trimmed.isEmpty()) {
+                                    ""
+                                } else {
+                                    UpdatePolicy.normalizeRepo(trimmed) ?: ""
+                                }
+                                tokenEdited = false
+                            } else {
+                                saveResultError = result
+                            }
+                        }
+                    },
+                    enabled = !repoLocalInvalid,
+                ) {
+                    Text(stringResource(R.string.settings_updates_source_save))
+                }
+                if (saveResultError == SaveUpdateResult.SAVE_FAILED) {
+                    Text(
+                        stringResource(R.string.settings_updates_source_failed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
 

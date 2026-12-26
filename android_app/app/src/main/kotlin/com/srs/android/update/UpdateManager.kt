@@ -64,10 +64,17 @@ class UpdateManager(
     private val debugLog: DebugLog?,
 ) {
     sealed interface CheckOutcome {
-        data class UpToDate(val tag: String, val checkedAtMs: Long) : CheckOutcome
+        data class UpToDate(
+            val tag: String,
+            val checkedAtMs: Long,
+            val htmlUrl: String? = null,
+            val repo: String = UpdatePolicy.DEFAULT_REPO,
+        ) : CheckOutcome
         data class Available(
             val selected: SelectedRelease,
             val checkedAtMs: Long,
+            val repo: String = UpdatePolicy.DEFAULT_REPO,
+            val token: String = "",
         ) : CheckOutcome
         data class Error(val message: String, val retryAfterMs: Long? = null) : CheckOutcome
     }
@@ -176,6 +183,11 @@ class UpdateManager(
         runCatching { File(updatesDir, APK_FILE_NAME).delete() }
     }
 
+    /** Drop the cached releases response after the update source changes. */
+    fun clearCache() {
+        runCatching { cacheFile.delete() }
+    }
+
     // --- Update check ------------------------------------------------------
 
     suspend fun checkLatest(): CheckOutcome = checkMutex.withLock {
@@ -183,10 +195,18 @@ class UpdateManager(
             try {
                 ensureCleanup()
                 val startedAt = System.currentTimeMillis()
-                val cache = readCache()
-                val url = "${UpdatePolicy.RELEASES_URL}?per_page=30"
-                val result = try {
-                    apiGet(url, cache?.etag)
+                val repo = UpdatePolicy.effectiveRepo(
+                    runCatching { settings.loadUpdateRepo() }.getOrDefault("")
+                )
+                val token = runCatching { settings.loadUpdateToken() }.getOrDefault("")
+                val authorized = token.isNotEmpty()
+                val cached = readCache()?.takeIf {
+                    it.repo == repo && it.authorized == authorized
+                }
+                val cache = cached?.takeIf { !it.etag.isNullOrBlank() }
+                val url = UpdatePolicy.releasesUrl(repo)
+                var result = try {
+                    apiGet(url, cache?.etag, token)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: IOException) {
@@ -200,6 +220,22 @@ class UpdateManager(
                     debugLog?.logError("update check failed", e)
                     return@withContext CheckOutcome.Error(e.message ?: "Update check failed")
                 }
+                if (result.code == 304 && cache?.body?.isNotBlank() != true) {
+                    // 304 without a matching cached body: refetch unconditionally.
+                    result = try {
+                        apiGet(url, null, token)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IOException) {
+                        persistNetworkBackoff(startedAt)
+                        debugLog?.log(DebugLog.Tag.APP, "update check failed", e.message)
+                        return@withContext CheckOutcome.Error(e.message ?: "Network error")
+                    } catch (e: Exception) {
+                        persistCheck(startedAt, null)
+                        debugLog?.logError("update check failed", e)
+                        return@withContext CheckOutcome.Error(e.message ?: "Update check failed")
+                    }
+                }
                 val now = System.currentTimeMillis()
                 val body: String = when (result.code) {
                     200 -> result.body
@@ -207,7 +243,22 @@ class UpdateManager(
                         persistCheck(now, null)
                         return@withContext CheckOutcome.Error("Update check failed: empty cache")
                     }
+                    401 -> {
+                        persistCheck(now, null)
+                        return@withContext CheckOutcome.Error(
+                            "GitHub token was rejected. Check the token in Settings > Updates."
+                        )
+                    }
                     403, 429 -> {
+                        val rateLimited = result.code == 429 ||
+                            result.rateLimitRemaining?.trim() == "0" ||
+                            !result.retryAfter.isNullOrBlank()
+                        if (!rateLimited) {
+                            persistCheck(now, null)
+                            return@withContext CheckOutcome.Error(
+                                "GitHub returned HTTP 403: ${httpErrorDetail(result.body)}"
+                            )
+                        }
                         val retryAfterMs =
                             computeRetryAfterMs(result.retryAfter, result.rateLimitReset, now)
                         persistCheck(now, retryAfterMs?.let { now + it })
@@ -216,14 +267,19 @@ class UpdateManager(
                             "update check rate limited",
                             "retryAfterMs=$retryAfterMs",
                         )
-                        return@withContext CheckOutcome.Error(
-                            "GitHub rate limit reached. Try again later.",
-                            retryAfterMs,
-                        )
+                        val message = if (!authorized) {
+                            "GitHub rate limit reached. Try again later, or add a GitHub token " +
+                                "in Settings > Updates."
+                        } else {
+                            "GitHub rate limit reached. Try again later."
+                        }
+                        return@withContext CheckOutcome.Error(message, retryAfterMs)
                     }
                     404 -> {
                         persistCheck(now, null)
-                        return@withContext CheckOutcome.Error("No releases found")
+                        return@withContext CheckOutcome.Error(
+                            "Repository $repo not found, or it is private and needs a token."
+                        )
                     }
                     else -> {
                         persistCheck(now, null)
@@ -241,7 +297,9 @@ class UpdateManager(
                 if (result.code == 200) {
                     runCatching {
                         cacheFile.parentFile?.mkdirs()
-                        cacheFile.writeText(json.encodeToString(UpdateCache(result.etag, body)))
+                        cacheFile.writeText(
+                            json.encodeToString(UpdateCache(result.etag, body, repo, authorized))
+                        )
                     }
                 }
                 val selected = UpdatePolicy.selectRelease(releases) ?: run {
@@ -261,20 +319,26 @@ class UpdateManager(
                     lastSeenVersionCode = state.lastSeenVersionCode,
                     installedVersionCode = installedVersionCode,
                     selected = selected,
+                    repo = repo,
                 )
                 persistCheck(now, null)
                 debugLog?.log(
                     DebugLog.Tag.APP,
                     "update check",
-                    "tag=${selected.tag} available=" +
+                    "repo=$repo tag=${selected.tag} available=" +
                         "${availability == UpdatePolicy.Availability.AVAILABLE} " +
                         "signers=${installedSigners.size}",
                 )
                 when (availability) {
                     UpdatePolicy.Availability.UP_TO_DATE ->
-                        CheckOutcome.UpToDate(selected.tag, now)
+                        CheckOutcome.UpToDate(
+                            selected.tag,
+                            now,
+                            selected.release.html_url.takeIf { it.isNotBlank() },
+                            repo,
+                        )
                     UpdatePolicy.Availability.AVAILABLE ->
-                        CheckOutcome.Available(selected, now)
+                        CheckOutcome.Available(selected, now, repo, token)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -305,25 +369,42 @@ class UpdateManager(
         rateLimitReset: String?,
         nowMs: Long,
     ): Long? {
+        var delay: Long? = null
         val raw = retryAfter?.trim()
         if (!raw.isNullOrEmpty()) {
-            raw.toLongOrNull()?.let { seconds ->
-                return seconds.coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L
-            }
-            try {
-                val at = ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME)
-                    .toInstant().toEpochMilli()
-                return (at - nowMs).coerceAtLeast(0L)
-            } catch (_: Exception) {
+            delay = raw.toLongOrNull()?.let { seconds ->
+                try {
+                    Math.multiplyExact(seconds.coerceAtLeast(0L), 1000L)
+                } catch (_: ArithmeticException) {
+                    Long.MAX_VALUE
+                }
+            } ?: run {
+                try {
+                    val at = ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME)
+                        .toInstant().toEpochMilli()
+                    (at - nowMs).coerceAtLeast(0L)
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
-        val reset = rateLimitReset?.trim()?.toLongOrNull() ?: return null
-        val resetMs = try {
-            Math.multiplyExact(reset, 1000L)
-        } catch (_: ArithmeticException) {
-            return null
+        if (delay == null) {
+            val reset = rateLimitReset?.trim()?.toLongOrNull()
+            if (reset != null) {
+                val resetMs = try {
+                    Math.multiplyExact(reset, 1000L)
+                } catch (_: ArithmeticException) {
+                    null
+                }
+                if (resetMs != null && resetMs > nowMs) delay = resetMs - nowMs
+            }
         }
-        return if (resetMs > nowMs) resetMs - nowMs else null
+        return delay?.coerceIn(0L, MAX_RATE_LIMIT_BACKOFF_MS)
+    }
+
+    private fun httpErrorDetail(body: String): String {
+        val compact = body.trim().replace(Regex("\\s+"), " ")
+        return compact.take(200).ifEmpty { "Forbidden" }
     }
 
     // --- Installed app info ------------------------------------------------
@@ -373,10 +454,14 @@ class UpdateManager(
 
     suspend fun downloadAndInstall(
         selected: SelectedRelease,
+        repo: String,
+        token: String,
         onProgress: (Long, Long) -> Unit,
     ): InstallOutcome = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
             val asset = selected.asset
+            val fingerprint = UpdatePolicy.assetFingerprint(selected, repo)
+            val downloadUrl = UpdatePolicy.downloadUrlFor(asset, token.isNotEmpty())
             val dir = updatesDir
             val part = File(dir, PART_FILE_NAME)
             val apk = File(dir, APK_FILE_NAME)
@@ -384,6 +469,11 @@ class UpdateManager(
                 ensureCleanupLocked()
                 if (!context.packageManager.canRequestPackageInstalls()) {
                     return@withContext InstallOutcome.NeedPermission
+                }
+                if (downloadUrl == null) {
+                    return@withContext InstallOutcome.Error(
+                        "The update download URL is not allowed."
+                    )
                 }
                 val expectedSize = if (asset.size > 0) asset.size else DEFAULT_EXPECTED_BYTES
                 val usable = runCatching { context.cacheDir.usableSpace }.getOrDefault(0L)
@@ -397,11 +487,12 @@ class UpdateManager(
                 val md = MessageDigest.getInstance("SHA-256")
                 try {
                     downloadToFile(
-                        url = asset.browser_download_url,
+                        url = downloadUrl,
                         part = part,
                         onProgress = onProgress,
                         expectedSize = asset.size,
                         digest = md,
+                        token = token,
                     )
                 } catch (e: CancellationException) {
                     runCatching { part.delete() }
@@ -458,7 +549,7 @@ class UpdateManager(
                     if (failure == VerifyFailure.VERSION_NOT_NEWER) {
                         runCatching {
                             settings.setUpdateSeen(
-                                selected.assetFingerprint,
+                                fingerprint,
                                 archive.versionCode,
                             )
                         }
@@ -469,7 +560,7 @@ class UpdateManager(
                 // Persist before handing off to PackageInstaller so a later
                 // failed install still suppresses re-downloading this asset.
                 runCatching {
-                    settings.setUpdateSeen(selected.assetFingerprint, archive.versionCode)
+                    settings.setUpdateSeen(fingerprint, archive.versionCode)
                 }
 
                 return@withContext try {
@@ -504,6 +595,7 @@ class UpdateManager(
         onProgress: (Long, Long) -> Unit,
         expectedSize: Long,
         digest: MessageDigest,
+        token: String,
     ) {
         var current = url
         var hops = 0
@@ -511,11 +603,17 @@ class UpdateManager(
             if (!UpdatePolicy.isAllowedUpdateUrl(current)) {
                 throw UpdateFailure("The update download URL is not allowed.")
             }
-            val request = Request.Builder()
+            val builder = Request.Builder()
                 .url(current)
                 .header("User-Agent", userAgent)
-                .get()
-                .build()
+            // API asset downloads need the octet-stream Accept and (for
+            // private repos) the token; never forward the token to any other
+            // host on the redirect chain.
+            if (UpdatePolicy.isApiGitHubUrl(current)) {
+                builder.header("Accept", "application/octet-stream")
+                if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
+            }
+            val request = builder.get().build()
             val response = execute(downloadClient, request)
             if (response.code in REDIRECT_CODES) {
                 val location = response.header("Location")
@@ -673,9 +771,10 @@ class UpdateManager(
         val etag: String?,
         val retryAfter: String?,
         val rateLimitReset: String?,
+        val rateLimitRemaining: String? = null,
     )
 
-    private suspend fun apiGet(url: String, ifNoneMatch: String?): ApiResult {
+    private suspend fun apiGet(url: String, ifNoneMatch: String?, token: String): ApiResult {
         var current = url
         var hops = 0
         while (true) {
@@ -687,6 +786,10 @@ class UpdateManager(
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .header("User-Agent", userAgent)
+            // The token is a secret: only ever send it to api.github.com.
+            if (token.isNotEmpty() && UpdatePolicy.isApiGitHubUrl(current)) {
+                builder.header("Authorization", "Bearer $token")
+            }
             if (!ifNoneMatch.isNullOrBlank()) builder.header("If-None-Match", ifNoneMatch)
             val response = execute(baseClient, builder.get().build())
             if (response.code in REDIRECT_CODES) {
@@ -714,6 +817,7 @@ class UpdateManager(
                     etag = resp.header("ETag"),
                     retryAfter = resp.header("Retry-After"),
                     rateLimitReset = resp.header("X-RateLimit-Reset"),
+                    rateLimitRemaining = resp.header("X-RateLimit-Remaining"),
                 )
             }
         }
@@ -759,5 +863,6 @@ class UpdateManager(
         private const val STALE_PART_MS = 5L * 60 * 1000
         private const val STALE_APK_MS = 24L * 60 * 60 * 1000
         private const val NETWORK_BACKOFF_MS = 15L * 60 * 1000
+        private const val MAX_RATE_LIMIT_BACKOFF_MS = 60L * 60 * 1000
     }
 }

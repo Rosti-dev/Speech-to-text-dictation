@@ -138,8 +138,6 @@
     <string name="history_meeting_copy">Скопіювати всю зустріч</string>
 
     <!-- Помилки сполучення -->
-    <string name="pair_error_auth">Неправильний PIN або хост відхилив запит - перевірте PIN і адресу хоста</string>
-    <string name="pair_error_reach">Не вдається зв’язатися з хостом - перевірте IP/порт і Wi-Fi</string>
     <string name="pair_error_detail_label">Подробиці</string>
     <string name="dictation_host_not_allowed">Хост не дозволив віддалене введення для цього пристрою.</string>
     <string name="ime_remote_not_allowed">Хост не дозволив віддалене введення для цього пристрою</string>

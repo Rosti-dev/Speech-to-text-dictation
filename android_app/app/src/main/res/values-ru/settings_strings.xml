@@ -108,4 +108,14 @@
     <string name="settings_updates_installed">Обновление установлено.</string>
     <string name="settings_updates_error">Не удалось обновить: %1$s</string>
     <string name="settings_updates_install_failed">Не удалось установить обновление.</string>
+    <string name="settings_updates_source_title">Источник обновлений</string>
+    <string name="settings_updates_repo_label">Репозиторий GitHub</string>
+    <string name="settings_updates_repo_hint">owner/name или https://github.com/owner/name. Оставьте пустым для репозитория по умолчанию Rosti-dev/Speech-to-text-dictation.</string>
+    <string name="settings_updates_repo_invalid">Введите owner/name или URL репозитория на github.com, например owner/repo.</string>
+    <string name="settings_updates_token_label">Токен GitHub (необязательно)</string>
+    <string name="settings_updates_token_hint">Нужен только для приватных репозиториев. Оставьте пустым, чтобы удалить сохранённый токен.</string>
+    <string name="settings_updates_source_save">Сохранить источник обновлений</string>
+    <string name="settings_updates_open_release">Открыть последний релиз на GitHub</string>
+    <string name="settings_updates_token_invalid">Токен недействителен. Он не должен содержать пробелы или символы вне ASCII.</string>
+    <string name="settings_updates_source_failed">Не удалось сохранить источник обновлений. Повторите попытку.</string>
 </resources>

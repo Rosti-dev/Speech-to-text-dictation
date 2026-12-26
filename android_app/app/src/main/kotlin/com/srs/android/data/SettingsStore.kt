@@ -14,6 +14,7 @@ import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -39,6 +40,7 @@ private const val KEY_PAIRING_ID = "pairing_identity"
 /** Pinned host identity (pairing v3): 64-hex SPKI SHA-256 and certificate PEM. */
 private const val KEY_HOST_ID = "host_id"
 private const val KEY_CERT_PEM = "host_cert_pem"
+private const val KEY_UPDATE_TOKEN = "update_github_token"
 /** Default retention for finished job metadata and History dedupe receipts. */
 private const val DEFAULT_RETENTION_DAYS = 90
 /** Default meeting segment length: 5 minutes. */
@@ -90,6 +92,7 @@ class SettingsStore(private val app: Context) {
         val UPDATE_LAST_SEEN_FINGERPRINT = stringPreferencesKey("update_last_seen_fingerprint")
         val UPDATE_LAST_SEEN_VERSION_CODE = longPreferencesKey("update_last_seen_version_code")
         val UPDATE_LAST_INSTALL_RESULT = stringPreferencesKey("update_last_install_result")
+        val UPDATE_GITHUB_REPO = stringPreferencesKey("update_github_repo")
     }
 
     // Serializes pairing credential mutations (startup legacy discard, clear,
@@ -768,6 +771,58 @@ class SettingsStore(private val app: Context) {
     /** One-shot disk read for the auto-check gate. */
     suspend fun loadUpdateAutoCheck(): Boolean =
         app.prefsDataStore.data.first()[Plain.UPDATE_AUTO_CHECK] ?: true
+
+    /** Custom GitHub update repository ("owner/name"); "" means the default. */
+    val updateRepoRaw: StateFlow<String> = app.prefsDataStore.data.map {
+        it[Plain.UPDATE_GITHUB_REPO] ?: ""
+    }.stateIn(scope, SharingStarted.Eagerly, "")
+
+    /** One-shot disk read of the configured update repository ("" = default). */
+    suspend fun loadUpdateRepo(): String =
+        app.prefsDataStore.data.first()[Plain.UPDATE_GITHUB_REPO] ?: ""
+
+    /** Persist the normalized update repository, or "" when blank/invalid. */
+    suspend fun setUpdateRepo(raw: String) {
+        val normalized = UpdatePolicy.normalizeRepo(raw) ?: ""
+        app.prefsDataStore.edit { it[Plain.UPDATE_GITHUB_REPO] = normalized }
+    }
+
+    /** Optional GitHub API token for updating from private repositories. */
+    suspend fun loadUpdateToken(): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = securePrefs.getString(KEY_UPDATE_TOKEN, null).orEmpty().trim()
+            if (UpdatePolicy.isValidToken(raw)) raw else ""
+        }.getOrDefault("")
+    }
+
+    /**
+     * Save (or clear, when blank) the optional update token, committed
+     * synchronously on an IO thread. Returns the commit result; invalid
+     * tokens are never written and return false.
+     */
+    suspend fun saveUpdateToken(token: String): Boolean = withContext(Dispatchers.IO) {
+        val trimmed = token.trim()
+        if (trimmed.isNotEmpty() && !UpdatePolicy.isValidToken(trimmed)) {
+            return@withContext false
+        }
+        runCatching {
+            val edit = securePrefs.edit()
+            if (trimmed.isEmpty()) {
+                edit.remove(KEY_UPDATE_TOKEN)
+            } else {
+                edit.putString(KEY_UPDATE_TOKEN, trimmed)
+            }
+            edit.commit()
+        }.getOrDefault(false)
+    }
+
+    /** Reset the update-check throttle so a new source checks immediately. */
+    suspend fun clearUpdateThrottle() {
+        app.prefsDataStore.edit { prefs ->
+            prefs[Plain.UPDATE_LAST_CHECK_AT] = 0L
+            prefs[Plain.UPDATE_NEXT_ALLOWED_AT] = 0L
+        }
+    }
 
     /**
      * One-shot disk read of the updater throttling state. Never use the

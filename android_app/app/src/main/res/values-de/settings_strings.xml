@@ -108,4 +108,14 @@
     <string name="settings_updates_installed">Update installiert.</string>
     <string name="settings_updates_error">Update fehlgeschlagen: %1$s</string>
     <string name="settings_updates_install_failed">Update-Installation fehlgeschlagen.</string>
+    <string name="settings_updates_source_title">Update-Quelle</string>
+    <string name="settings_updates_repo_label">GitHub-Repository</string>
+    <string name="settings_updates_repo_hint">owner/name oder https://github.com/owner/name. Leer lassen für das Standard-Repository Rosti-dev/Speech-to-text-dictation.</string>
+    <string name="settings_updates_repo_invalid">Gib owner/name oder eine github.com-Repository-URL ein, zum Beispiel owner/repo.</string>
+    <string name="settings_updates_token_label">GitHub-Token (optional)</string>
+    <string name="settings_updates_token_hint">Nur für private Repository nötig. Leer lassen, um den gespeicherten Token zu entfernen.</string>
+    <string name="settings_updates_source_save">Update-Quelle speichern</string>
+    <string name="settings_updates_open_release">Neuestes Release auf GitHub öffnen</string>
+    <string name="settings_updates_token_invalid">Der Token ist ungültig. Er darf keine Leerzeichen oder Nicht-ASCII-Zeichen enthalten.</string>
+    <string name="settings_updates_source_failed">Die Update-Quelle konnte nicht gespeichert werden. Versuche es erneut.</string>
 </resources>

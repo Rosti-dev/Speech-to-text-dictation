@@ -108,4 +108,14 @@
     <string name="settings_updates_installed">Update installed.</string>
     <string name="settings_updates_error">Update failed: %1$s</string>
     <string name="settings_updates_install_failed">Update install failed.</string>
+    <string name="settings_updates_source_title">Update source</string>
+    <string name="settings_updates_repo_label">GitHub repository</string>
+    <string name="settings_updates_repo_hint">owner/name or https://github.com/owner/name. Leave empty for the default repository Rosti-dev/Speech-to-text-dictation.</string>
+    <string name="settings_updates_repo_invalid">Enter owner/name or a github.com repository URL, for example owner/repo.</string>
+    <string name="settings_updates_token_label">GitHub token (optional)</string>
+    <string name="settings_updates_token_hint">Only needed for private repositories. Leave empty to remove the saved token.</string>
+    <string name="settings_updates_source_save">Save update source</string>
+    <string name="settings_updates_open_release">Open latest release on GitHub</string>
+    <string name="settings_updates_token_invalid">The token is invalid. It must not contain spaces or non-ASCII characters.</string>
+    <string name="settings_updates_source_failed">Could not save the update source. Try again.</string>
 </resources>

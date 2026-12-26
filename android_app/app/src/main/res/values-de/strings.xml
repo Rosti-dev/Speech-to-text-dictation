@@ -138,8 +138,6 @@
     <string name="history_meeting_copy">Ganzes Meeting kopieren</string>
 
 <!-- Kopplungsfehler -->
-    <string name="pair_error_auth">Falsche PIN oder Host hat die Anfrage abgelehnt - prüfe PIN und Host-Adresse</string>
-    <string name="pair_error_reach">Host nicht erreichbar - prüfe IP/Port und WLAN</string>
     <string name="pair_error_detail_label">Details</string>
     <string name="dictation_host_not_allowed">Der Host hat Remote-Tippen für dieses Gerät nicht erlaubt.</string>
     <string name="ime_remote_not_allowed">Der Host hat Remote-Tippen für dieses Gerät nicht erlaubt</string>
