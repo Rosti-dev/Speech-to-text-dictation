@@ -61,13 +61,13 @@
 
     <!-- Pairing screen -->
     <string name="ui_pair_title">Mit VoxNote koppeln</string>
-    <string name="ui_pair_desc">Gib die Host-Adresse ein (https://...). Vergleiche den passenden Code im Dialog „Neues Gerät koppeln“ auf dem Host und tippe auf „Codes stimmen überein“.</string>
+    <string name="ui_pair_desc">Starte den Kopplungsmodus am PC (Menü Pairing-Modus in der Taskleiste oder Paar neues Gerät öffnen), gib dann hier die PC-Adresse ein und tippe auf Koppeln. Vergleiche den passenden Code auf beiden Bildschirmen.</string>
     <string name="ui_pair_host_label">Host-URL/IP</string>
     <string name="ui_pair_device_label">Gerätename (optional)</string>
     <string name="ui_pair_success">Gekoppelt als „%1$s“ (%2$s). Zur Live-Ansicht gewechselt.</string>
     <string name="ui_pairing_in_progress">Kopplung läuft…</string>
     <string name="ui_pair">Koppeln</string>
-    <string name="ui_pair_host_hint">Auf dem Host: Rechtsklick auf das Tray-Symbol, „Neues Gerät koppeln…“ öffnen, den passenden Code auf beiden Bildschirmen vergleichen, im Host-Dialog auf „Erlauben“ klicken und hier auf „Codes stimmen überein“ tippen.</string>
+    <string name="ui_pair_host_hint">Wenn am PC eine Kopplungsanfrage von diesem Telefon erscheint, vergleiche den passenden Code und erlaube sie dort. Inhaber funktioniert nur, wenn am PC \'Owner-Anfragen erlauben\' aktiv ist.</string>
     <string name="ui_pair_code_title">Passender Code</string>
     <string name="ui_pair_code_hint">Vergleiche diesen Code mit dem Code auf dem Host. Tippe nur auf „Codes stimmen überein“, wenn beide identisch sind.</string>
     <string name="ui_pair_codes_match">Codes stimmen überein</string>
@@ -79,10 +79,9 @@
     <string name="ui_pair_error_host">Gib eine gültige Host-Adresse und einen Port (1-65535) ein.</string>
     <string name="ui_pair_error_http">Nur https://-Host-Adressen sind erlaubt. Vergiss den Host und kopple neu.</string>
     <string name="ui_pair_error_denied">Der Host-Bediener hat diese Kopplungsanfrage abgelehnt.</string>
-    <string name="ui_pair_error_cancelled">Die Kopplungsanfrage wurde auf dem Host abgebrochen.</string>
+    <string name="ui_pair_error_cancelled">Die Kopplungsanfrage wurde am Host abgebrochen oder ersetzt.</string>
     <string name="ui_pair_error_expired">Die Kopplungssitzung ist abgelaufen. Starte die Kopplung erneut.</string>
     <string name="ui_pair_error_invalid">Der Host hat die Kopplungsdaten abgelehnt. Starte die Kopplung erneut.</string>
-    <string name="ui_pair_error_no_session">Auf dem Host gibt es keine aktive Kopplungssitzung. Starte dort zuerst „Neues Gerät koppeln“.</string>
     <string name="ui_pair_error_claimed">Ein anderes Gerät hat diese Kopplungssitzung bereits beansprucht. Starte die Kopplung erneut.</string>
     <string name="ui_pair_error_rate">Zu viele Kopplungsversuche. Warte kurz und versuche es erneut.</string>
     <string name="ui_pair_role_choose">Koppeln als</string>

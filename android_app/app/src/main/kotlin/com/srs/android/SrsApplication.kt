@@ -21,6 +21,7 @@ import com.srs.android.data.CallAudioStore
 import com.srs.android.data.CallDiagnosticsStore
 import com.srs.android.data.CallMetaStore
 import com.srs.android.data.DebugLog
+import com.srs.android.data.ExternalCopyStore
 import com.srs.android.data.ImeMemory
 import com.srs.android.data.LocaleHelper
 import com.srs.android.data.LogShipper
@@ -64,6 +65,10 @@ class SrsApplication : Application() {
 
     /** Local plain-text notes. No sync, no background work. */
     lateinit var notes: NotesStore
+        private set
+
+    /** Mirrors transcripts/notes/call notes into Documents/VoxNote (opt-in). */
+    lateinit var externalCopies: ExternalCopyStore
         private set
     lateinit var recorder: AudioRecorder
         private set
@@ -154,15 +159,17 @@ class SrsApplication : Application() {
 
             override fun onActivityStopped(activity: Activity) {
                 startedActivities = (startedActivities - 1).coerceAtLeast(0)
-                appScope.launch {
-                    runCatching { updates.onAppBackgrounded() }
+                if (startedActivities == 0) {
+                    appScope.launch {
+                        runCatching { updates.onAppBackgrounded() }
+                    }
                 }
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityResumed(activity: Activity) {
                 appScope.launch {
-                    runCatching { updates.onAppForegrounded() }
+                    retryMeetingAnchorIfNeeded()
                 }
             }
             override fun onActivityPaused(activity: Activity) = Unit
@@ -182,12 +189,16 @@ class SrsApplication : Application() {
             runCatching { settings.loadUpdateAutoCheck() }
                 .onSuccess { updates.onAutoCheckChanged(it) }
         }
+        // Warm the opt-in Documents/VoxNote copy flag before any transcript or
+        // note can be appended, so the copy engine never sees a stale "off".
+        appScope.launch { runCatching { settings.loadExternalCopies() } }
         // Fail-closed startup reconciliation for legacy/partial pairing state:
         // unpinned tokens, orphan pins and http:// hosts are cleared/migrated.
         appScope.launch { runCatching { settings.discardLegacyPairing() } }
         imeMemory = ImeMemory(this)
-        transcripts = TranscriptStore(this)
-        notes = NotesStore(this)
+        externalCopies = ExternalCopyStore(this)
+        transcripts = TranscriptStore(this, externalCopies)
+        notes = NotesStore(this, externalCopies)
         mediaFocus = MediaFocusController(
             context = this,
             enabled = { settings.pauseMediaOnRecord.value },
@@ -252,7 +263,7 @@ class SrsApplication : Application() {
                 runCatching {
                     if (active) {
                         val call = meeting.isCallRecording
-                        if (RecordingService.canStartMicForegroundNow(this)) {
+                        if (RecordingService.canStartMicForegroundNow()) {
                             val ok = RecordingService.start(
                                 this,
                                 RecordingService.CALLER_MEETING,
@@ -465,12 +476,14 @@ class SrsApplication : Application() {
                 settings.deviceName.value,
                 job.requestId,
                 job.meetingId,
+                source = job.source,
             )
             else -> transcripts.append(
                 text,
                 settings.language.value,
                 settings.deviceName.value,
                 job.requestId,
+                source = job.source,
             )
         }
     }
@@ -488,7 +501,7 @@ class SrsApplication : Application() {
             meetingFinishing = meeting.status.value is MeetingRecorder.Status.Finishing,
             callActive = callRecorder.isCallActive(),
             imeVisible = VoiceInputIMEService.isKeyboardVisible(),
-            bubbleVisible = FloatingBubbleService.isShowing,
+            bubbleRecording = FloatingBubbleService.isRecording,
             anchorClaimed = RecordingService.hasClaims(),
         )
         return !allowed || InstallGate.captureActive()
@@ -519,13 +532,52 @@ class SrsApplication : Application() {
     }
 
     /**
-     * Turn the floating mic off from its notification action: clear the
-     * persistent choice and stop the overlay service. Uses appScope so the
-     * preference write finishes even if the service is torn down immediately.
+     * Startup-failure cleanup for the floating mic: clear the persistent
+     * choice and stop the overlay service. Uses appScope so the preference
+     * write finishes even if the service is torn down immediately. Normal
+     * turn-off paths in [FloatingBubbleService] persist the preference before
+     * stopping themselves.
      */
     fun disableFloatingBubble() {
         appScope.launch { runCatching { settings.setFloatingBubble(false) } }
         com.srs.android.overlay.FloatingBubbleService.stop(this)
+    }
+
+    /**
+     * The meeting recorder skips its microphone foreground anchor when the app
+     * was backgrounded without while-in-use eligibility. Retry once an
+     * Activity is visible again so the anchor is restored.
+     */
+    private fun retryMeetingAnchorIfNeeded() {
+        runCatching {
+            if (!meeting.isActive || RecordingService.hasClaims() ||
+                !RecordingService.canStartMicForegroundNow()
+            ) {
+                return
+            }
+            val call = meeting.isCallRecording
+            val ok = RecordingService.start(
+                this,
+                RecordingService.CALLER_MEETING,
+                getString(
+                    if (call) R.string.call_notification_title
+                    else R.string.meeting_notification_title
+                ),
+                getString(
+                    if (call) R.string.call_notification_text
+                    else R.string.meeting_notification_text
+                ),
+            )
+            if (!ok) {
+                debugLog.log(
+                    DebugLog.Tag.RECORDER,
+                    "recording anchor not started",
+                    "call=$call retry=true",
+                )
+            }
+        }.onFailure {
+            debugLog.logError("Recording service anchor retry failed", it)
+        }
     }
 
     /** Start the [LogShipper] if the user opted in; safe to call repeatedly. */

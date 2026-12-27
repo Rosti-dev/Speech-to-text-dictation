@@ -124,7 +124,7 @@
 "settings.retention.days" = "%d Tage";
 "settings.destination" = "Diktatziel";
 "settings.filler" = "Füllwörter entfernen";
-"settings.filler.hint" = "Entfernt Füllwörter wie äh, ähm, uh und um. Deutsche Wörter wie er bleiben unangetastet.";
+"settings.filler.hint" = "Entfernt Füllwörter wie äh, ähm, uh, uhm und hmm. Deutsche Wörter wie er und um (wie in um 8 Uhr) bleiben unangetastet.";
 "settings.disconnect" = "Trennen";
 "settings.version" = "Version";
 

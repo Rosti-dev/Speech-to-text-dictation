@@ -1,6 +1,10 @@
 package com.srs.android.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -128,13 +133,19 @@ fun CopyButton(
  * The big recording toggle FAB. Two states:
  * - IDLE → big green microphone FAB (start).
  * - RECORDING/STREAMING/UPLOADING → big red stop FAB (stop).
+ *
+ * [onLongPress] (optional) fires on a long press instead of the click, with
+ * the platform long-press haptic. The main screen uses it to toggle the
+ * floating mic button without starting a recording.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecordToggle(
     state: RecordingPipeline.State,
     onStart: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongPress: (() -> Unit)? = null,
 ) {
     val recording = state == RecordingPipeline.State.RECORDING ||
                     state == RecordingPipeline.State.STREAMING ||
@@ -143,15 +154,30 @@ fun RecordToggle(
                     else MaterialTheme.colorScheme.primary
     val content = if (recording) MaterialTheme.colorScheme.onError
                   else MaterialTheme.colorScheme.onPrimary
-    FloatingActionButton(
-        onClick = if (recording) onStop else onStart,
-        containerColor = container,
+    val shape = RoundedCornerShape(28.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val indication = LocalIndication.current
+    Surface(
+        shape = shape,
+        color = container,
         contentColor = content,
-        shape = RoundedCornerShape(28.dp),
-        modifier = modifier.size(96.dp),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .size(96.dp)
+            // No clip here: the Surface clips itself and an outer clip kills
+            // shadowElevation.
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = indication,
+                role = Role.Button,
+                onClick = if (recording) onStop else onStart,
+                onLongClick = onLongPress,
+            ),
     ) {
-        if (recording) Icon(Icons.Filled.Stop, contentDescription = stringResource(R.string.ui_cd_stop))
-        else Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.ui_cd_record))
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (recording) Icon(Icons.Filled.Stop, contentDescription = stringResource(R.string.ui_cd_stop))
+            else Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.ui_cd_record))
+        }
     }
 }
 

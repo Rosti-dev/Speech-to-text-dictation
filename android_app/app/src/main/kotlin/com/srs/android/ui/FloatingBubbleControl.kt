@@ -27,6 +27,9 @@ import androidx.lifecycle.LifecycleOwner
 import com.srs.android.R
 import com.srs.android.audio.CallMicAccess
 import com.srs.android.overlay.FloatingBubbleService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Shared floating-mic toggle state and enable flow, used by both the main
@@ -144,17 +147,39 @@ class FloatingBubbleController internal constructor(
 
     /**
      * Persist first, then start, so a quick off-toggle can never race an old
-     * pending "on" preference into an unintended restart. If the service cannot
-     * be started, roll the preference back.
+     * pending "on" preference into an unintended restart. Runs in a
+     * non-cancellable block because a key change (including the state change
+     * at the end) cancels the LaunchedEffect; cancelling mid-write could leave
+     * the preference behind the started service. If the service cannot be
+     * started, roll the preference back.
      */
-    suspend fun persistAndStartIfReady() {
-        if (!resumed || !wanted || !micAllowed || !overlayAllowed) return
-        wanted = false
-        runCatching { vm.settings.setFloatingBubble(true) }
-        if (!FloatingBubbleService.start(context)) {
+    suspend fun persistAndStartIfReady() = withContext(NonCancellable) {
+        if (!resumed || !wanted || !micAllowed || !overlayAllowed) return@withContext
+        try {
+            vm.settings.setFloatingBubble(true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best effort; the service start below validates the runnable state.
+        }
+        // The user toggled off while the write was in flight: our "true" may
+        // have landed after their "false", so restore the off preference and
+        // never start the service.
+        if (!wanted) {
             runCatching { vm.settings.setFloatingBubble(false) }
+            return@withContext
+        }
+        if (!FloatingBubbleService.start(context)) {
+            try {
+                vm.settings.setFloatingBubble(false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Rollback is best effort; the start already failed.
+            }
             Toast.makeText(context, R.string.bubble_start_failed, Toast.LENGTH_LONG).show()
         }
+        wanted = false
     }
 }
 

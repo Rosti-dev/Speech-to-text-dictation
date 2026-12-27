@@ -124,7 +124,7 @@
 "settings.retention.days" = "%d дн.";
 "settings.destination" = "Куда отправлять диктовку";
 "settings.filler" = "Убирать слова-паразиты";
-"settings.filler.hint" = "Убирает слова-паразиты (э, м, а, угу). Немецкое er не затрагивается.";
+"settings.filler.hint" = "Убирает слова-паразиты (э, м, а, угу). Немецкие er и um (как в um 8 Uhr) не затрагиваются.";
 "settings.disconnect" = "Отключить";
 "settings.version" = "Версия";
 

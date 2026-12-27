@@ -39,6 +39,11 @@ data class TranscriptEntry(
      * together.
      */
     val groupId: String? = null,
+    /**
+     * Where this transcript came from: "recording", "import", "meeting" or
+     * "call". Null on entries written before this field existed.
+     */
+    val source: String? = null,
 )
 
 @Serializable
@@ -62,12 +67,13 @@ private val NEXT_ID = AtomicLong(0)
 class TranscriptStore(
     private val directory: File,
     private val legacyLoad: suspend () -> List<TranscriptEntry> = { emptyList() },
+    private val mirror: ExternalCopyStore? = null,
 ) {
-    constructor(app: Context) : this(app.filesDir, {
+    constructor(app: Context, mirror: ExternalCopyStore? = null) : this(app.filesDir, {
         val raw = app.historyDataStore.data.first()[KEY_HISTORY]
         if (raw.isNullOrEmpty()) emptyList()
         else Json { ignoreUnknownKeys = true }.decodeFromString(ListSerializer(TranscriptEntry.serializer()), raw)
-    })
+    }, mirror)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false
@@ -126,6 +132,7 @@ class TranscriptStore(
         deviceName: String,
         jobId: String? = null,
         groupId: String? = null,
+        source: String? = null,
     ) {
         if (text.isBlank()) return
         val now = System.currentTimeMillis()
@@ -133,7 +140,7 @@ class TranscriptStore(
         // without a DB. The atomic increments from there.
         if (NEXT_ID.get() == 0L) NEXT_ID.set(now)
         val id = NEXT_ID.incrementAndGet()
-        val entry = TranscriptEntry(id, text.trim(), now, language, deviceName, jobId, groupId)
+        val entry = TranscriptEntry(id, text.trim(), now, language, deviceName, jobId, groupId, source)
 
         ready.await()
         lock.withLock {
@@ -156,6 +163,8 @@ class TranscriptStore(
                 jobIds.add(jobId)
                 ensureReceipt(jobId)
             }
+            // Non-blocking: only queues an external copy for the single writer.
+            mirror?.onTranscript(entry)
         }
     }
 
@@ -166,6 +175,7 @@ class TranscriptStore(
             val retained = _entries.value.filterNot { it.id == id }
             writeAll(retained)
             _entries.value = retained
+            mirror?.transcriptRemoved(listOf(id))
         }
     }
 
@@ -183,6 +193,7 @@ class TranscriptStore(
             val retained = _entries.value.filterNot { it.id in ids }
             writeAll(retained)
             _entries.value = retained
+            mirror?.transcriptRemoved(removed.map { it.id })
         }
     }
 
@@ -191,10 +202,12 @@ class TranscriptStore(
         ready.await()
         lock.withLock {
             jobIds.forEach { ensureReceipt(it) }
+            val previousIds = _entries.value.map { it.id }
             // Truncate to zero bytes rather than delete: a missing file would make the
             // next launch treat us as a fresh install and re-import the old DataStore.
             writeAll(emptyList())
             _entries.value = emptyList()
+            mirror?.transcriptRemoved(previousIds)
         }
     }
 

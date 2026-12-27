@@ -109,14 +109,15 @@ fun SettingsScreen(
     val fillerCleanup by vm.fillerCleanup.collectAsState()
     val micTest by vm.micTest.collectAsState()
     val bubbleEnabled by vm.floatingBubble.collectAsState(false)
+    val externalCopies by vm.externalCopies.collectAsState()
+    val externalCopyStatus by vm.externalCopyStatus.collectAsState()
     val updateUiState by vm.updateUiState.collectAsState()
     val updateAutoCheck by vm.updateAutoCheck.collectAsState()
     val updateAutoInstall by vm.updateAutoInstall.collectAsState()
     val updateInfo by vm.updateInfo.collectAsState()
     val updateRepoRaw by vm.updateRepoRaw.collectAsState()
-    var repoDraft by remember {
-        mutableStateOf(updateRepoRaw.ifBlank { UpdatePolicy.DEFAULT_REPO })
-    }
+    var repoDraft by remember { mutableStateOf("") }
+    var repoLoaded by remember { mutableStateOf(false) }
     var repoEdited by remember { mutableStateOf(false) }
     var repoFocused by remember { mutableStateOf(false) }
     var tokenDraft by remember { mutableStateOf("") }
@@ -124,7 +125,10 @@ fun SettingsScreen(
     var saveResultError by remember { mutableStateOf<SaveUpdateResult?>(null) }
 
     LaunchedEffect(updateRepoRaw) {
-        if (!repoEdited && !repoFocused) {
+        if (!repoLoaded) {
+            repoDraft = updateRepoRaw.ifBlank { UpdatePolicy.DEFAULT_REPO }
+            repoLoaded = true
+        } else if (!repoEdited && !repoFocused) {
             repoDraft = updateRepoRaw.ifBlank { UpdatePolicy.DEFAULT_REPO }
         }
     }
@@ -576,6 +580,48 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(stringResource(R.string.settings_call_audio_clear))
+                }
+            }
+
+            Section(stringResource(R.string.settings_external_section)) {
+                Text(
+                    stringResource(R.string.settings_external_toggle_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_external_toggle)) },
+                    trailingContent = {
+                        Switch(
+                            checked = externalCopies,
+                            onCheckedChange = { vm.setExternalCopies(it) },
+                        )
+                    },
+                )
+                when (val st = externalCopyStatus) {
+                    SrsViewModel.ExternalCopyStatus.Idle -> Unit
+                    is SrsViewModel.ExternalCopyStatus.Copying -> Text(
+                        stringResource(R.string.settings_external_copying, st.done, st.total),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    is SrsViewModel.ExternalCopyStatus.Done -> Text(
+                        stringResource(R.string.settings_external_copied, st.copied),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    is SrsViewModel.ExternalCopyStatus.Error -> Text(
+                        stringResource(R.string.settings_external_copy_failed, st.message),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                OutlinedButton(
+                    onClick = { vm.copyEverythingNow() },
+                    enabled = externalCopies &&
+                        externalCopyStatus !is SrsViewModel.ExternalCopyStatus.Copying,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_external_copy_now))
                 }
             }
 

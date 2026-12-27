@@ -386,14 +386,51 @@ fun MainScreen(
                 RecordToggle(
                     state = recordingState,
                     onStart = {
-                        com.srs.android.audio.RecordingService.start(context)
+                        if (!meeting.isActive && !vm.recorder.isActive() && !vm.recorder.isPaused()) {
+                            if (!com.srs.android.audio.RecordingService.start(context)) {
+                                vm.debugLog.log(
+                                    DebugLog.Tag.RECORDER,
+                                    "recording anchor not started",
+                                    "caller=app",
+                                )
+                            }
+                        }
                         // Previews are always on (display only); the final
                         // transcript is one batch upload.
                         pipeline.start(streamingMode = true)
+                        val started = pipeline.state.value
+                        if (started != RecordingPipeline.State.RECORDING &&
+                            started != RecordingPipeline.State.STREAMING
+                        ) {
+                            com.srs.android.audio.RecordingService.stop(context)
+                        }
                     },
                     onStop = {
                         pipeline.stop()
                         com.srs.android.audio.RecordingService.stop(context)
+                    },
+                    onLongPress = {
+                        // Long-press toggles the floating mic, but only while no
+                        // dictation is running so it can never start or stop one.
+                        if (recordingState == RecordingPipeline.State.IDLE ||
+                            recordingState == RecordingPipeline.State.ERROR
+                        ) {
+                            if (bubbleEnabled) {
+                                bubble.disable()
+                                snackbar = context.getString(R.string.bubble_toggle_off)
+                            } else {
+                                bubble.enable()
+                                snackbar = when {
+                                    !bubble.micAllowed -> context.getString(
+                                        R.string.settings_bubble_needs_mic
+                                    )
+                                    !bubble.overlayAllowed -> context.getString(
+                                        R.string.settings_bubble_needs_overlay
+                                    )
+                                    else -> context.getString(R.string.bubble_toggle_on)
+                                }
+                            }
+                        }
                     },
                 )
             }
@@ -523,7 +560,21 @@ fun MainScreen(
                 trailingContent = {
                     Switch(
                         checked = bubbleEnabled,
-                        onCheckedChange = { want -> if (want) bubble.enable() else bubble.disable() },
+                        onCheckedChange = { want ->
+                            if (want) {
+                                bubble.enable()
+                                when {
+                                    !bubble.micAllowed -> snackbar = context.getString(
+                                        R.string.settings_bubble_needs_mic
+                                    )
+                                    !bubble.overlayAllowed -> snackbar = context.getString(
+                                        R.string.settings_bubble_needs_overlay
+                                    )
+                                }
+                            } else {
+                                bubble.disable()
+                            }
+                        },
                     )
                 },
             )

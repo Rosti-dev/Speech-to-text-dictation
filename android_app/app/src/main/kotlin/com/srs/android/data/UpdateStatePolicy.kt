@@ -1,5 +1,7 @@
 package com.srs.android.data
 
+import com.srs.android.BuildConfig
+
 /**
  * Pure-JVM startup reconciliation for the updater v2 state machine.
  *
@@ -11,7 +13,7 @@ package com.srs.android.data
 object UpdateStatePolicy {
 
     /**
-     * @param pendingState "" | "committed" | "awaiting_user" | "cancelled"
+     * @param pendingState "" | "committed" | "awaiting_user"
      */
     data class UpdateStartupRecord(
         val baselineVersionCode: Long = 0,
@@ -36,6 +38,10 @@ object UpdateStatePolicy {
         val effects: List<UpdateStartupEffect>,
     )
 
+    /** User-facing version label: "<versionName> (<versionCode>)", e.g. "1.0 (7)". */
+    fun versionLabel(versionCode: Long): String =
+        "${BuildConfig.VERSION_NAME} ($versionCode)"
+
     /** A committed install still absent after 2 h is treated as not installed. */
     const val PENDING_STALE_MS = 2L * 60 * 60 * 1000
     /** An awaiting-user confirmation expires after 7 days. */
@@ -54,7 +60,7 @@ object UpdateStatePolicy {
         val noticeUpdated = record.noticeToVc in 1..currentVc
 
         when {
-            // 2. Pending install target is now installed (including a manual
+            // 1. Pending install target is now installed (including a manual
             //    install that jumped past it or a receiver-missed broadcast).
             pendingUpdated -> {
                 val from = when {
@@ -76,7 +82,7 @@ object UpdateStatePolicy {
                     noticeName = "",
                 )
             }
-            // 3. ACTION_MY_PACKAGE_REPLACED recorded the new version.
+            // 2. ACTION_MY_PACKAGE_REPLACED recorded the new version.
             noticeUpdated -> {
                 val from = if (record.noticeFromVc > 0L) {
                     record.noticeFromVc
@@ -91,7 +97,7 @@ object UpdateStatePolicy {
                     noticeName = "",
                 )
             }
-            // 4. Baseline is behind the running version (first run after an
+            // 3. Baseline is behind the running version (first run after an
             //    upgrade, or a crash before the baseline was recorded).
             record.baselineVersionCode in 1 until currentVc -> {
                 effects.add(
@@ -99,13 +105,13 @@ object UpdateStatePolicy {
                 )
                 record = record.copy(baselineVersionCode = currentVc)
             }
-            // 5. First launch or baseline ahead of the running version.
+            // 4. First launch or baseline ahead of the running version.
             else -> {
                 record = record.copy(baselineVersionCode = currentVc)
             }
         }
 
-        // 6. Pending install target is still ahead of the running version.
+        // 5. Pending install target is still ahead of the running version.
         if (!pendingUpdated && record.pendingTargetVc > currentVc) {
             val age = nowMs - record.pendingAtMs
             val stale = when (record.pendingState) {
@@ -127,7 +133,7 @@ object UpdateStatePolicy {
             }
         }
 
-        // 7. A block on a version we already passed is stale.
+        // 6. A block on a version we already passed is stale.
         if (record.blockedVersion in 1..currentVc) {
             record = record.copy(blockedVersion = 0)
         }

@@ -114,6 +114,7 @@ class RecordingService : Service() {
          * restriction) the claim is rolled back and false is returned.
          */
         fun start(ctx: Context, caller: String = CALLER_APP, title: String? = null, text: String? = null): Boolean {
+            val previous = claims[caller]
             claims[caller] = Claim(title, text)
             return try {
                 val i = Intent(ctx, RecordingService::class.java)
@@ -125,7 +126,7 @@ class RecordingService : Service() {
                 ctx.startForegroundService(i)
                 true
             } catch (e: Exception) {
-                claims.remove(caller)
+                if (previous != null) claims[caller] = previous else claims.remove(caller)
                 runCatching { SrsApplication.instance.debugLog.logError("recording anchor start refused", e) }
                 false
             }
@@ -171,7 +172,7 @@ class RecordingService : Service() {
          * the app's own visible IME window (an enabled AccessibilityService
          * does not count).
          */
-        fun canStartMicForegroundNow(context: Context): Boolean {
+        fun canStartMicForegroundNow(): Boolean {
             if (Build.VERSION.SDK_INT < 34) return true
             return runCatching {
                 SrsApplication.instance.hasVisibleActivity ||
@@ -206,7 +207,6 @@ class RecordingService : Service() {
         }
         foregroundPromoted = false
         if (instance === this) instance = null
-        claims.clear()
         super.onDestroy()
     }
 
@@ -216,10 +216,17 @@ class RecordingService : Service() {
                 val caller = intent.getStringExtra(EXTRA_CALLER) ?: CALLER_APP
                 // Answer the startForegroundService() request FIRST, before
                 // anything that could throw. If promotion fails, promote()
-                // has already cleared the claims and stopped the service
-                // safely (the platform clears fgRequired before the policy
-                // exception).
-                if (!promote()) return START_NOT_STICKY
+                // stops the service only when no other caller holds a claim
+                // (the platform clears fgRequired before the policy exception).
+                val promoted = promote(caller)
+                runCatching {
+                    SrsApplication.instance.debugLog.log(
+                        com.srs.android.data.DebugLog.Tag.RECORDER,
+                        "recording anchor start",
+                        "caller=$caller promoted=$promoted",
+                    )
+                }
+                if (!promoted) return START_NOT_STICKY
                 // The claim may have been released while this start was
                 // queued; reconcile with the companion claims now.
                 onClaimsChanged()
@@ -245,7 +252,7 @@ class RecordingService : Service() {
             ACTION_REFRESH -> {
                 onClaimsChanged()
             }
-            else -> stopIfNoCallers()
+            else -> onClaimsChanged()
         }
         return START_NOT_STICKY
     }
@@ -253,21 +260,33 @@ class RecordingService : Service() {
     /**
      * Promote to foreground with a minimal, allocation-light notification that
      * cannot fail on resource lookups. On success the detailed notification
-     * replaces it via [updateNotification]. On failure the claims are cleared
-     * and the service stops itself; this is safe because the platform clears
-     * the pending foreground requirement before throwing the FGS policy
+     * replaces it via [updateNotification]. On failure the triggering
+     * [caller]'s claim is dropped (so it cannot leak and block future anchor
+     * retries); other callers' claims are preserved and the service stops
+     * itself only when no claim remains. This is safe because the platform
+     * clears the pending foreground requirement before throwing the FGS policy
      * exception.
      */
-    private fun promote(): Boolean {
+    private fun promote(caller: String): Boolean {
         return try {
             startForeground(NOTIF_ID, minimalNotification())
             foregroundPromoted = true
             true
         } catch (e: Exception) {
             runCatching { SrsApplication.instance.debugLog.logError("recording foreground start failed", e) }
-            claims.clear()
             foregroundPromoted = false
-            stopSelf()
+            val removed = claims.remove(caller)
+            if (claims.isEmpty()) {
+                stopSelf()
+            } else {
+                runCatching {
+                    SrsApplication.instance.debugLog.log(
+                        com.srs.android.data.DebugLog.Tag.RECORDER,
+                        "recording anchor promote failed with other claims",
+                        "caller=$caller removed=${removed != null} remaining=${claims.size}",
+                    )
+                }
+            }
             false
         }
     }

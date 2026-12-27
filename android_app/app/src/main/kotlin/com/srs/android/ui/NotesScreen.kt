@@ -45,6 +45,7 @@ import com.srs.android.data.BulkSelection
 import com.srs.android.data.CallAudioStore
 import com.srs.android.data.CallerExclusions
 import com.srs.android.data.DatePreset
+import com.srs.android.data.DebugLog
 import com.srs.android.data.ExcludedCaller
 import com.srs.android.data.HealthMonitor
 import com.srs.android.data.NoteEntry
@@ -145,6 +146,7 @@ fun NotesScreen(
     }
     val pipelineState by pipeline.state.collectAsState()
     val liveText by pipeline.liveText.collectAsState()
+    val meeting = SrsApplication.instance.meeting
     val voiceBusy = pipelineState != RecordingPipeline.State.IDLE
     val playback by CallAudioPlayer.state.collectAsState()
     val transcribingCall by vm.callTranscribing.collectAsState()
@@ -182,6 +184,16 @@ fun NotesScreen(
                 scope.launch {
                     snackbarHostState.showSnackbar(context.getString(R.string.notes_voice_saved))
                 }
+            }
+        }
+    }
+    // Any path back to IDLE/ERROR releases the app's foreground anchor so the
+    // sticky "Recording" notification never lingers.
+    LaunchedEffect(pipeline) {
+        pipeline.state.collect {
+            if (it == RecordingPipeline.State.IDLE ||
+                (it == RecordingPipeline.State.ERROR && !vm.recorder.isActive())) {
+                RecordingService.stop(context)
             }
         }
     }
@@ -464,8 +476,22 @@ fun NotesScreen(
                 RecordToggle(
                     state = pipelineState,
                     onStart = {
-                        RecordingService.start(context)
+                        if (!meeting.isActive && !vm.recorder.isActive() && !vm.recorder.isPaused()) {
+                            if (!RecordingService.start(context)) {
+                                vm.debugLog.log(
+                                    DebugLog.Tag.RECORDER,
+                                    "recording anchor not started",
+                                    "caller=app",
+                                )
+                            }
+                        }
                         pipeline.start(streamingMode = true)
+                        val started = pipeline.state.value
+                        if (started != RecordingPipeline.State.RECORDING &&
+                            started != RecordingPipeline.State.STREAMING
+                        ) {
+                            RecordingService.stop(context)
+                        }
                     },
                     onStop = {
                         pipeline.stop()

@@ -169,6 +169,10 @@
     <string name="bubble_start_failed">Не вдалося запустити плаваючий мікрофон. Перевірте дозволи й спробуйте ще раз.</string>
     <string name="bubble_busy">Інший запис уже триває.</string>
     <string name="bubble_turned_off">Плаваючий мікрофон вимкнено.</string>
+    <string name="bubble_discarded">Плаваючий мікрофон вимкнено. Запис відкинуто.</string>
+    <string name="bubble_toggle_on">Плаваючий мікрофон увімкнено</string>
+    <string name="bubble_toggle_off">Плаваючий мікрофон вимкнено</string>
+    <string name="ime_stopped_bubble">Запис плаваючого мікрофона зупинено.</string>
     <string name="ime_choose_keyboard">Виберіть клавіатуру</string>
 
     <!-- Нотатки про дзвінки та сповіщення -->

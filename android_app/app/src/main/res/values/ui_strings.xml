@@ -61,13 +61,13 @@
 
     <!-- Pairing screen -->
     <string name="ui_pair_title">Pair with VoxNote</string>
-    <string name="ui_pair_desc">Enter the host address (https://...). Compare the matching code shown on the host\'s \'Pair New Device\' dialog and tap Codes match.</string>
+    <string name="ui_pair_desc">Start pairing mode on the PC (tray menu Pairing mode, or open Pair New Device), then enter the PC address here and tap Pair. Compare the matching code on both screens.</string>
     <string name="ui_pair_host_label">Host URL/IP</string>
     <string name="ui_pair_device_label">Device name (optional)</string>
     <string name="ui_pair_success">Paired as \'%1$s\' (%2$s). Switched to live screen.</string>
     <string name="ui_pairing_in_progress">Pairing…</string>
     <string name="ui_pair">Pair</string>
-    <string name="ui_pair_host_hint">On the host: right-click the tray, open \'Pair New Device…\', compare the matching code on both screens, click Allow in the host dialog, then tap Codes match here.</string>
+    <string name="ui_pair_host_hint">If the PC shows a pairing request from this phone, compare the matching code and allow it there. Choosing Owner only works when \'Allow Owner requests\' is on at the PC.</string>
     <string name="ui_pair_code_title">Matching code</string>
     <string name="ui_pair_code_hint">Compare this code with the one shown on the host. Tap Codes match only if they are identical.</string>
     <string name="ui_pair_codes_match">Codes match</string>
@@ -79,10 +79,9 @@
     <string name="ui_pair_error_host">Enter a valid host address and port (1-65535).</string>
     <string name="ui_pair_error_http">Only https:// host addresses are allowed. Forget the host and pair again.</string>
     <string name="ui_pair_error_denied">The host operator denied this pairing request.</string>
-    <string name="ui_pair_error_cancelled">The pairing request was cancelled on the host.</string>
+    <string name="ui_pair_error_cancelled">The pairing request was cancelled or replaced on the host.</string>
     <string name="ui_pair_error_expired">The pairing session expired. Start pairing again.</string>
     <string name="ui_pair_error_invalid">The host rejected the pairing details. Start pairing again.</string>
-    <string name="ui_pair_error_no_session">No active pairing session on the host. Start Pair New Device on the host first.</string>
     <string name="ui_pair_error_claimed">Another device already claimed this pairing session. Start pairing again.</string>
     <string name="ui_pair_error_rate">Too many pairing attempts. Wait a moment and try again.</string>
     <string name="ui_pair_role_choose">Pair as</string>

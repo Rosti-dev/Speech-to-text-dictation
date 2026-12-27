@@ -169,6 +169,10 @@
     <string name="bubble_start_failed">Schwebendes Mikrofon konnte nicht starten. Prüfe die Berechtigungen und versuche es erneut.</string>
     <string name="bubble_busy">Eine andere Aufnahme läuft bereits.</string>
     <string name="bubble_turned_off">Schwebendes Mikrofon ausgeschaltet.</string>
+    <string name="bubble_discarded">Schwebendes Mikrofon ausgeschaltet. Die Aufnahme wurde verworfen.</string>
+    <string name="bubble_toggle_on">Schwebendes Mikrofon an</string>
+    <string name="bubble_toggle_off">Schwebendes Mikrofon aus</string>
+    <string name="ime_stopped_bubble">Aufnahme des schwebenden Mikrofons gestoppt.</string>
     <string name="ime_choose_keyboard">Tastatur auswählen</string>
 
     <!-- Anrufnotizen und Benachrichtigung -->

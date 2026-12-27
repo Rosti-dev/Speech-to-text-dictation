@@ -169,6 +169,10 @@
     <string name="bubble_start_failed">Не удалось запустить плавающий микрофон. Проверьте разрешения и повторите попытку.</string>
     <string name="bubble_busy">Другая запись уже идёт.</string>
     <string name="bubble_turned_off">Плавающий микрофон отключён.</string>
+    <string name="bubble_discarded">Плавающий микрофон отключён. Запись отброшена.</string>
+    <string name="bubble_toggle_on">Плавающий микрофон включён</string>
+    <string name="bubble_toggle_off">Плавающий микрофон выключен</string>
+    <string name="ime_stopped_bubble">Запись плавающего микрофона остановлена.</string>
     <string name="ime_choose_keyboard">Выберите клавиатуру</string>
 
     <!-- Заметки о звонках и уведомление -->

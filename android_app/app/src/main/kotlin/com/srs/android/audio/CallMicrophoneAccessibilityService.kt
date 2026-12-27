@@ -243,6 +243,7 @@ class CallMicrophoneAccessibilityService : AccessibilityService() {
             true
         } catch (e: Exception) {
             log.log(DebugLog.Tag.APP, "bubble insert: skipped", "reason=exception")
+            log.logError("bubble insert: set text failed", e)
             false
         }
     }

@@ -67,21 +67,21 @@ object UpdatePolicy {
     ): Boolean = nowMs >= nextAllowedAtMs &&
         (lastCheckAtMs <= 0L || nowMs - lastCheckAtMs >= minIntervalMs)
 
-    /** No capture, call, meeting, keyboard, bubble or service anchor is active. */
+    /** No capture, call, meeting, keyboard, bubble recording or service anchor is active. */
     fun canInstallNow(
         recording: Boolean,
         meetingActive: Boolean,
         meetingFinishing: Boolean,
         callActive: Boolean,
         imeVisible: Boolean,
-        bubbleVisible: Boolean,
+        bubbleRecording: Boolean,
         anchorClaimed: Boolean,
     ): Boolean = !recording &&
         !meetingActive &&
         !meetingFinishing &&
         !callActive &&
         !imeVisible &&
-        !bubbleVisible &&
+        !bubbleRecording &&
         !anchorClaimed
 
     enum class AutoInstallAction { NONE, INSTALL, WAIT }

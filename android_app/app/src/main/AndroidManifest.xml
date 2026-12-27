@@ -16,7 +16,7 @@
     <!-- Silent self-update eligibility (Android 12+): the currently installed
          app declares it, the new APK must declare it too. -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
-    <!-- Reschedule the daily update check job after reboot. -->
+    <!-- Needed because the daily update check job is persisted across reboots via setPersisted(true). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Copy-to-clipboard indicator / diagnostics toast overlays -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

@@ -38,12 +38,15 @@ import com.srs.android.audio.AudioChunker
 import com.srs.android.audio.CallMicAccess
 import com.srs.android.audio.CallMicrophoneAccessibilityService
 import com.srs.android.audio.RecordingPipeline
+import com.srs.android.ime.VoiceInputIMEService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.hypot
 
 /**
@@ -76,12 +79,15 @@ class FloatingBubbleService : Service() {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var uiState = Ui.IDLE
     private var dismissArmed = false
+    private var dragEpoch = 0
+    private var discardToastShown = false
     private var doneReset: Runnable? = null
     private var foregroundStarted = false
     private var failedStart = false
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         app = SrsApplication.instance
         windowManager = getSystemService(WindowManager::class.java)
         ensureForeground()
@@ -105,8 +111,12 @@ class FloatingBubbleService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISABLE) {
-            app.disableFloatingBubble()
-            stopSelf()
+            // Persist "off" before stopping so a quick restart cannot see the
+            // old preference and resurrect the bubble.
+            scope.launch {
+                runCatching { app.settings.setFloatingBubble(false) }
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
         if (failedStart) return START_NOT_STICKY
@@ -149,12 +159,17 @@ class FloatingBubbleService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        // Invalidate an in-flight drag so stale bounds cannot arm dismissal,
+        // and drop any armed dismiss highlight before re-rendering.
+        dragEpoch++
+        dismissArmed = false
+        renderBubble()
         // Rotation or a display-size change must never leave the circle at an
         // old coordinate that is now off-screen and impossible to grab.
         val lp = layoutParams ?: return
         val view = bubbleView ?: return
         val bounds = usableBounds()
-        val x = clampX(lp.x, bounds, lp.width)
+        val x = clampXHalf(lp.x, bounds, lp.width)
         val y = clampY(lp.y, bounds, lp.height)
         if (x != lp.x || y != lp.y) {
             lp.x = x
@@ -165,6 +180,7 @@ class FloatingBubbleService : Service() {
 
     override fun onDestroy() {
         isShowing = false
+        isRecording = false
         dismissArmed = false
         cancelDoneReset()
         bubbleView?.let { view ->
@@ -182,11 +198,22 @@ class FloatingBubbleService : Service() {
             if (state == RecordingPipeline.State.RECORDING ||
                 state == RecordingPipeline.State.STREAMING
             ) {
-                runCatching { p.discardCurrentRecording() }
+                val discarded = runCatching { p.discardCurrentRecording() }.getOrDefault(false)
+                if (discarded && !discardToastShown) {
+                    runCatching {
+                        Toast.makeText(
+                            applicationContext,
+                            R.string.bubble_discarded,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
             }
             p.shutdown()
         }
         pipeline = null
+        DictationCoordinator.release(DictationCoordinator.Owner.BUBBLE)
+        if (instance === this) instance = null
         if (foregroundStarted) {
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             foregroundStarted = false
@@ -325,18 +352,24 @@ class FloatingBubbleService : Service() {
             RecordingPipeline.State.STREAMING -> {
                 cancelDoneReset()
                 setUi(Ui.RECORDING)
+                isRecording = true
             }
             RecordingPipeline.State.UPLOADING -> {
                 cancelDoneReset()
                 setUi(Ui.WORKING)
+                isRecording = true
             }
             RecordingPipeline.State.ERROR -> {
                 cancelDoneReset()
                 setUi(Ui.IDLE)
+                isRecording = false
+                DictationCoordinator.release(DictationCoordinator.Owner.BUBBLE)
             }
             RecordingPipeline.State.IDLE -> {
+                isRecording = false
                 // Do not wipe the brief green "inserted" confirmation.
                 if (uiState != Ui.DONE) setUi(Ui.IDLE)
+                DictationCoordinator.release(DictationCoordinator.Owner.BUBBLE)
             }
         }
     }
@@ -411,17 +444,6 @@ class FloatingBubbleService : Service() {
     }
 
     private fun startDictation(p: RecordingPipeline) {
-        val enabled = CallMicAccess.isEnabled(this)
-        val bound = CallMicrophoneAccessibilityService.isBound()
-        if (!enabled || !bound) {
-            app.debugLog.log(
-                com.srs.android.data.DebugLog.Tag.APP,
-                "bubble dictation blocked",
-                "accessibility enabled=$enabled bound=$bound",
-            )
-            toast(R.string.settings_bubble_needs_accessibility)
-            return
-        }
         if (!hasMicPermission(this)) {
             toast(R.string.settings_bubble_needs_mic)
             return
@@ -430,7 +452,7 @@ class FloatingBubbleService : Service() {
             toast(R.string.ime_pair_to_continue)
             return
         }
-        if (app.meeting.isActive || app.recorder.isActive()) {
+        if (app.meeting.isActive) {
             toast(R.string.bubble_busy)
             return
         }
@@ -442,15 +464,81 @@ class FloatingBubbleService : Service() {
                 toast(R.string.ime_pair_to_continue)
                 return@launch
             }
-            if (app.meeting.isActive || app.recorder.isActive()) {
+            if (app.meeting.isActive) {
                 toast(R.string.bubble_busy)
                 return@launch
             }
             val state = p.state.value
             if (state != RecordingPipeline.State.IDLE && state != RecordingPipeline.State.ERROR) return@launch
+            // Shared dictation handoff: if the keyboard is capturing, stop its
+            // recording instead of refusing with "busy". The keyboard keeps
+            // the delivery connection so its transcript still gets typed.
+            val owner = DictationCoordinator.ownerOf()
+            if (owner == DictationCoordinator.Owner.IME) {
+                if (VoiceInputIMEService.stopDictationFromBubble()) {
+                    setUi(Ui.IDLE)
+                    return@launch
+                }
+                if (DictationCoordinator.ownerOf() != null) {
+                    // Keyboard is still busy (for example uploading) and did
+                    // not release its claim.
+                    toast(R.string.bubble_busy)
+                    return@launch
+                }
+            } else if (owner == DictationCoordinator.Owner.BUBBLE) {
+                // Pipeline is IDLE/ERROR here, so our own leftover claim is stale.
+                DictationCoordinator.release(DictationCoordinator.Owner.BUBBLE)
+            }
+            if (!DictationCoordinator.tryStart(DictationCoordinator.Owner.BUBBLE)) {
+                toast(R.string.bubble_busy)
+                return@launch
+            }
+            // Checked AFTER the handoff: the two pipelines share app.recorder,
+            // so a coordinated keyboard capture was already stopped above. A
+            // remaining active/paused recorder is an uncoordinated capture and
+            // still means busy; release the claim we just took.
+            if (app.recorder.isActive() || app.recorder.isPaused()) {
+                DictationCoordinator.release(DictationCoordinator.Owner.BUBBLE)
+                toast(R.string.bubble_busy)
+                return@launch
+            }
+            // Insertion uses the accessibility service when available; without
+            // it the transcript is still saved in History (see completeTranscript).
+            app.debugLog.log(
+                com.srs.android.data.DebugLog.Tag.APP,
+                "bubble dictation start",
+                "accessibility_enabled=${CallMicAccess.isEnabled(this@FloatingBubbleService)}" +
+                    " accessibility_bound=${CallMicrophoneAccessibilityService.isBound()}",
+            )
             cancelDoneReset()
             p.start(RecordingPipeline.Mode.BATCH)
+            val started = p.state.value
+            if (started != RecordingPipeline.State.RECORDING &&
+                started != RecordingPipeline.State.STREAMING
+            ) {
+                // Start refused synchronously (busy recorder / update commit):
+                // the state never changes, so release the claim here.
+                DictationCoordinator.release(DictationCoordinator.Owner.BUBBLE)
+            }
         }
+    }
+
+    /**
+     * Called when the keyboard wants the mic while this bubble is recording.
+     * Returns true only when a live capture was actually stopped; a stale
+     * claim (pipeline idle/errored) is released and reported as false.
+     */
+    private fun stopDictationExternal(): Boolean {
+        val p = pipeline ?: return false
+        val st = p.state.value
+        if (st != RecordingPipeline.State.RECORDING && st != RecordingPipeline.State.STREAMING) {
+            if (st == RecordingPipeline.State.IDLE || st == RecordingPipeline.State.ERROR) {
+                DictationCoordinator.release(DictationCoordinator.Owner.BUBBLE)
+            }
+            return false
+        }
+        p.stop()
+        return true
     }
 
     // --- Overlay window -----------------------------------------------------
@@ -486,7 +574,7 @@ class FloatingBubbleService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = clampX(if (savedX == Int.MIN_VALUE) defaultX else savedX, bounds, size)
+            x = clampXHalf(if (savedX == Int.MIN_VALUE) defaultX else savedX, bounds, size)
             y = clampY(if (savedY == Int.MIN_VALUE) defaultY else savedY, bounds, size)
         }
         layoutParams = lp
@@ -515,6 +603,7 @@ class FloatingBubbleService : Service() {
         var startY = 0
         var dragging = false
         var bounds = usableBounds()
+        var dragEpochAtDown = -1
         root.setOnTouchListener { view, event ->
             val lp = layoutParams
             when (event.actionMasked) {
@@ -527,9 +616,25 @@ class FloatingBubbleService : Service() {
                     dragging = false
                     dismissArmed = false
                     bounds = usableBounds()
+                    dragEpochAtDown = dragEpoch
+                    true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Keep following the original active pointer.
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (activePointer == -1 || dragEpochAtDown != dragEpoch) {
+                        // Configuration changed mid-gesture: discard the drag
+                        // rather than using stale bounds.
+                        if (dismissArmed) {
+                            dismissArmed = false
+                            renderBubble()
+                        }
+                        dragging = false
+                        activePointer = -1
+                        return@setOnTouchListener true
+                    }
                     if (lp == null) return@setOnTouchListener true
                     val index = event.findPointerIndex(activePointer)
                     if (index < 0) return@setOnTouchListener true
@@ -537,7 +642,7 @@ class FloatingBubbleService : Service() {
                     val dy = event.getRawY(index) - downY
                     if (!dragging && hypot(dx, dy) > slop) dragging = true
                     if (dragging) {
-                        lp.x = clampX(startX + dx.toInt(), bounds, lp.width)
+                        lp.x = clampXHalf(startX + dx.toInt(), bounds, lp.width)
                         lp.y = clampY(startY + dy.toInt(), bounds, lp.height)
                         runCatching { windowManager.updateViewLayout(view, lp) }
                         val armed = BubbleDismiss.isArmed(
@@ -553,10 +658,47 @@ class FloatingBubbleService : Service() {
                     }
                     true
                 }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val actionIndex = event.actionIndex
+                    val lifted = event.getPointerId(actionIndex)
+                    if (lifted == activePointer) {
+                        val newIndex = if (actionIndex == 0) 1 else 0
+                        if (newIndex < event.pointerCount && dragEpochAtDown == dragEpoch) {
+                            // Hand the gesture to another finger without jumping.
+                            activePointer = event.getPointerId(newIndex)
+                            downX = event.getRawX(newIndex)
+                            downY = event.getRawY(newIndex)
+                            startX = lp?.x ?: 0
+                            startY = lp?.y ?: 0
+                        } else {
+                            if (dismissArmed) {
+                                dismissArmed = false
+                                renderBubble()
+                            }
+                            dragging = false
+                            activePointer = -1
+                        }
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP -> {
+                    if (dragEpochAtDown != dragEpoch || activePointer == -1) {
+                        if (dismissArmed) {
+                            dismissArmed = false
+                            renderBubble()
+                        }
+                        dragging = false
+                        activePointer = -1
+                        return@setOnTouchListener true
+                    }
                     if (dragging && dismissArmed) {
                         dismissByDrag()
                     } else if (dragging && lp != null) {
+                        // Snap to the half-hidden edge rest position when the
+                        // bubble was dropped in an outer edge region; otherwise
+                        // keep it fully inside the usable bounds.
+                        lp.x = BubbleGeometry.snapX(lp.x, lp.width, bounds.left, bounds.right)
+                        runCatching { windowManager.updateViewLayout(view, lp) }
                         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                             .putInt(PREF_X, lp.x)
                             .putInt(PREF_Y, lp.y)
@@ -586,10 +728,24 @@ class FloatingBubbleService : Service() {
         }
     }
 
+    private fun isCaptureActive(): Boolean {
+        val state = pipeline?.state?.value
+        return state == RecordingPipeline.State.RECORDING ||
+            state == RecordingPipeline.State.STREAMING
+    }
+
     private fun dismissByDrag() {
         dismissArmed = false
-        app.disableFloatingBubble()
-        toast(R.string.bubble_turned_off)
+        if (isCaptureActive()) {
+            discardToastShown = true
+            toast(R.string.bubble_discarded)
+        } else {
+            toast(R.string.bubble_turned_off)
+        }
+        scope.launch {
+            runCatching { app.settings.setFloatingBubble(false) }
+            stopSelf()
+        }
     }
 
     private fun renderBubble() {
@@ -638,6 +794,7 @@ class FloatingBubbleService : Service() {
     private fun setUi(state: Ui) {
         if (uiState == state) return
         uiState = state
+        isRecording = state == Ui.RECORDING || state == Ui.WORKING
         renderBubble()
         updateNotification()
     }
@@ -670,8 +827,9 @@ class FloatingBubbleService : Service() {
         return if (id > 0) resources.getDimensionPixelSize(id) else 0
     }
 
-    private fun clampX(x: Int, bounds: Rect, size: Int): Int =
-        x.coerceIn(bounds.left, maxOf(bounds.left, bounds.right - size))
+    /** Horizontal clamp with half-hidden edge allowance (drag, restore, rotation). */
+    private fun clampXHalf(x: Int, bounds: Rect, size: Int): Int =
+        BubbleGeometry.clampX(x, size, bounds.left, bounds.right)
 
     private fun clampY(y: Int, bounds: Rect, size: Int): Int =
         y.coerceIn(bounds.top, maxOf(bounds.top, bounds.bottom - size))
@@ -687,8 +845,43 @@ class FloatingBubbleService : Service() {
     }
 
     companion object {
+        /** Live service instance, used by the keyboard to stop a bubble capture. */
+        @Volatile private var instance: FloatingBubbleService? = null
+
+        /**
+         * Stop a live bubble capture on behalf of the keyboard. Returns true
+         * when a recording was actually stopped; a stale claim is released and
+         * reported as false so the caller can claim the mic itself.
+         */
+        fun stopDictationFromBubble(): Boolean {
+            val svc = instance ?: run {
+                DictationCoordinator.release(DictationCoordinator.Owner.BUBBLE)
+                return false
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return svc.stopDictationExternal()
+            }
+            val latch = CountDownLatch(1)
+            var result = false
+            Handler(Looper.getMainLooper()).post {
+                result = svc.stopDictationExternal()
+                latch.countDown()
+            }
+            return try {
+                latch.await(1, TimeUnit.SECONDS)
+                result
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+        }
+
         /** Whether the bubble overlay window is currently attached (visible). */
         @Volatile var isShowing: Boolean = false
+            private set
+
+        /** True while the bubble's pipeline is recording or uploading a dictation. */
+        @Volatile var isRecording: Boolean = false
             private set
 
         private const val NOTIF_ID = 4711

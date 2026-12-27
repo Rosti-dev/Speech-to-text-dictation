@@ -70,9 +70,12 @@ private val NEXT_NOTE_ID = AtomicLong(0)
  * delete quickly, and the History screen can add a note from a transcript at
  * the same time.
  */
-class NotesStore(private val directory: File) {
+class NotesStore(
+    private val directory: File,
+    private val mirror: ExternalCopyStore? = null,
+) {
 
-    constructor(app: Context) : this(app.filesDir)
+    constructor(app: Context, mirror: ExternalCopyStore? = null) : this(app.filesDir, mirror)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -122,6 +125,7 @@ class NotesStore(private val directory: File) {
             appendLine(entry)
             _notes.value = listOf(entry) + _notes.value
         }
+        mirror?.onNote(entry)
         return entry
     }
 
@@ -145,6 +149,7 @@ class NotesStore(private val directory: File) {
             val next = _notes.value.map { if (it.id == id) updated else it }
             writeAll(next)
             _notes.value = next
+            mirror?.onNote(updated)
             return true
         }
     }
@@ -216,6 +221,7 @@ class NotesStore(private val directory: File) {
                     val next = _notes.value.map { if (it.id == existing.id) merged else it }
                     writeAll(next)
                     _notes.value = next
+                    mirror?.onNote(merged)
                 }
                 return merged
             }
@@ -238,6 +244,7 @@ class NotesStore(private val directory: File) {
             )
             appendLine(entry)
             _notes.value = listOf(entry) + _notes.value
+            mirror?.onNote(entry)
             return entry
         }
     }
@@ -258,6 +265,7 @@ class NotesStore(private val directory: File) {
             val next = _notes.value.map { if (it.id == existing.id) updated else it }
             writeAll(next)
             _notes.value = next
+            mirror?.onNote(updated)
             return true
         }
     }
@@ -265,10 +273,12 @@ class NotesStore(private val directory: File) {
     suspend fun deleteByCallGroup(groupId: String): Boolean {
         lock.withLock {
             ensureLoadedLocked()
+            val removedIds = _notes.value.filter { it.callGroupId == groupId }.map { it.id }
             val next = _notes.value.filterNot { it.callGroupId == groupId }
             if (next.size == _notes.value.size) return false
             writeAll(next)
             _notes.value = next
+            mirror?.notesRemoved(removedIds)
             return true
         }
     }
@@ -280,14 +290,17 @@ class NotesStore(private val directory: File) {
             val next = _notes.value.filterNot { it.id == id }
             writeAll(next)
             _notes.value = next
+            mirror?.notesRemoved(listOf(id))
         }
     }
 
     suspend fun clearAll() {
         lock.withLock {
             ensureLoadedLocked()
+            val previousIds = _notes.value.map { it.id }
             writeAll(emptyList())
             _notes.value = emptyList()
+            mirror?.notesRemoved(previousIds)
         }
     }
 

@@ -169,20 +169,6 @@ class UpdateStore(context: Context) {
         wakeCount = 0
     }
 
-    var lastInstalled: Pair<Long, Long>
-        get() = synchronized(this) {
-            prefs.getLong(KEY_LAST_INSTALLED_VC, 0L) to
-                prefs.getLong(KEY_LAST_INSTALLED_AT_MS, 0L)
-        }
-        set(value) {
-            synchronized(this) {
-                prefs.edit()
-                    .putLong(KEY_LAST_INSTALLED_VC, value.first)
-                    .putLong(KEY_LAST_INSTALLED_AT_MS, value.second)
-                    .commit()
-            }
-        }
-
     companion object {
         private const val FILE_NAME = "srs_update_state"
 
@@ -209,8 +195,6 @@ class UpdateStore(context: Context) {
         private const val KEY_READY_DOWNLOADED_AT_MS = "ready_downloaded_at_ms"
         private const val KEY_READY_STATE = "ready_state"
         private const val KEY_NOTIFIED_VC = "notified_vc"
-        private const val KEY_LAST_INSTALLED_VC = "last_installed_vc"
-        private const val KEY_LAST_INSTALLED_AT_MS = "last_installed_at_ms"
         private const val KEY_WAKE_COUNT = "wake_count"
     }
 }

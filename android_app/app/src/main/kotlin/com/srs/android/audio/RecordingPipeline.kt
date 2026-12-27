@@ -183,6 +183,23 @@ class RecordingPipeline(
                     }
                     return@launch
                 }
+                val updateInstalling = e.message?.contains(
+                    "update is being installed",
+                    ignoreCase = true,
+                ) == true
+                if (updateInstalling) {
+                    // InstallGate refused the capture because a self-update is
+                    // committing: discard the empty job instead of parking it.
+                    runCatching { pendingStore.discardRecording(item.requestId) }
+                    runCatching { pendingStore.cleanDiscardedAudio(item.requestId) }
+                    if (gen == generation.get()) {
+                        _events.tryEmit(
+                            Event.Error("A VoxNote update is being installed", item.requestId)
+                        )
+                        _state.value = State.ERROR
+                    }
+                    return@launch
+                }
                 runCatching { pendingStore.park(item.requestId, e.message) }
                 if (gen != generation.get()) return@launch
                 _events.tryEmit(Event.Error(e.message ?: "Recording failed; audio retained", item.requestId))

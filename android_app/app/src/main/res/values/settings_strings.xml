@@ -16,7 +16,7 @@
     <string name="kb_settings_livepreview">Live preview while recording</string>
     <string name="kb_settings_livepreview_desc">Shows what the host is hearing while you dictate. The final text still arrives in batch quality.</string>
     <string name="kb_settings_filler">Remove filler sounds</string>
-    <string name="kb_settings_filler_desc">Removes filler sounds (uh, um, äh, ähm) with German-aware protection: er and phrases like um 8 Uhr are never touched.</string>
+    <string name="kb_settings_filler_desc">Removes filler sounds (äh, ähm, uh, uhm, hmm) with German-aware protection: er and um (as in um 8 Uhr) are never touched.</string>
     <string name="kb_settings_stream_desc">Interim text is typed while you speak and the final batch result completes it. When OFF, the whole utterance is transcribed once on stop.</string>
     <!-- Settings: storage retention -->
     <string name="settings_retention">Storage retention</string>
@@ -95,7 +95,7 @@
     <!-- Settings: in-app updates (GitHub Releases) -->
     <string name="settings_updates_title">Updates</string>
     <string name="settings_updates_auto_title">Check for updates automatically</string>
-    <string name="settings_updates_auto_desc">Checks GitHub Releases once a day while the app is open. VoxNote contacts github.com for this and to download a newer signed APK.</string>
+    <string name="settings_updates_auto_desc">Checks GitHub Releases once a day in the background. VoxNote contacts github.com for this and to download a newer signed APK.</string>
     <string name="settings_updates_check_now">Check now</string>
     <string name="settings_updates_checking">Checking for updates...</string>
     <string name="settings_updates_up_to_date">Up to date</string>
@@ -103,7 +103,6 @@
     <string name="settings_updates_size">%1$s, %2$s</string>
     <string name="settings_updates_download_install">Download and install</string>
     <string name="settings_updates_downloading">Downloading... %1$s of %2$s</string>
-    <string name="settings_updates_installing">Opening the installer...</string>
     <string name="settings_updates_allow_installs">Allow app installs</string>
     <string name="settings_updates_need_permission">Allow VoxNote to install apps in the next screen, then try again.</string>
     <string name="settings_updates_installed">Update installed.</string>
@@ -137,4 +136,12 @@
     <string name="settings_updates_updated_title">Updated to version %1$s</string>
     <string name="settings_updates_updated_from">Previously %1$s</string>
     <string name="settings_updates_not_installed">The last update was not installed (version %1$s).</string>
+    <!-- Settings: automatic copies into public Documents/VoxNote -->
+    <string name="settings_external_section">Copies outside the app</string>
+    <string name="settings_external_toggle">Save copies in Documents/VoxNote</string>
+    <string name="settings_external_toggle_desc">Transcripts, notes and call notes are also saved as text files in Documents/VoxNote on the phone, so they stay when VoxNote is uninstalled. Copies already made are not deleted when you turn this off.</string>
+    <string name="settings_external_copy_now">Copy everything now</string>
+    <string name="settings_external_copying">Copying %1$d of %2$d items...</string>
+    <string name="settings_external_copied">%1$d items copied to Documents/VoxNote</string>
+    <string name="settings_external_copy_failed">Copy failed: %1$s</string>
 </resources>

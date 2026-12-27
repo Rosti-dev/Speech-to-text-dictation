@@ -66,7 +66,7 @@ class UpdateStatePolicyTest {
                 meetingFinishing = false,
                 callActive = false,
                 imeVisible = false,
-                bubbleVisible = false,
+                bubbleRecording = false,
                 anchorClaimed = false,
             )
         )

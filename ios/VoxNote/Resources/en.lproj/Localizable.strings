@@ -124,7 +124,7 @@
 "settings.retention.days" = "%d days";
 "settings.destination" = "Dictation target";
 "settings.filler" = "Remove filler sounds";
-"settings.filler.hint" = "Removes filler sounds such as uh, um, äh and ähm. German words like er are never touched.";
+"settings.filler.hint" = "Removes filler sounds such as äh, ähm, uh, uhm and hmm. German words like er and um (as in um 8 Uhr) are never touched.";
 "settings.disconnect" = "Disconnect";
 "settings.version" = "Version";
 

@@ -16,7 +16,7 @@
     <string name="kb_settings_livepreview">Попередній перегляд під час запису</string>
     <string name="kb_settings_livepreview_desc">Показує, що чує хост, поки ви диктуєте. Остаточний текст усе одно надходить з якістю batch.</string>
     <string name="kb_settings_filler">Прибирати слова-заповнювачі</string>
-    <string name="kb_settings_filler_desc">Прибирає слова-заповнювачі (uh, um, äh, ähm) із захистом для німецької: er і фрази на кшталт um 8 Uhr ніколи не змінюються.</string>
+    <string name="kb_settings_filler_desc">Прибирає слова-заповнювачі (äh, ähm, uh, uhm, hmm) із захистом для німецької: er і um (як в um 8 Uhr) ніколи не змінюються.</string>
     <string name="kb_settings_stream_desc">Проміжний текст друкується, поки ви говорите, а фінальний результат batch доповнює його. Коли вимкнено, уся фраза розпізнається один раз після зупинки.</string>
     <!-- Налаштування: термін зберігання -->
     <string name="settings_retention">Термін зберігання</string>
@@ -95,7 +95,7 @@
     <!-- Налаштування: оновлення в застосунку (GitHub Releases) -->
     <string name="settings_updates_title">Оновлення</string>
     <string name="settings_updates_auto_title">Автоматично перевіряти оновлення</string>
-    <string name="settings_updates_auto_desc">Перевіряє релізи GitHub раз на день, поки застосунок відкрито. Для цього VoxNote звертається до github.com і завантажує звідти новіший підписаний APK.</string>
+    <string name="settings_updates_auto_desc">Раз на день перевіряє релізи GitHub у фоні. Для цього VoxNote звертається до github.com і завантажує новіше підписане APK.</string>
     <string name="settings_updates_check_now">Перевірити зараз</string>
     <string name="settings_updates_checking">Перевірка оновлень...</string>
     <string name="settings_updates_up_to_date">Актуальна версія</string>
@@ -103,7 +103,6 @@
     <string name="settings_updates_size">%1$s, %2$s</string>
     <string name="settings_updates_download_install">Завантажити й установити</string>
     <string name="settings_updates_downloading">Завантаження... %1$s з %2$s</string>
-    <string name="settings_updates_installing">Відкриття інсталятора...</string>
     <string name="settings_updates_allow_installs">Дозволити встановлення застосунків</string>
     <string name="settings_updates_need_permission">Дозвольте VoxNote встановлювати застосунки на наступному екрані, потім спробуйте ще раз.</string>
     <string name="settings_updates_installed">Оновлення встановлено.</string>
@@ -137,4 +136,12 @@
     <string name="settings_updates_updated_title">Оновлено до версії %1$s</string>
     <string name="settings_updates_updated_from">Раніше було %1$s</string>
     <string name="settings_updates_not_installed">Останнє оновлення не встановлено (версія %1$s).</string>
+    <!-- Settings: automatic copies into public Documents/VoxNote -->
+    <string name="settings_external_section">Копії поза застосунком</string>
+    <string name="settings_external_toggle">Зберігати копії в Документи/VoxNote</string>
+    <string name="settings_external_toggle_desc">Транскрипти, нотатки та нотатки про дзвінки додатково зберігаються текстовими файлами в «Документи/VoxNote» на телефоні й залишаються після видалення VoxNote. Уже створені копії не видаляються при вимкненні.</string>
+    <string name="settings_external_copy_now">Скопіювати все зараз</string>
+    <string name="settings_external_copying">Копіювання %1$d з %2$d...</string>
+    <string name="settings_external_copied">Скопійовано елементів у Документи/VoxNote: %1$d</string>
+    <string name="settings_external_copy_failed">Не вдалося скопіювати: %1$s</string>
 </resources>

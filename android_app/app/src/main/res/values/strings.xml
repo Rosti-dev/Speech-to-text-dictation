@@ -169,6 +169,10 @@
     <string name="bubble_start_failed">Floating mic could not start. Check permissions and try again.</string>
     <string name="bubble_busy">Another recording is already active.</string>
     <string name="bubble_turned_off">Floating mic turned off.</string>
+    <string name="bubble_discarded">Floating mic turned off. The recording was discarded.</string>
+    <string name="bubble_toggle_on">Floating mic on</string>
+    <string name="bubble_toggle_off">Floating mic off</string>
+    <string name="ime_stopped_bubble">Stopped the floating mic recording.</string>
     <string name="ime_choose_keyboard">Choose a keyboard</string>
 
     <!-- Call recording notes and notification -->

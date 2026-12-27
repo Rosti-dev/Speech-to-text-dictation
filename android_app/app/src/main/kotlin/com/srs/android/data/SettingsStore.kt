@@ -14,11 +14,13 @@ import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -82,6 +84,7 @@ class SettingsStore(private val app: Context) {
         val EXCLUDED_CALLERS = stringSetPreferencesKey("excluded_callers")
         val FLOATING_BUBBLE = booleanPreferencesKey("floating_bubble")
         val PAUSE_MEDIA_ON_RECORD = booleanPreferencesKey("pause_media_on_record")
+        val EXTERNAL_COPIES = booleanPreferencesKey("external_copies_enabled")
         val CALL_AUDIO_RETENTION_DAYS = intPreferencesKey("call_audio_retention_days")
         val CALL_AUDIO_MAX_MB = intPreferencesKey("call_audio_max_mb")
         val PAIR_ROLE = stringPreferencesKey("pair_role")
@@ -414,6 +417,30 @@ class SettingsStore(private val app: Context) {
         (app.prefsDataStore.data.first()[Plain.METADATA_RETENTION_DAYS] ?: DEFAULT_RETENTION_DAYS)
             .coerceIn(0, 3650)
 
+    // --- Automatic copies into Documents/VoxNote (default off) ------------
+    private val _externalCopies = MutableStateFlow(false)
+
+    /**
+     * Also save transcripts, notes and call notes as text files in the public
+     * Documents/VoxNote folder (default off: writing user content into shared
+     * storage is opt-in). Kept in a plain StateFlow that [setExternalCopies]
+     * updates synchronously, so the copy engine sees a toggle the moment the
+     * save returns (no race with the DataStore collector).
+     */
+    val externalCopies: StateFlow<Boolean> = _externalCopies
+
+    suspend fun setExternalCopies(v: Boolean) {
+        app.prefsDataStore.edit { it[Plain.EXTERNAL_COPIES] = v }
+        _externalCopies.value = v
+    }
+
+    /** One-shot disk read for startup warm-up of [externalCopies]. */
+    suspend fun loadExternalCopies(): Boolean {
+        val v = app.prefsDataStore.data.first()[Plain.EXTERNAL_COPIES] ?: false
+        _externalCopies.value = v
+        return v
+    }
+
     // --- App language (UI), not the transcription language ----------------
     /**
      * Length of one meeting segment in milliseconds (default 5 minutes).
@@ -534,6 +561,11 @@ class SettingsStore(private val app: Context) {
         if (tag.isNotBlank()) {
             localeState.value = tag
             LocaleHelper.apply(app, tag)
+        }
+        scope.launch {
+            app.prefsDataStore.data.collect { prefs ->
+                _externalCopies.value = prefs[Plain.EXTERNAL_COPIES] ?: false
+            }
         }
     }
 

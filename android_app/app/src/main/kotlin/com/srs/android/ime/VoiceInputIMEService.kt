@@ -10,6 +10,7 @@ import android.content.res.ColorStateList
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.view.KeyEvent
@@ -39,6 +40,7 @@ import com.srs.android.data.DestinationGate
 import com.srs.android.data.HealthMonitor
 import com.srs.android.data.LocaleHelper
 import com.srs.android.data.TranscriptText
+import com.srs.android.overlay.DictationCoordinator
 import com.srs.android.overlay.FloatingBubbleService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +50,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -148,6 +152,16 @@ class VoiceInputIMEService : InputMethodService() {
     private var deliveryConnection: InputConnection? = null
     private var deliverySessionId: String? = null
 
+    // --- Keep-open bookkeeping ---------------------------------------------
+    // A keyboard-started capture keeps the keyboard on screen even if the
+    // system hides the input view (for example a transient focus/post/keyboard
+    // transition). Runs only when the hide was not our own hide button.
+    private var selfHideRequested = false
+    private val keepOpenHandler = Handler(Looper.getMainLooper())
+    private var keepOpenAttempts = 0
+    @Volatile private var keepOpenEpoch = 0
+    private var lastKeepOpenAtMs = 0L
+
     // --- Space-bar drag bookkeeping (cursor movement) ----------------------
     private var spaceDownX = 0f
     private var spaceLastStepX = 0f
@@ -163,6 +177,7 @@ class VoiceInputIMEService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         // The IME has its own pipeline instance but also needs /health to be
         // polled for the candidate-view status, independently of the Activity's
         // ViewModel (which only exists while MainActivity is alive). We run a
@@ -323,6 +338,14 @@ class VoiceInputIMEService : InputMethodService() {
             }
             is RecordingPipeline.Event.Error -> {
                 val msg = ev.message
+                // Start-time refusals (busy recorder / update commit) never
+                // reached a capture state, so release the anchor here too: the
+                // busy branch emits Error without a state change.
+                if (msg.contains("Another recording is already active", ignoreCase = true) ||
+                    msg.contains("update is being installed", ignoreCase = true)
+                ) {
+                    withContext(Dispatchers.Main) { teardownRecordingAnchor() }
+                }
                 if (shouldShowStatus(ev.sessionId)) {
                     withContext(Dispatchers.Main) {
                         statusText?.text = if (msg.contains("Saved for retry", ignoreCase = true)) {
@@ -398,12 +421,16 @@ class VoiceInputIMEService : InputMethodService() {
                     suppressAutoStartForPackage = currentInputEditorInfo?.packageName
                 }
                 teardownRecordingAnchor()
+                cancelKeepOpenAttempts()
+                DictationCoordinator.release(DictationCoordinator.Owner.IME)
                 if (!inputViewVisible) healthMonitor?.stop()
             }
             RecordingPipeline.State.ERROR -> {
                 if (stopRequested || !sawActiveState || !SrsApplication.instance.recorder.isActive()) {
                     teardownRecordingAnchor()
                 }
+                cancelKeepOpenAttempts()
+                DictationCoordinator.release(DictationCoordinator.Owner.IME)
                 if (!inputViewVisible) healthMonitor?.stop()
             }
             else -> Unit
@@ -1131,7 +1158,10 @@ class VoiceInputIMEService : InputMethodService() {
             }
         }
         root.findViewById<ImageButton>(R.id.imeHideButton)
-            ?.setOnClickListener { requestHideSelf(0) }
+            ?.setOnClickListener {
+                selfHideRequested = true
+                requestHideSelf(0)
+            }
         root.findViewById<ImageButton>(R.id.imeSettingsButton)?.setOnClickListener {
             startActivity(
                 Intent(this, MainActivity::class.java)
@@ -1156,6 +1186,7 @@ class VoiceInputIMEService : InputMethodService() {
             } else {
                 if (meeting.start()) {
                     Toast.makeText(this, R.string.ime_meeting_started, Toast.LENGTH_SHORT).show()
+                    selfHideRequested = true
                     requestHideSelf(0)
                 } else {
                     Toast.makeText(this, R.string.ime_meeting_busy, Toast.LENGTH_SHORT).show()
@@ -1286,6 +1317,8 @@ class VoiceInputIMEService : InputMethodService() {
         super.onStartInputView(info, restarting)
         inputViewVisible = true
         keyboardVisible = true
+        selfHideRequested = false
+        cancelKeepOpenAttempts()
         // The keyboard is visible: poll /health faster AND probe once right
         // now, so the status dot answers "would dictation work?" immediately
         // instead of showing a stale value from minutes ago. Polling is stopped
@@ -1418,6 +1451,46 @@ class VoiceInputIMEService : InputMethodService() {
         ) {
             return
         }
+        if (app.meeting.isActive) {
+            statusText?.text = getString(R.string.bubble_busy)
+            return
+        }
+        // Shared dictation handoff: if the floating mic is capturing, stop its
+        // recording instead of starting a second one. The tap does not also
+        // start a keyboard capture; the bubble's transcript still arrives.
+        val owner = DictationCoordinator.ownerOf()
+        if (owner == DictationCoordinator.Owner.BUBBLE) {
+            if (FloatingBubbleService.stopDictationFromBubble()) {
+                statusText?.text = getString(R.string.ime_stopped_bubble)
+                return
+            }
+            if (DictationCoordinator.ownerOf() == DictationCoordinator.Owner.BUBBLE) {
+                // Bubble is still busy (for example uploading) and did not
+                // release its claim.
+                statusText?.text = getString(R.string.bubble_busy)
+                return
+            }
+        } else if (owner == DictationCoordinator.Owner.IME) {
+            // The pipeline is IDLE/ERROR here, so any leftover IME claim is stale.
+            DictationCoordinator.release(DictationCoordinator.Owner.IME)
+        }
+        if (!DictationCoordinator.tryStart(DictationCoordinator.Owner.IME)) {
+            statusText?.text = getString(R.string.bubble_busy)
+            return
+        }
+        // Checked AFTER the handoff: the two capture pipelines share
+        // app.recorder, so a coordinated bubble capture was already stopped
+        // above. A remaining active/paused recorder is an uncoordinated
+        // capture (app dictation on MainScreen/Notes) and still means busy;
+        // release the claim we just took.
+        if (app.recorder.isActive() || app.recorder.isPaused()) {
+            DictationCoordinator.release(DictationCoordinator.Owner.IME)
+            statusText?.text = getString(R.string.bubble_busy)
+            return
+        }
+        // A fresh capture must not race leftover keep-open retries from the
+        // previous session.
+        cancelKeepOpenAttempts()
         // Anchor the session in the mic-type foreground service BEFORE the
         // recorder opens the mic, so an active dictation survives backgrounding
         // on Android 14+. If the anchor can't start (FGS-launch restriction,
@@ -1459,6 +1532,16 @@ class VoiceInputIMEService : InputMethodService() {
                 "call_exemption=$callExemption anchored=$serviceAnchored",
         )
         p.start(mode)
+        // The busy branch emits Error without changing the state, so the
+        // state collector will not run: release the anchor explicitly if the
+        // pipeline did not actually enter a capture state.
+        if (p.state.value == RecordingPipeline.State.IDLE ||
+            p.state.value == RecordingPipeline.State.ERROR
+        ) {
+            teardownRecordingAnchor()
+            DictationCoordinator.release(DictationCoordinator.Owner.IME)
+            return
+        }
         deliveryConnection = currentInputConnection
         deliverySessionId = p.sessionId
         // Anything saved from a previous disconnect can go out now.
@@ -1516,8 +1599,22 @@ class VoiceInputIMEService : InputMethodService() {
      * cancelled and the capture continues.
      */
     override fun onFinishInputView(finishingInput: Boolean) {
+        // A keyboard dictation in progress keeps the keyboard open unless the
+        // hide was our own hide button (or the meeting-start hide) or the
+        // input is truly finishing. The re-show runs on the dedicated handler
+        // so it never conflicts with the grace-finalize runnable.
+        val recording = pipeline?.state?.value.let {
+            it == RecordingPipeline.State.RECORDING || it == RecordingPipeline.State.STREAMING
+        }
+        val ownHide = selfHideRequested
+        selfHideRequested = false
         inputViewVisible = false
         keyboardVisible = false
+        if (!finishingInput && recording && !ownHide) {
+            scheduleKeepOpenRetries()
+        } else {
+            cancelKeepOpenAttempts()
+        }
         if (finishingInput) {
             deliveryConnection = null
             deliverySessionId = null
@@ -1562,6 +1659,7 @@ class VoiceInputIMEService : InputMethodService() {
     }
 
     override fun onFinishInput() {
+        cancelKeepOpenAttempts()
         deliveryConnection = null
         deliverySessionId = null
         super.onFinishInput()
@@ -1572,14 +1670,93 @@ class VoiceInputIMEService : InputMethodService() {
         finishFinalize = null
     }
 
+    /**
+     * Re-show the keyboard while a keyboard dictation is capturing: up to three
+     * attempts at ~120 ms, ~370 ms and ~620 ms after an unexpected hide. Any
+     * return to the IME (onStartInputView), input finish, destroy or pipeline
+     * settle bumps the epoch and cancels the remaining attempts.
+     */
+    private fun scheduleKeepOpenRetries() {
+        val now = SystemClock.uptimeMillis()
+        if (lastKeepOpenAtMs != 0L && now - lastKeepOpenAtMs < KEEP_OPEN_MIN_INTERVAL_MS) {
+            return
+        }
+        keepOpenEpoch++
+        keepOpenAttempts = 0
+        keepOpenHandler.removeCallbacksAndMessages(null)
+        val epoch = keepOpenEpoch
+        val attempt = object : Runnable {
+            override fun run() {
+                if (epoch != keepOpenEpoch) return
+                // Service/window is gone: stop retrying.
+                if (runCatching { window }.getOrNull() == null) return
+                // Capture already settled or stopping (state collector / stop
+                // request raced the hide): never re-open for a dead session.
+                val current = pipeline?.state?.value
+                val capturing = current == RecordingPipeline.State.RECORDING ||
+                    current == RecordingPipeline.State.STREAMING
+                if (!capturing || stopRequested) {
+                    cancelKeepOpenAttempts()
+                    return
+                }
+                if (currentInputStarted && currentInputConnection != null && !inputViewVisible) {
+                    lastKeepOpenAtMs = SystemClock.uptimeMillis()
+                    runCatching { requestShowSelf(0) }
+                }
+                keepOpenAttempts++
+                if (keepOpenAttempts < KEEP_OPEN_MAX_ATTEMPTS) {
+                    keepOpenHandler.postDelayed(this, KEEP_OPEN_RETRY_MS)
+                }
+            }
+        }
+        keepOpenHandler.postDelayed(attempt, KEEP_OPEN_FIRST_DELAY_MS)
+    }
+
+    /** Cancel pending keep-open retries; safe from any thread. */
+    private fun cancelKeepOpenAttempts() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            keepOpenHandler.post { cancelKeepOpenAttempts() }
+            return
+        }
+        keepOpenEpoch++
+        keepOpenAttempts = 0
+        keepOpenHandler.removeCallbacksAndMessages(null)
+    }
+
+    /**
+     * Stop a live keyboard capture on behalf of the floating mic bubble.
+     * Deliberately keeps deliveryConnection/deliverySessionId so the final
+     * transcript is still typed into the current editor.
+     */
+    private fun stopDictationExternal(): Boolean {
+        val p = pipeline ?: return false
+        val st = p.state.value
+        if (st != RecordingPipeline.State.RECORDING && st != RecordingPipeline.State.STREAMING) {
+            if (st == RecordingPipeline.State.IDLE || st == RecordingPipeline.State.ERROR) {
+                DictationCoordinator.release(DictationCoordinator.Owner.IME)
+            }
+            return false
+        }
+        stopRequested = true
+        cancelGraceFinalize()
+        p.stop()
+        cancelKeepOpenAttempts()
+        setMicRecording(false)
+        statusText?.text = getString(R.string.ime_uploading)
+        return true
+    }
+
     override fun onDestroy() {
         keyboardVisible = false
         // Cancel every pending gesture/switch callback before tearing down.
         cancelGraceFinalize()
+        cancelKeepOpenAttempts()
         stopDurationTicker()
         handler.removeCallbacks(backspaceRepeat)
         handler.removeCallbacksAndMessages(null)
         pipeline?.shutdown()
+        DictationCoordinator.release(DictationCoordinator.Owner.IME)
+        if (instance === this) instance = null
         // The scope (and with it the state collector) is about to die; tear
         // the foreground anchor down explicitly so it can never outlive the
         // IME as an orphan notification.
@@ -1593,6 +1770,37 @@ class VoiceInputIMEService : InputMethodService() {
     }
 
     companion object {
+        /** Live IME instance, used by the floating mic bubble to stop a capture. */
+        @Volatile private var instance: VoiceInputIMEService? = null
+
+        /**
+         * Stop a live keyboard dictation on behalf of the floating bubble.
+         * Returns true when a recording was actually stopped; a stale claim is
+         * released and reported as false so the bubble can claim the mic.
+         */
+        fun stopDictationFromBubble(): Boolean {
+            val svc = instance ?: run {
+                DictationCoordinator.release(DictationCoordinator.Owner.IME)
+                return false
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return svc.stopDictationExternal()
+            }
+            val latch = CountDownLatch(1)
+            var result = false
+            Handler(Looper.getMainLooper()).post {
+                result = svc.stopDictationExternal()
+                latch.countDown()
+            }
+            return try {
+                latch.await(1, TimeUnit.SECONDS)
+                result
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+        }
+
         /**
          * Whether the IME input view (the keyboard window) is currently
          * visible. Visible IME window makes the app while-in-use eligible for
@@ -1600,6 +1808,12 @@ class VoiceInputIMEService : InputMethodService() {
          */
         @Volatile private var keyboardVisible = false
         fun isKeyboardVisible(): Boolean = keyboardVisible
+
+        /** Keep-open re-show attempt schedule and loop guard. */
+        private const val KEEP_OPEN_FIRST_DELAY_MS = 120L
+        private const val KEEP_OPEN_RETRY_MS = 250L
+        private const val KEEP_OPEN_MAX_ATTEMPTS = 3
+        private const val KEEP_OPEN_MIN_INTERVAL_MS = 1500L
 
         /** Delay before verifying a switch actually happened. */
         const val SWITCH_VERIFY_DELAY_MS = 700L

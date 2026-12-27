@@ -61,13 +61,13 @@
 
     <!-- Pairing screen -->
     <string name="ui_pair_title">Сопряжение с VoxNote</string>
-    <string name="ui_pair_desc">Укажите адрес host (https://...). Сравните совпадающий код в диалоге «Сопряжение нового устройства» на host и нажмите «Коды совпадают».</string>
+    <string name="ui_pair_desc">Включите режим сопряжения на ПК (меню «Режим сопряжения» в трее или «Подключить новое устройство»), затем введите здесь адрес ПК и нажмите «Подключить». Сравните совпадающий код на обоих экранах.</string>
     <string name="ui_pair_host_label">URL/IP host</string>
     <string name="ui_pair_device_label">Имя устройства (необязательно)</string>
     <string name="ui_pair_success">Сопряжено как «%1$s» (%2$s). Выполнен переход на живой экран.</string>
     <string name="ui_pairing_in_progress">Идёт сопряжение…</string>
     <string name="ui_pair">Сопрячь</string>
-    <string name="ui_pair_host_hint">На host: щёлкните правой кнопкой по значку в трее, откройте «Сопрячь новое устройство…», сравните совпадающий код на обоих экранах, нажмите «Разрешить» в диалоге host и затем «Коды совпадают» здесь.</string>
+    <string name="ui_pair_host_hint">Если на ПК появился запрос на сопряжение от этого телефона, сравните совпадающий код и разрешите его там. Роль владельца работает, только если на ПК включено «Разрешить запросы владельца».</string>
     <string name="ui_pair_code_title">Совпадающий код</string>
     <string name="ui_pair_code_hint">Сравните этот код с кодом на host. Нажимайте «Коды совпадают», только если они одинаковые.</string>
     <string name="ui_pair_codes_match">Коды совпадают</string>
@@ -79,10 +79,9 @@
     <string name="ui_pair_error_host">Введите допустимый адрес host и порт (1-65535).</string>
     <string name="ui_pair_error_http">Разрешены только адреса host с https://. Забудьте host и выполните сопряжение заново.</string>
     <string name="ui_pair_error_denied">Оператор host отклонил этот запрос на сопряжение.</string>
-    <string name="ui_pair_error_cancelled">Запрос на сопряжение отменён на host.</string>
+    <string name="ui_pair_error_cancelled">Запрос на сопряжение отменён или заменён на хосте.</string>
     <string name="ui_pair_error_expired">Сессия сопряжения истекла. Начните сопряжение заново.</string>
     <string name="ui_pair_error_invalid">Host отклонил данные сопряжения. Начните сопряжение заново.</string>
-    <string name="ui_pair_error_no_session">На host нет активной сессии сопряжения. Сначала запустите «Сопрячь новое устройство» на host.</string>
     <string name="ui_pair_error_claimed">Другое устройство уже заняло эту сессию сопряжения. Начните сопряжение заново.</string>
     <string name="ui_pair_error_rate">Слишком много попыток сопряжения. Подождите немного и повторите.</string>
     <string name="ui_pair_role_choose">Подключить как</string>

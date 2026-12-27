@@ -124,7 +124,7 @@
 "settings.retention.days" = "%d дн.";
 "settings.destination" = "Куди надсилати диктовку";
 "settings.filler" = "Прибирати слова-паразити";
-"settings.filler.hint" = "Прибирає слова-паразити (е, м, угу). Німецьке er не зачіпається.";
+"settings.filler.hint" = "Прибирає слова-паразити (е, м, угу). Німецькі er і um (як в um 8 Uhr) не зачіпаються.";
 "settings.disconnect" = "Від’єднати";
 "settings.version" = "Версія";
 
