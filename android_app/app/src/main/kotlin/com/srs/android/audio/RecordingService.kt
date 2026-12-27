@@ -100,6 +100,9 @@ class RecordingService : Service() {
          */
         private val claims = Collections.synchronizedMap(LinkedHashMap<String, Claim>())
 
+        /** True while any caller (app, IME, meeting, call) holds the anchor. */
+        fun hasClaims(): Boolean = claims.isNotEmpty()
+
         @Volatile private var instance: RecordingService? = null
 
         private val mainHandler = Handler(Looper.getMainLooper())

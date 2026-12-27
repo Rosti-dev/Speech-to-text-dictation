@@ -85,6 +85,11 @@
     <string name="ui_pair_error_no_session">No active pairing session on the host. Start Pair New Device on the host first.</string>
     <string name="ui_pair_error_claimed">Another device already claimed this pairing session. Start pairing again.</string>
     <string name="ui_pair_error_rate">Too many pairing attempts. Wait a moment and try again.</string>
+    <string name="ui_pair_role_choose">Pair as</string>
+    <string name="ui_pair_owner_hint">Owner also allows typing into the PC. Turn on Allow Owner requests on the PC first.</string>
+    <string name="ui_pair_error_mode_off">The PC is not in pairing mode. Turn on Pairing mode on the PC and try again.</string>
+    <string name="ui_pair_error_role_not_allowed">Owner pairing is disabled on the host. Turn on Allow Owner requests on the PC or choose Guest.</string>
+    <string name="ui_pair_error_busy">Too many pairing requests are pending. Try again shortly.</string>
     <string name="ui_pair_error_host_changed">Host identity changed. Forget the host and pair again.</string>
     <string name="ui_pair_error_cert_invalid">Host certificate is expired or not yet valid. Check the phone date and time, or forget the host and pair again.</string>
     <string name="ui_pair_error_me">The host could not confirm this device. Start pairing again.</string>

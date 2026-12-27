@@ -119,4 +119,22 @@
     <string name="settings_updates_open_release">Открыть последний релиз на GitHub</string>
     <string name="settings_updates_token_invalid">Токен недействителен. Он не должен содержать пробелы или символы вне ASCII.</string>
     <string name="settings_updates_source_failed">Не удалось сохранить источник обновлений. Повторите попытку.</string>
+    <string name="settings_updates_never_checked">Проверка обновлений ещё не выполнялась.</string>
+    <string name="settings_updates_last_checked">Последняя проверка: %1$s</string>
+    <string name="settings_updates_last_result_up_to_date">Актуальная версия (%1$s)</string>
+    <string name="settings_updates_last_result_available">Доступно обновление (%1$s)</string>
+    <string name="settings_updates_last_result_error">Последняя проверка не удалась: %1$s</string>
+    <string name="settings_updates_auto_install_title">Устанавливать обновления автоматически</string>
+    <string name="settings_updates_auto_install_desc">Скачивает в фоне и устанавливает, только когда ничего не записывается и VoxNote не используется. Выкл.: уведомление сообщит, что обновление готово.</string>
+    <string name="settings_updates_ready_title">Обновление %1$s загружено и проверено</string>
+    <string name="settings_updates_ready_auto_on">Оно установится автоматически, когда не идёт запись и VoxNote в фоне.</string>
+    <string name="settings_updates_ready_auto_off">Нажмите «Установить сейчас», чтобы установить.</string>
+    <string name="settings_updates_install_now">Установить сейчас</string>
+    <string name="settings_updates_install_blocked_recording">Сначала завершите запись.</string>
+    <string name="settings_updates_install_cancelled">Установка была отменена. Нажмите «Установить сейчас», чтобы повторить.</string>
+    <string name="settings_updates_awaiting_user">Ожидается подтверждение в системном установщике.</string>
+    <string name="settings_updates_installing_short">Установка обновления. VoxNote закроется, и его можно будет сразу открыть снова.</string>
+    <string name="settings_updates_updated_title">Обновлено до версии %1$s</string>
+    <string name="settings_updates_updated_from">Ранее было %1$s</string>
+    <string name="settings_updates_not_installed">Последнее обновление не установлено (версия %1$s).</string>
 </resources>

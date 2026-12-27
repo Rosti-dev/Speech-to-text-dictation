@@ -85,6 +85,11 @@
     <string name="ui_pair_error_no_session">На host нет активной сессии сопряжения. Сначала запустите «Сопрячь новое устройство» на host.</string>
     <string name="ui_pair_error_claimed">Другое устройство уже заняло эту сессию сопряжения. Начните сопряжение заново.</string>
     <string name="ui_pair_error_rate">Слишком много попыток сопряжения. Подождите немного и повторите.</string>
+    <string name="ui_pair_role_choose">Подключить как</string>
+    <string name="ui_pair_owner_hint">Владелец также разрешает ввод на ПК. Сначала включите запросы владельца на ПК.</string>
+    <string name="ui_pair_error_mode_off">ПК не в режиме сопряжения. Включите режим сопряжения на ПК и повторите попытку.</string>
+    <string name="ui_pair_error_role_not_allowed">Сопряжение владельца отключено на хосте. Включите запросы владельца на ПК или выберите гостя.</string>
+    <string name="ui_pair_error_busy">Слишком много ожидающих запросов на сопряжение. Повторите попытку чуть позже.</string>
     <string name="ui_pair_error_host_changed">Идентичность host изменилась. Забудьте host и выполните сопряжение заново.</string>
     <string name="ui_pair_error_cert_invalid">Сертификат host просрочен или ещё не действителен. Проверьте дату и время на телефоне или забудьте host и выполните сопряжение заново.</string>
     <string name="ui_pair_error_me">Host не смог подтвердить это устройство. Начните сопряжение заново.</string>

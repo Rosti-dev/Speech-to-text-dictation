@@ -187,4 +187,11 @@
     <string name="call_transcribe_no_speech">No speech found in call audio</string>
     <string name="call_transcribe_no_audio">Call audio files are missing</string>
     <string name="call_needs_accessibility">Call recording needs the VoxNote accessibility service. Enable it in Settings.</string>
+    <string name="update_notif_channel">VoxNote updates</string>
+    <string name="update_notif_ready_title">Update ready: VoxNote %1$s</string>
+    <string name="update_notif_ready_text">Tap to open VoxNote and install it.</string>
+    <string name="update_notif_confirm_title">Finish installing VoxNote %1$s</string>
+    <string name="update_notif_confirm_open_text">Tap to open VoxNote and finish the installation.</string>
+    <string name="update_notif_updated_title">VoxNote updated</string>
+    <string name="update_notif_updated_text">VoxNote is now version %1$s.</string>
 </resources>

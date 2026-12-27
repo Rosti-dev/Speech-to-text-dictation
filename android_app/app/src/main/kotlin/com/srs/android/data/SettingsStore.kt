@@ -93,6 +93,12 @@ class SettingsStore(private val app: Context) {
         val UPDATE_LAST_SEEN_VERSION_CODE = longPreferencesKey("update_last_seen_version_code")
         val UPDATE_LAST_INSTALL_RESULT = stringPreferencesKey("update_last_install_result")
         val UPDATE_GITHUB_REPO = stringPreferencesKey("update_github_repo")
+        val UPDATE_LAST_OUTCOME = stringPreferencesKey("update_last_outcome")
+        val UPDATE_LAST_MESSAGE = stringPreferencesKey("update_last_message")
+        val UPDATE_AVAILABLE_RELEASE_JSON = stringPreferencesKey("update_available_release_json")
+        val UPDATE_AVAILABLE_ASSET_NAME = stringPreferencesKey("update_available_asset_name")
+        val UPDATE_AVAILABLE_REPO = stringPreferencesKey("update_available_repo")
+        val UPDATE_AUTO_INSTALL = booleanPreferencesKey("update_auto_install")
     }
 
     // Serializes pairing credential mutations (startup legacy discard, clear,
@@ -771,6 +777,60 @@ class SettingsStore(private val app: Context) {
     /** One-shot disk read for the auto-check gate. */
     suspend fun loadUpdateAutoCheck(): Boolean =
         app.prefsDataStore.data.first()[Plain.UPDATE_AUTO_CHECK] ?: true
+
+    /** Install downloaded updates automatically when nothing is recording (default off). */
+    val updateAutoInstall: StateFlow<Boolean> = app.prefsDataStore.data.map {
+        it[Plain.UPDATE_AUTO_INSTALL] ?: false
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    suspend fun setUpdateAutoInstall(value: Boolean) =
+        app.prefsDataStore.edit { it[Plain.UPDATE_AUTO_INSTALL] = value }
+
+    /** One-shot disk read for the auto-install gate. */
+    suspend fun loadUpdateAutoInstall(): Boolean =
+        app.prefsDataStore.data.first()[Plain.UPDATE_AUTO_INSTALL] ?: false
+
+    /** Last update check result: outcome "" | "uptodate" | "available" | "error". */
+    suspend fun setUpdateLastCheckOutcome(outcome: String, message: String = "") {
+        app.prefsDataStore.edit { prefs ->
+            prefs[Plain.UPDATE_LAST_OUTCOME] = outcome
+            prefs[Plain.UPDATE_LAST_MESSAGE] = message
+        }
+    }
+
+    suspend fun loadUpdateCheckOutcome(): Pair<String, String> {
+        val prefs = app.prefsDataStore.data.first()
+        return (prefs[Plain.UPDATE_LAST_OUTCOME] ?: "") to
+            (prefs[Plain.UPDATE_LAST_MESSAGE] ?: "")
+    }
+
+    /** Persist the last available release so the UI can restore it after a restart. */
+    suspend fun setUpdateAvailableInfo(releaseJson: String, assetName: String, repo: String) {
+        app.prefsDataStore.edit { prefs ->
+            prefs[Plain.UPDATE_AVAILABLE_RELEASE_JSON] = releaseJson
+            prefs[Plain.UPDATE_AVAILABLE_ASSET_NAME] = assetName
+            prefs[Plain.UPDATE_AVAILABLE_REPO] = repo
+        }
+    }
+
+    suspend fun loadUpdateAvailableInfo(): Triple<String, String, String>? {
+        val prefs = app.prefsDataStore.data.first()
+        val releaseJson = prefs[Plain.UPDATE_AVAILABLE_RELEASE_JSON] ?: ""
+        if (releaseJson.isBlank()) return null
+        return Triple(
+            releaseJson,
+            prefs[Plain.UPDATE_AVAILABLE_ASSET_NAME] ?: "",
+            prefs[Plain.UPDATE_AVAILABLE_REPO] ?: "",
+        )
+    }
+
+    suspend fun clearUpdateAvailableInfo() {
+        app.prefsDataStore.edit { prefs ->
+            prefs.remove(Plain.UPDATE_AVAILABLE_RELEASE_JSON)
+            prefs.remove(Plain.UPDATE_AVAILABLE_ASSET_NAME)
+            prefs.remove(Plain.UPDATE_AVAILABLE_REPO)
+        }
+    }
 
     /** Custom GitHub update repository ("owner/name"); "" means the default. */
     val updateRepoRaw: StateFlow<String> = app.prefsDataStore.data.map {

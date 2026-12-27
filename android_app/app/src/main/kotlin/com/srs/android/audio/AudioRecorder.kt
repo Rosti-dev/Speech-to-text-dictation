@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
+import com.srs.android.update.InstallGate
 import java.io.File
 
 /**
@@ -48,38 +49,47 @@ class AudioRecorder(private val app: Context) : RecordingSource {
     @Synchronized
     override fun start(outFile: File) {
         check(recorder == null) { "Another recording is already active" }
-        outFile.parentFile?.mkdirs()
-        if (outFile.exists()) outFile.delete()
-        // A voice/VoIP call (Discord, WhatsApp, …) puts the device in
-        // MODE_IN_COMMUNICATION. Use the ASR source instead of the call's
-        // processed path; the OS may still silence us - see AudioSourceSelector.
-        val mode = runCatching {
-            app.getSystemService(AudioManager::class.java)?.mode
-        }.getOrNull() ?: AudioManager.MODE_NORMAL
-        val audioManager = runCatching {
-            app.getSystemService(AudioManager::class.java)
-        }.getOrNull()
-        val source = AudioSourceSelector.sourceForMode(mode)
-        // When the call owns a headset mic, request the built-in mic: the
-        // framework's concurrency policy is per input device.
-        val preferred = CallAudioRoute.preferredBuiltinMic(audioManager)
-        val rec = try {
-            createAndStart(source, outFile, preferred).also {
-                sourceName = AudioSourceSelector.label(source) +
-                    if (preferred != null) "/builtin_mic" else ""
+        // Atomic capture-vs-update-commit gate: the updater refuses to commit
+        // while a capture is in flight, and this throws while a commit is
+        // being started (the process is about to be replaced).
+        InstallGate.captureStarting()
+        try {
+            outFile.parentFile?.mkdirs()
+            if (outFile.exists()) outFile.delete()
+            // A voice/VoIP call (Discord, WhatsApp, …) puts the device in
+            // MODE_IN_COMMUNICATION. Use the ASR source instead of the call's
+            // processed path; the OS may still silence us - see AudioSourceSelector.
+            val mode = runCatching {
+                app.getSystemService(AudioManager::class.java)?.mode
+            }.getOrNull() ?: AudioManager.MODE_NORMAL
+            val audioManager = runCatching {
+                app.getSystemService(AudioManager::class.java)
+            }.getOrNull()
+            val source = AudioSourceSelector.sourceForMode(mode)
+            // When the call owns a headset mic, request the built-in mic: the
+            // framework's concurrency policy is per input device.
+            val preferred = CallAudioRoute.preferredBuiltinMic(audioManager)
+            val rec = try {
+                createAndStart(source, outFile, preferred).also {
+                    sourceName = AudioSourceSelector.label(source) +
+                        if (preferred != null) "/builtin_mic" else ""
+                }
+            } catch (e: Exception) {
+                // Some devices reject VOICE_RECOGNITION while a call is active.
+                // MIC is no worse than not recording; the peak diagnostic still
+                // reports whether it delivered silence.
+                if (source == MediaRecorder.AudioSource.MIC) throw e
+                createAndStart(MediaRecorder.AudioSource.MIC, outFile, preferred).also {
+                    sourceName = "mic_fallback" + if (preferred != null) "/builtin_mic" else ""
+                }
             }
-        } catch (e: Exception) {
-            // Some devices reject VOICE_RECOGNITION while a call is active.
-            // MIC is no worse than not recording; the peak diagnostic still
-            // reports whether it delivered silence.
-            if (source == MediaRecorder.AudioSource.MIC) throw e
-            createAndStart(MediaRecorder.AudioSource.MIC, outFile, preferred).also {
-                sourceName = "mic_fallback" + if (preferred != null) "/builtin_mic" else ""
-            }
+            recorder = rec
+            current = outFile
+            isPaused = false
+        } catch (t: Throwable) {
+            InstallGate.captureStartFailed()
+            throw t
         }
-        recorder = rec
-        current = outFile
-        isPaused = false
     }
 
     private fun createAndStart(
@@ -143,6 +153,7 @@ class AudioRecorder(private val app: Context) : RecordingSource {
             recorder = null
             current = null
             isPaused = false
+            InstallGate.captureStopped()
         }
     }
 

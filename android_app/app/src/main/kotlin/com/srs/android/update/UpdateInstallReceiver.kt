@@ -12,8 +12,9 @@ const val ACTION_INSTALL_STATUS = "com.srs.android.action.UPDATE_INSTALL_STATUS"
 
 /**
  * Receives PackageInstaller session status broadcasts for the in-app updater.
- * Manifest-declared and not exported. A pending user action is forwarded as a
- * system confirmation activity; every other status reaches [UpdateManager].
+ * Manifest-declared and not exported. A pending user action is handed to
+ * [UpdateManager.onPendingUserAction], which decides between launching the
+ * confirmation directly (app visible) and posting a notification.
  */
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -35,27 +36,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                         @Suppress("DEPRECATION")
                         intent.getParcelableExtra(Intent.EXTRA_INTENT)
                     }
-                    val opened = runCatching {
-                        if (confirmation == null) error("No confirmation intent")
-                        confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(confirmation)
-                    }
-                    if (opened.isFailure) {
-                        val failureMessage = "Install confirmation could not be opened"
-                        runCatching {
-                            SrsApplication.instance.debugLog.logError(
-                                "update install confirmation failed",
-                                opened.exceptionOrNull(),
-                            )
-                        }
-                        runCatching {
-                            SrsApplication.instance.updates.onInstallResult(
-                                sessionId,
-                                PackageInstaller.STATUS_FAILURE,
-                                failureMessage,
-                            )
-                        }
-                    }
+                    SrsApplication.instance.updates.onPendingUserAction(sessionId, confirmation)
                 }
                 else -> {
                     SrsApplication.instance.updates.onInstallResult(sessionId, status, message)

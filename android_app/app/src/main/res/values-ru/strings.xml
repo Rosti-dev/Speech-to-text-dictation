@@ -187,4 +187,11 @@
     <string name="call_transcribe_no_speech">В аудио звонка не найдено речи</string>
     <string name="call_transcribe_no_audio">Файлы аудио звонка отсутствуют</string>
     <string name="call_needs_accessibility">Для записи звонков нужна служба доступности VoxNote. Включите её в настройках.</string>
+    <string name="update_notif_channel">Обновления VoxNote</string>
+    <string name="update_notif_ready_title">Обновление готово: VoxNote %1$s</string>
+    <string name="update_notif_ready_text">Нажмите, чтобы открыть VoxNote и установить его.</string>
+    <string name="update_notif_confirm_title">Завершите установку VoxNote %1$s</string>
+    <string name="update_notif_confirm_open_text">Нажмите, чтобы открыть VoxNote и завершить установку.</string>
+    <string name="update_notif_updated_title">VoxNote обновлён</string>
+    <string name="update_notif_updated_text">Теперь установлена версия VoxNote %1$s.</string>
 </resources>

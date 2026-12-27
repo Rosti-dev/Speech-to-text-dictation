@@ -119,4 +119,22 @@
     <string name="settings_updates_open_release">Neuestes Release auf GitHub öffnen</string>
     <string name="settings_updates_token_invalid">Der Token ist ungültig. Er darf keine Leerzeichen oder Nicht-ASCII-Zeichen enthalten.</string>
     <string name="settings_updates_source_failed">Die Update-Quelle konnte nicht gespeichert werden. Versuche es erneut.</string>
+    <string name="settings_updates_never_checked">Noch nicht nach Updates gesucht.</string>
+    <string name="settings_updates_last_checked">Zuletzt geprüft: %1$s</string>
+    <string name="settings_updates_last_result_up_to_date">Aktuell (%1$s)</string>
+    <string name="settings_updates_last_result_available">Update verfügbar (%1$s)</string>
+    <string name="settings_updates_last_result_error">Letzte Prüfung fehlgeschlagen: %1$s</string>
+    <string name="settings_updates_auto_install_title">Updates automatisch installieren</string>
+    <string name="settings_updates_auto_install_desc">Lädt im Hintergrund herunter und installiert nur, wenn nichts aufnimmt und VoxNote nicht benutzt wird. Aus: Eine Benachrichtigung meldet, wenn ein Update bereit ist.</string>
+    <string name="settings_updates_ready_title">Update %1$s ist heruntergeladen und geprüft</string>
+    <string name="settings_updates_ready_auto_on">Es wird automatisch installiert, sobald keine Aufnahme läuft und VoxNote im Hintergrund ist.</string>
+    <string name="settings_updates_ready_auto_off">Tippe auf Jetzt installieren, um es zu installieren.</string>
+    <string name="settings_updates_install_now">Jetzt installieren</string>
+    <string name="settings_updates_install_blocked_recording">Beende zuerst die Aufnahme.</string>
+    <string name="settings_updates_install_cancelled">Die Installation wurde abgebrochen. Tippe auf Jetzt installieren, um es erneut zu versuchen.</string>
+    <string name="settings_updates_awaiting_user">Warte auf deine Bestätigung im System-Installer.</string>
+    <string name="settings_updates_installing_short">Update wird installiert. VoxNote schließt sich und kann gleich wieder geöffnet werden.</string>
+    <string name="settings_updates_updated_title">Aktualisiert auf Version %1$s</string>
+    <string name="settings_updates_updated_from">Vorher %1$s</string>
+    <string name="settings_updates_not_installed">Das letzte Update wurde nicht installiert (Version %1$s).</string>
 </resources>

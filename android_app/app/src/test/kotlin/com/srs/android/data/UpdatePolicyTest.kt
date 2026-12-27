@@ -1075,4 +1075,78 @@ class UpdatePolicyTest {
         )
         assertNull(verify(fileSha = signerB.uppercase(), expectedFileSha = signerB))
     }
+
+    // --- Updater v2 pure helpers -------------------------------------------
+
+    @Test
+    fun autoCheckDueHonorsIntervalAndBackoff() {
+        val interval = UpdatePolicy.AUTO_CHECK_INTERVAL_MS
+        assertTrue(UpdatePolicy.autoCheckDue(0L, 0L, 1L))
+        assertFalse(UpdatePolicy.autoCheckDue(0L, 10L, 9L))
+        assertTrue(UpdatePolicy.autoCheckDue(0L, 10L, 10L))
+        assertFalse(UpdatePolicy.autoCheckDue(1_000L, 0L, 1_000L + interval - 1))
+        assertTrue(UpdatePolicy.autoCheckDue(1_000L, 0L, 1_000L + interval))
+        val backoffAt = 1_000L + interval + 1L
+        assertFalse(UpdatePolicy.autoCheckDue(1_000L, backoffAt, 1_000L + interval))
+        assertTrue(UpdatePolicy.autoCheckDue(1_000L, backoffAt, backoffAt))
+        // Periodic job tolerance: 23h instead of the default 24h.
+        val periodic = interval - 60L * 60 * 1000
+        assertFalse(UpdatePolicy.autoCheckDue(1_000L, 0L, 1_000L + periodic - 1))
+        assertTrue(
+            UpdatePolicy.autoCheckDue(1_000L, 0L, 1_000L + periodic, minIntervalMs = periodic)
+        )
+    }
+
+    @Test
+    fun canInstallNowRequiresAllSignalsClear() {
+        assertTrue(UpdatePolicy.canInstallNow(false, false, false, false, false, false, false))
+        assertFalse(UpdatePolicy.canInstallNow(true, false, false, false, false, false, false))
+        assertFalse(UpdatePolicy.canInstallNow(false, true, false, false, false, false, false))
+        assertFalse(UpdatePolicy.canInstallNow(false, false, true, false, false, false, false))
+        assertFalse(UpdatePolicy.canInstallNow(false, false, false, true, false, false, false))
+        assertFalse(UpdatePolicy.canInstallNow(false, false, false, false, true, false, false))
+        assertFalse(UpdatePolicy.canInstallNow(false, false, false, false, false, true, false))
+        assertFalse(UpdatePolicy.canInstallNow(false, false, false, false, false, false, true))
+    }
+
+    @Test
+    fun autoInstallActionMatrix() {
+        assertEquals(
+            UpdatePolicy.AutoInstallAction.NONE,
+            UpdatePolicy.autoInstallAction(false, true, false, true, false),
+        )
+        assertEquals(
+            UpdatePolicy.AutoInstallAction.NONE,
+            UpdatePolicy.autoInstallAction(true, false, false, true, false),
+        )
+        assertEquals(
+            UpdatePolicy.AutoInstallAction.NONE,
+            UpdatePolicy.autoInstallAction(true, true, true, true, false),
+        )
+        assertEquals(
+            UpdatePolicy.AutoInstallAction.INSTALL,
+            UpdatePolicy.autoInstallAction(true, true, false, true, false),
+        )
+        assertEquals(
+            UpdatePolicy.AutoInstallAction.WAIT,
+            UpdatePolicy.autoInstallAction(true, true, false, true, true),
+        )
+        assertEquals(
+            UpdatePolicy.AutoInstallAction.WAIT,
+            UpdatePolicy.autoInstallAction(true, true, false, false, false),
+        )
+        assertEquals(
+            UpdatePolicy.AutoInstallAction.WAIT,
+            UpdatePolicy.autoInstallAction(true, true, false, false, true),
+        )
+    }
+
+    @Test
+    fun shouldNotifyReadyOncePerVersion() {
+        assertFalse(UpdatePolicy.shouldNotifyReady(0L, 0L))
+        assertFalse(UpdatePolicy.shouldNotifyReady(0L, 3L))
+        assertTrue(UpdatePolicy.shouldNotifyReady(3L, 0L))
+        assertTrue(UpdatePolicy.shouldNotifyReady(4L, 3L))
+        assertFalse(UpdatePolicy.shouldNotifyReady(3L, 3L))
+    }
 }

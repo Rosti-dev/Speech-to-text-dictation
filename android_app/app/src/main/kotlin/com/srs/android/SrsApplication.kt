@@ -29,7 +29,11 @@ import com.srs.android.data.PendingStore
 import com.srs.android.data.SrsApi
 import com.srs.android.data.SettingsStore
 import com.srs.android.data.TranscriptStore
+import com.srs.android.data.UpdatePolicy
 import com.srs.android.data.defaultHttpClient
+import com.srs.android.ime.VoiceInputIMEService
+import com.srs.android.overlay.FloatingBubbleService
+import com.srs.android.update.InstallGate
 import com.srs.android.update.UpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -150,10 +154,17 @@ class SrsApplication : Application() {
 
             override fun onActivityStopped(activity: Activity) {
                 startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                appScope.launch {
+                    runCatching { updates.onAppBackgrounded() }
+                }
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) {
+                appScope.launch {
+                    runCatching { updates.onAppForegrounded() }
+                }
+            }
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
@@ -167,6 +178,10 @@ class SrsApplication : Application() {
         )
         updates = UpdateManager(this, settings, debugLog)
         appScope.launch { runCatching { updates.cleanupCache() } }
+        appScope.launch {
+            runCatching { settings.loadUpdateAutoCheck() }
+                .onSuccess { updates.onAutoCheckChanged(it) }
+        }
         // Fail-closed startup reconciliation for legacy/partial pairing state:
         // unpinned tokens, orphan pins and http:// hosts are cleared/migrated.
         appScope.launch { runCatching { settings.discardLegacyPairing() } }
@@ -458,6 +473,25 @@ class SrsApplication : Application() {
                 job.requestId,
             )
         }
+    }
+
+    /**
+     * True when any capture path is active or an install gate capture is in
+     * flight. All getters used here are safe to call from any thread (Service
+     * anchor claims are synchronized; the rest are volatile/state reads).
+     */
+    fun isCaptureBusyForUpdate(): Boolean {
+        val recording = recorder.isActive() || recorder.isPaused()
+        val allowed = UpdatePolicy.canInstallNow(
+            recording = recording,
+            meetingActive = meeting.isActive,
+            meetingFinishing = meeting.status.value is MeetingRecorder.Status.Finishing,
+            callActive = callRecorder.isCallActive(),
+            imeVisible = VoiceInputIMEService.isKeyboardVisible(),
+            bubbleVisible = FloatingBubbleService.isShowing,
+            anchorClaimed = RecordingService.hasClaims(),
+        )
+        return !allowed || InstallGate.captureActive()
     }
 
     /** Persist an ignored call app (called from the call notification action). */

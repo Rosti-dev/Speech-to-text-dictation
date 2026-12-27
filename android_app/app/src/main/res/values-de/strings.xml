@@ -187,4 +187,11 @@
     <string name="call_transcribe_no_speech">Keine Sprache im Anrufaudio gefunden</string>
     <string name="call_transcribe_no_audio">Anrufaudiodateien fehlen</string>
     <string name="call_needs_accessibility">Für die Anrufaufnahme wird der VoxNote-Bedienungshilfen-Dienst benötigt. Aktiviere ihn in den Einstellungen.</string>
+    <string name="update_notif_channel">VoxNote-Updates</string>
+    <string name="update_notif_ready_title">Update bereit: VoxNote %1$s</string>
+    <string name="update_notif_ready_text">Tippe, um VoxNote zu öffnen und es zu installieren.</string>
+    <string name="update_notif_confirm_title">Installation von VoxNote %1$s abschließen</string>
+    <string name="update_notif_confirm_open_text">Tippe, um VoxNote zu öffnen und die Installation abzuschließen.</string>
+    <string name="update_notif_updated_title">VoxNote aktualisiert</string>
+    <string name="update_notif_updated_text">VoxNote ist jetzt Version %1$s.</string>
 </resources>

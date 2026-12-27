@@ -57,6 +57,11 @@ fun MainScreen(
 ) {
     val context = LocalContext.current
     var snackbar by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        vm.consumeUpdatedNotice()?.let {
+            snackbar = context.getString(R.string.settings_updates_updated_title, it)
+        }
+    }
     var lastError by remember { mutableStateOf<String?>(null) }
     var lastLatencyMs by remember { mutableStateOf<Long?>(null) }
     var lastChunkIndex by remember { mutableStateOf(0) }

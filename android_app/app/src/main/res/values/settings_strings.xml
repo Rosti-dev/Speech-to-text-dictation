@@ -119,4 +119,22 @@
     <string name="settings_updates_open_release">Open latest release on GitHub</string>
     <string name="settings_updates_token_invalid">The token is invalid. It must not contain spaces or non-ASCII characters.</string>
     <string name="settings_updates_source_failed">Could not save the update source. Try again.</string>
+    <string name="settings_updates_never_checked">No update check yet.</string>
+    <string name="settings_updates_last_checked">Last checked: %1$s</string>
+    <string name="settings_updates_last_result_up_to_date">Up to date (%1$s)</string>
+    <string name="settings_updates_last_result_available">Update available (%1$s)</string>
+    <string name="settings_updates_last_result_error">Last check failed: %1$s</string>
+    <string name="settings_updates_auto_install_title">Install updates automatically</string>
+    <string name="settings_updates_auto_install_desc">Downloads in the background and installs only when nothing is recording and VoxNote is not in use. Off: a notification tells you when an update is ready.</string>
+    <string name="settings_updates_ready_title">Update %1$s is downloaded and verified</string>
+    <string name="settings_updates_ready_auto_on">It installs automatically once no recording is running and VoxNote is in the background.</string>
+    <string name="settings_updates_ready_auto_off">Tap Install now to install it.</string>
+    <string name="settings_updates_install_now">Install now</string>
+    <string name="settings_updates_install_blocked_recording">Finish the recording first.</string>
+    <string name="settings_updates_install_cancelled">The installation was cancelled. Tap Install now to try again.</string>
+    <string name="settings_updates_awaiting_user">Waiting for your confirmation in the system installer.</string>
+    <string name="settings_updates_installing_short">Installing the update. VoxNote closes and can be opened again in a moment.</string>
+    <string name="settings_updates_updated_title">Updated to version %1$s</string>
+    <string name="settings_updates_updated_from">Previously %1$s</string>
+    <string name="settings_updates_not_installed">The last update was not installed (version %1$s).</string>
 </resources>

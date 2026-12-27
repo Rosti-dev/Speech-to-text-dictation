@@ -56,6 +56,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -108,6 +111,8 @@ fun SettingsScreen(
     val bubbleEnabled by vm.floatingBubble.collectAsState(false)
     val updateUiState by vm.updateUiState.collectAsState()
     val updateAutoCheck by vm.updateAutoCheck.collectAsState()
+    val updateAutoInstall by vm.updateAutoInstall.collectAsState()
+    val updateInfo by vm.updateInfo.collectAsState()
     val updateRepoRaw by vm.updateRepoRaw.collectAsState()
     var repoDraft by remember {
         mutableStateOf(updateRepoRaw.ifBlank { UpdatePolicy.DEFAULT_REPO })
@@ -256,6 +261,7 @@ fun SettingsScreen(
         refreshCallAudioStats()
         while (true) {
             refreshPermissions()
+            vm.refreshUpdateInstallBlocked()
             delay(1_000L)
         }
     }
@@ -1168,6 +1174,60 @@ fun SettingsScreen(
                         )
                     },
                 )
+                ListItem(
+                    headlineContent = {
+                        Text(stringResource(R.string.settings_updates_auto_install_title))
+                    },
+                    supportingContent = {
+                        Text(stringResource(R.string.settings_updates_auto_install_desc))
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = updateAutoInstall,
+                            onCheckedChange = { vm.setUpdateAutoInstall(it) },
+                        )
+                    },
+                )
+                if (updateInfo.lastCheckedAtMs > 0L) {
+                    Text(
+                        stringResource(
+                            R.string.settings_updates_last_checked,
+                            formatUpdateDateTime(updateInfo.lastCheckedAtMs),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                } else {
+                    Text(
+                        stringResource(R.string.settings_updates_never_checked),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                }
+                when (updateInfo.lastOutcome) {
+                    "uptodate" -> Text(
+                        stringResource(
+                            R.string.settings_updates_last_result_up_to_date,
+                            updateInfo.lastTag.ifBlank { "1.0" },
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    "available" -> Text(
+                        stringResource(
+                            R.string.settings_updates_last_result_available,
+                            updateInfo.lastTag,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    "error" -> Text(
+                        stringResource(
+                            R.string.settings_updates_last_result_error,
+                            updateInfo.lastMessage,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 when (val st = updateUiState) {
                     UpdateUiState.Idle -> Unit
                     UpdateUiState.Checking -> Row(
@@ -1254,8 +1314,53 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    is UpdateUiState.Ready -> Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            stringResource(
+                                R.string.settings_updates_ready_title,
+                                st.targetName,
+                            )
+                        )
+                        if (st.cancelled) {
+                            Text(
+                                stringResource(R.string.settings_updates_install_cancelled),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Text(
+                            stringResource(
+                                if (updateAutoInstall) {
+                                    R.string.settings_updates_ready_auto_on
+                                } else {
+                                    R.string.settings_updates_ready_auto_off
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        )
+                        Button(
+                            onClick = { vm.installReadyUpdate() },
+                            enabled = !st.blockedByRecording,
+                        ) {
+                            Text(stringResource(R.string.settings_updates_install_now))
+                        }
+                        if (st.blockedByRecording) {
+                            Text(
+                                stringResource(R.string.settings_updates_install_blocked_recording),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    UpdateUiState.AwaitingUser -> Text(
+                        stringResource(R.string.settings_updates_awaiting_user),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     UpdateUiState.Installing -> Text(
-                        stringResource(R.string.settings_updates_installing),
+                        stringResource(R.string.settings_updates_installing_short),
                         style = MaterialTheme.typography.bodySmall,
                     )
                     UpdateUiState.NeedPermission -> {
@@ -1274,10 +1379,28 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    UpdateUiState.Installed -> Text(
+                    is UpdateUiState.Installed -> Text(
                         stringResource(R.string.settings_updates_installed),
                         color = MaterialTheme.colorScheme.primary,
                     )
+                    is UpdateUiState.Updated -> Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.settings_updates_updated_title, st.toName),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (st.fromName != null) {
+                            Text(
+                                stringResource(
+                                    R.string.settings_updates_updated_from,
+                                    st.fromName,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            )
+                        }
+                    }
                     is UpdateUiState.Error -> Text(
                         stringResource(R.string.settings_updates_error, st.message),
                         style = MaterialTheme.typography.bodySmall,
@@ -1542,6 +1665,11 @@ fun SettingsScreen(
         )
     }
 }
+
+private fun formatUpdateDateTime(ms: Long): String = runCatching {
+    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault())
+        .format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+}.getOrDefault("")
 
 private fun formatCallAudioSize(bytes: Long): String = when {
     bytes >= 1024L * 1024L * 1024L ->

@@ -85,6 +85,11 @@
     <string name="ui_pair_error_no_session">На хості немає активної сесії сполучення. Спершу запустіть «Сполучити новий пристрій» на хості.</string>
     <string name="ui_pair_error_claimed">Інший пристрій уже зайняв цю сесію сполучення. Почніть сполучення знову.</string>
     <string name="ui_pair_error_rate">Забагато спроб сполучення. Зачекайте трохи й повторіть.</string>
+    <string name="ui_pair_role_choose">Підключити як</string>
+    <string name="ui_pair_owner_hint">Власник також дозволяє введення на ПК. Спершу увімкніть запити власника на ПК.</string>
+    <string name="ui_pair_error_mode_off">ПК не в режимі сполучення. Увімкніть режим сполучення на ПК і спробуйте ще раз.</string>
+    <string name="ui_pair_error_role_not_allowed">Сполучення власника вимкнено на хості. Увімкніть запити власника на ПК або виберіть гостя.</string>
+    <string name="ui_pair_error_busy">Забагато запитів на сполучення в очікуванні. Спробуйте ще раз трохи згодом.</string>
     <string name="ui_pair_error_host_changed">Ідентичність хоста змінилася. Забудьте хост і виконайте сполучення знову.</string>
     <string name="ui_pair_error_cert_invalid">Сертифікат хоста прострочений або ще не дійсний. Перевірте дату й час на телефоні або забудьте хост і виконайте сполучення знову.</string>
     <string name="ui_pair_error_me">Хост не зміг підтвердити цей пристрій. Почніть сполучення знову.</string>

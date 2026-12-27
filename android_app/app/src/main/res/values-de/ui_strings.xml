@@ -85,6 +85,11 @@
     <string name="ui_pair_error_no_session">Auf dem Host gibt es keine aktive Kopplungssitzung. Starte dort zuerst „Neues Gerät koppeln“.</string>
     <string name="ui_pair_error_claimed">Ein anderes Gerät hat diese Kopplungssitzung bereits beansprucht. Starte die Kopplung erneut.</string>
     <string name="ui_pair_error_rate">Zu viele Kopplungsversuche. Warte kurz und versuche es erneut.</string>
+    <string name="ui_pair_role_choose">Koppeln als</string>
+    <string name="ui_pair_owner_hint">Inhaber erlaubt zusätzlich das Tippen auf dem PC. Aktiviere zuerst die Owner-Anfragen am PC.</string>
+    <string name="ui_pair_error_mode_off">Der PC ist nicht im Kopplungsmodus. Schalte am PC den Kopplungsmodus ein und versuche es erneut.</string>
+    <string name="ui_pair_error_role_not_allowed">Die Inhaber-Kopplung ist am Host deaktiviert. Aktiviere die Owner-Anfragen am PC oder wähle Gast.</string>
+    <string name="ui_pair_error_busy">Zu viele Kopplungsanfragen sind offen. Versuche es gleich noch einmal.</string>
     <string name="ui_pair_error_host_changed">Host-Identität geändert. Vergiss den Host und kopple neu.</string>
     <string name="ui_pair_error_cert_invalid">Das Host-Zertifikat ist abgelaufen oder noch nicht gültig. Prüfe Datum und Uhrzeit des Telefons oder vergiss den Host und kopple neu.</string>
     <string name="ui_pair_error_me">Der Host konnte dieses Gerät nicht bestätigen. Starte die Kopplung erneut.</string>

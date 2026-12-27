@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -40,6 +41,7 @@ fun PairingScreen(
     var port by remember { mutableStateOf(defaultPort.toString()) }
     var portEdited by remember { mutableStateOf(false) }
     var deviceName by remember { mutableStateOf(defaultDevice) }
+    var requestedRole by rememberSaveable { mutableStateOf("guest") }
     val pairingState by vm.pairingState.collectAsState()
     val isPaired by vm.isPaired.collectAsState()
     val showForm = pairingState is PairingState.Idle ||
@@ -92,6 +94,29 @@ fun PairingScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Text(
+                stringResource(R.string.ui_pair_role_choose),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = requestedRole == "guest",
+                    onClick = { requestedRole = "guest" },
+                    label = { Text(stringResource(R.string.ui_pair_role_guest)) },
+                )
+                FilterChip(
+                    selected = requestedRole == "owner",
+                    onClick = { requestedRole = "owner" },
+                    label = { Text(stringResource(R.string.ui_pair_role_owner)) },
+                )
+            }
+            if (requestedRole == "owner") {
+                Text(
+                    stringResource(R.string.ui_pair_owner_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+            }
         }
 
         when (val s = pairingState) {
@@ -179,6 +204,7 @@ fun PairingScreen(
                             host = host,
                             port = effectivePort,
                             deviceName = deviceName,
+                            role = requestedRole,
                         )
                     )
                 },

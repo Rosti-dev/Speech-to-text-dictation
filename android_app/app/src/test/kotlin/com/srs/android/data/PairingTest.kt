@@ -574,6 +574,30 @@ class PairingTest {
     }
 
     @Test
+    fun pairBeginRequestSerializesRoleEvenWithEncodeDefaultsOff() {
+        // Matches SrsApi's Json configuration (encodeDefaults = false).
+        val wire = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
+        }
+        val guestDefault = PairBeginRequest(
+            device_name = "Pixel",
+            platform = "android",
+            phone_nonce = phoneNonce,
+            phone_eph_pub = phoneEphPub,
+        )
+        assertEquals("guest", guestDefault.role)
+        val guestJson = wire.encodeToString(PairBeginRequest.serializer(), guestDefault)
+        assertTrue(guestJson.contains("\"role\":\"guest\""))
+
+        val ownerJson = wire.encodeToString(
+            PairBeginRequest.serializer(),
+            guestDefault.copy(role = "owner"),
+        )
+        assertTrue(ownerJson.contains("\"role\":\"owner\""))
+    }
+
+    @Test
     fun httpExceptionReasonAndDetailMessage() {
         val structured = SrsApi.HttpException(
             "https://h/pair/complete",
@@ -750,6 +774,7 @@ class PairingTest {
             assertTrue(sent.contains("\"platform\":\"android\""))
             assertTrue(sent.contains("\"phone_nonce\":\"$phoneNonce\""))
             assertTrue(sent.contains("\"phone_eph_pub\":\"$phoneEphPub\""))
+            assertTrue(sent.contains("\"role\":\"guest\""))
             assertNull(req.getHeader("Authorization"))
         }
     }

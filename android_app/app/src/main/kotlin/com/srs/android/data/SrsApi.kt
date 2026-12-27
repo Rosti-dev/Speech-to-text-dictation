@@ -140,6 +140,7 @@ class SrsApi(
         platform: String,
         phoneNonceB64: String,
         phoneEphPubB64: String,
+        role: String = "guest",
     ): PairBeginObserved {
         val url = "${HostUrl.baseUrl(host, port)}/pair/begin"
         val observer = ObservingTrustManager()
@@ -150,6 +151,7 @@ class SrsApi(
                 platform = platform,
                 phone_nonce = phoneNonceB64,
                 phone_eph_pub = phoneEphPubB64,
+                role = role,
             )
         ).toRequestBody(APPLICATION_JSON)
         val request = okhttp3.Request.Builder()

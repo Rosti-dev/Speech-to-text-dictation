@@ -187,4 +187,11 @@
     <string name="call_transcribe_no_speech">В аудіо дзвінка не знайдено мовлення</string>
     <string name="call_transcribe_no_audio">Файли аудіо дзвінка відсутні</string>
     <string name="call_needs_accessibility">Для запису дзвінків потрібна служба доступності VoxNote. Увімкніть її в налаштуваннях.</string>
+    <string name="update_notif_channel">Оновлення VoxNote</string>
+    <string name="update_notif_ready_title">Оновлення готове: VoxNote %1$s</string>
+    <string name="update_notif_ready_text">Натисніть, щоб відкрити VoxNote і встановити його.</string>
+    <string name="update_notif_confirm_title">Завершіть встановлення VoxNote %1$s</string>
+    <string name="update_notif_confirm_open_text">Натисніть, щоб відкрити VoxNote і завершити встановлення.</string>
+    <string name="update_notif_updated_title">VoxNote оновлено</string>
+    <string name="update_notif_updated_text">Тепер встановлено версію VoxNote %1$s.</string>
 </resources>

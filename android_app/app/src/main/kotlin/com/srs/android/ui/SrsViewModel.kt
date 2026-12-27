@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.srs.android.BuildConfig
 import com.srs.android.R
 import com.srs.android.SrsApplication
 import com.srs.android.audio.AudioChunker
@@ -37,10 +38,15 @@ import com.srs.android.data.SettingsStore
 import com.srs.android.data.TranscriptEntry
 import com.srs.android.data.TranscriptStore
 import com.srs.android.data.TranscriptText
+import com.srs.android.data.UpdateCheckState
 import com.srs.android.data.UpdatePolicy
 import com.srs.android.data.UpdatePolicy.SelectedRelease
+import com.srs.android.data.UpdateStatePolicy.UpdateStartupEffect
+import com.srs.android.data.GitHubRelease
 import com.srs.android.data.JobTarget
 import com.srs.android.update.UpdateManager
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,7 +103,12 @@ class SrsViewModel(
         data class Failed(val message: String, val detail: String? = null) : PairingState
     }
 
-    data class PairParams(val host: String, val port: Int?, val deviceName: String)
+    data class PairParams(
+        val host: String,
+        val port: Int?,
+        val deviceName: String,
+        val role: String = "guest",
+    )
 
     private data class PendingPairing(
         val host: String,
@@ -144,6 +155,9 @@ class SrsViewModel(
             why == "pair_no_session" -> appContext.getString(R.string.ui_pair_error_no_session)
             why == "pair_session_claimed" -> appContext.getString(R.string.ui_pair_error_claimed)
             why == "pair_invalid_claim" -> appContext.getString(R.string.ui_pair_error_invalid)
+            why == "pair_mode_off" -> appContext.getString(R.string.ui_pair_error_mode_off)
+            why == "pair_role_not_allowed" -> appContext.getString(R.string.ui_pair_error_role_not_allowed)
+            why == "pair_busy" -> appContext.getString(R.string.ui_pair_error_busy)
             e.code == 429 -> appContext.getString(R.string.ui_pair_error_rate)
             else -> appContext.getString(R.string.ui_pair_error_http_status, e.code)
         }
@@ -196,6 +210,7 @@ class SrsViewModel(
         }
         val hostNorm = entry.host
         val name = params.deviceName.trim().ifBlank { "android" }.take(64)
+        val requestedRole = if (params.role == "owner") "owner" else "guest"
 
         pairingJob?.cancel()
         pairingJob = null
@@ -205,7 +220,7 @@ class SrsViewModel(
         debugLog.log(
             DebugLog.Tag.PAIR,
             "→ POST /pair/begin",
-            "host=$hostNorm:$port dev=$name",
+            "host=$hostNorm:$port dev=$name role=$requestedRole",
         )
         pairingJob = viewModelScope.launch {
             try {
@@ -222,6 +237,7 @@ class SrsViewModel(
                     platform = "android",
                     phoneNonceB64 = nonceB64,
                     phoneEphPubB64 = ephB64,
+                    role = requestedRole,
                 )
                 val resp = observed.response
                 val claimBytes = PairingCrypto.b64UrlDecodeCanonical(resp.claim_token)
@@ -1312,6 +1328,26 @@ class SrsViewModel(
         health.start()
         startPendingRetryLoop()
         refreshPending()
+        viewModelScope.launch {
+            runCatching { SrsApplication.instance.updates.onAppForegrounded() }
+            val st = _updateUiState.value
+            if (st is UpdateUiState.AwaitingUser) {
+                val ready = SrsApplication.instance.updates.readyForUi()
+                if (ready != null) {
+                    val busy = runCatching { SrsApplication.instance.isCaptureBusyForUpdate() }
+                        .getOrDefault(false)
+                    _updateUiState.value = UpdateUiState.Ready(
+                        ready.targetVersionCode,
+                        ready.targetName,
+                        blockedByRecording = busy,
+                        cancelled = ready.state == "cancelled",
+                    )
+                } else if (SrsApplication.instance.updates.pendingState() != "awaiting_user") {
+                    _updateUiState.value = UpdateUiState.Idle
+                }
+            }
+        }
+        refreshUpdateInstallBlocked()
         refreshInstallPermissionState()
         checkForUpdates(manual = false)
     }
@@ -1373,18 +1409,50 @@ class SrsViewModel(
             val token: String,
         ) : UpdateUiState
         data class Downloading(val doneBytes: Long, val totalBytes: Long) : UpdateUiState
+        data class Ready(
+            val targetVersionCode: Long,
+            val targetName: String,
+            val blockedByRecording: Boolean,
+            val cancelled: Boolean,
+        ) : UpdateUiState
+        data object AwaitingUser : UpdateUiState
         data object Installing : UpdateUiState
         data object NeedPermission : UpdateUiState
-        data object Installed : UpdateUiState
+        data class Installed(val targetName: String = "") : UpdateUiState
+        data class Updated(val fromName: String?, val toName: String) : UpdateUiState
         data class Error(val message: String) : UpdateUiState
     }
+
+    /** Always-visible last-check summary for Settings. */
+    data class UpdateInfo(
+        val lastCheckedAtMs: Long,
+        val lastOutcome: String,
+        val lastMessage: String,
+        val lastTag: String,
+    )
 
     private val _updateUiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
 
+    private val _updateInfo = MutableStateFlow(UpdateInfo(0L, "", "", ""))
+    val updateInfo: StateFlow<UpdateInfo> = _updateInfo.asStateFlow()
+
+    private val updateJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
     val updateAutoCheck: StateFlow<Boolean> = settings.updateAutoCheck
-    fun setUpdateAutoCheck(enabled: Boolean) =
-        viewModelScope.launch { settings.setUpdateAutoCheck(enabled) }
+    fun setUpdateAutoCheck(enabled: Boolean) = viewModelScope.launch {
+        settings.setUpdateAutoCheck(enabled)
+        runCatching { SrsApplication.instance.updates.onAutoCheckChanged(enabled) }
+    }
+
+    val updateAutoInstall: StateFlow<Boolean> = settings.updateAutoInstall
+    fun setUpdateAutoInstall(value: Boolean) = viewModelScope.launch {
+        settings.setUpdateAutoInstall(value)
+        runCatching { SrsApplication.instance.updates.onAutoInstallChanged(value) }
+    }
 
     /** Custom GitHub update repository ("owner/name"); "" means the default. */
     val updateRepoRaw: StateFlow<String> = settings.updateRepoRaw
@@ -1396,6 +1464,14 @@ class SrsViewModel(
     private var pendingToken: String? = null
     private var lastReleaseHtmlUrl: String? = null
     private var updateJob: Job? = null
+    private var pendingUpdatedNotice: String? = null
+
+    /** One-time "Updated to version ..." notice for the main screen snackbar. */
+    fun consumeUpdatedNotice(): String? {
+        val value = pendingUpdatedNotice
+        pendingUpdatedNotice = null
+        return value
+    }
 
     /** Newest release page URL from the last successful check (if known). */
     fun latestReleaseUrl(): String? = lastReleaseHtmlUrl
@@ -1462,6 +1538,7 @@ class SrsViewModel(
         }
         if (repoChanged) {
             SrsApplication.instance.updates.clearCache()
+            runCatching { settings.clearUpdateAvailableInfo() }
             val cleared = runCatching { settings.clearUpdateThrottle() }.isSuccess
             if (!cleared) return SaveUpdateResult.SAVE_FAILED
             lastReleaseHtmlUrl = null
@@ -1513,22 +1590,28 @@ class SrsViewModel(
                     val auto = runCatching { settings.loadUpdateAutoCheck() }.getOrDefault(true)
                     if (!auto) return@launch
                     val st = runCatching { settings.loadUpdateCheckState() }.getOrNull()
-                    if (st != null) {
-                        val now = System.currentTimeMillis()
-                        if (now < st.nextAllowedAtMs ||
-                            (st.lastCheckAtMs > 0 &&
-                                now - st.lastCheckAtMs < 24L * 60 * 60 * 1000)
-                        ) {
-                            return@launch
-                        }
+                    val now = System.currentTimeMillis()
+                    if (st != null &&
+                        !UpdatePolicy.autoCheckDue(st.lastCheckAtMs, st.nextAllowedAtMs, now)
+                    ) {
+                        return@launch
                     }
                 }
-                _updateUiState.value = UpdateUiState.Checking
-                when (val outcome = SrsApplication.instance.updates.checkLatest()) {
+                val previous = _updateUiState.value
+                val keepReady = previous is UpdateUiState.Ready ||
+                    previous is UpdateUiState.AwaitingUser ||
+                    previous is UpdateUiState.Installing
+                if (!keepReady) _updateUiState.value = UpdateUiState.Checking
+                val updates = SrsApplication.instance.updates
+                when (val outcome = updates.checkLatest()) {
                     is UpdateManager.CheckOutcome.UpToDate -> {
                         clearPendingUpdate()
                         setLatestReleaseUrl(outcome.htmlUrl, outcome.repo)
-                        _updateUiState.value = UpdateUiState.UpToDate(outcome.tag)
+                        if (!keepReady) _updateUiState.value = UpdateUiState.UpToDate(outcome.tag)
+                        updates.persistOutcome(outcome)
+                        _updateInfo.value = UpdateInfo(
+                            System.currentTimeMillis(), "uptodate", outcome.tag, outcome.tag
+                        )
                     }
                     is UpdateManager.CheckOutcome.Available -> {
                         pendingUpdate = outcome.selected
@@ -1538,20 +1621,31 @@ class SrsViewModel(
                             outcome.selected.release.html_url,
                             outcome.repo,
                         )
-                        _updateUiState.value = UpdateUiState.Available(
+                        if (!keepReady) _updateUiState.value = UpdateUiState.Available(
                             outcome.selected.tag,
                             outcome.selected.asset.name,
                             outcome.selected.asset.size,
                             outcome.repo,
                             outcome.token,
                         )
+                        updates.persistOutcome(outcome)
+                        _updateInfo.value = UpdateInfo(
+                            System.currentTimeMillis(),
+                            "available",
+                            outcome.selected.tag,
+                            outcome.selected.tag,
+                        )
                     }
                     is UpdateManager.CheckOutcome.Error -> {
-                        _updateUiState.value = if (manual) {
+                        if (!keepReady) _updateUiState.value = if (manual) {
                             UpdateUiState.Error(outcome.message)
                         } else {
                             UpdateUiState.Idle
                         }
+                        updates.persistOutcome(outcome)
+                        _updateInfo.value = UpdateInfo(
+                            System.currentTimeMillis(), "error", outcome.message, ""
+                        )
                     }
                 }
             } catch (e: CancellationException) {
@@ -1566,7 +1660,7 @@ class SrsViewModel(
         }
     }
 
-    /** Download, verify and hand the pending update to the system installer. */
+    /** Download and verify the pending update, then commit it when safe. */
     fun downloadAndInstallUpdate() {
         val selected = pendingUpdate ?: return
         val repo = pendingRepo ?: return
@@ -1575,7 +1669,8 @@ class SrsViewModel(
         _updateUiState.value = UpdateUiState.Downloading(0L, selected.asset.size)
         updateJob = viewModelScope.launch {
             try {
-                val outcome = SrsApplication.instance.updates.downloadAndInstall(
+                val updates = SrsApplication.instance.updates
+                val outcome = updates.downloadUpdate(
                     selected,
                     repo,
                     token,
@@ -1591,11 +1686,31 @@ class SrsViewModel(
                     is UpdateManager.InstallOutcome.UpToDate -> {
                         clearPendingUpdate()
                         _updateUiState.value = UpdateUiState.UpToDate(outcome.tag)
+                        runCatching { settings.setUpdateLastCheckOutcome("uptodate", outcome.tag) }
+                        runCatching { settings.clearUpdateAvailableInfo() }
+                        _updateInfo.value = UpdateInfo(
+                            System.currentTimeMillis(), "uptodate", outcome.tag, outcome.tag
+                        )
+                    }
+                    is UpdateManager.InstallOutcome.Error ->
+                        _updateUiState.value = UpdateUiState.Error(outcome.message)
+                    is UpdateManager.InstallOutcome.Ready -> {
+                        val busy = runCatching {
+                            SrsApplication.instance.isCaptureBusyForUpdate()
+                        }.getOrDefault(true)
+                        if (busy) {
+                            _updateUiState.value = UpdateUiState.Ready(
+                                outcome.targetVersionCode,
+                                outcome.targetName,
+                                blockedByRecording = true,
+                                cancelled = false,
+                            )
+                        } else {
+                            installReadyInternal(userInitiated = true)
+                        }
                     }
                     UpdateManager.InstallOutcome.Installing ->
                         _updateUiState.value = UpdateUiState.Installing
-                    is UpdateManager.InstallOutcome.Error ->
-                        _updateUiState.value = UpdateUiState.Error(outcome.message)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1603,6 +1718,64 @@ class SrsViewModel(
                 _updateUiState.value = UpdateUiState.Error(e.message ?: "Update failed")
             }
         }
+    }
+
+    /** Manual "Install now" for a downloaded, verified update. */
+    fun installReadyUpdate() {
+        val st = _updateUiState.value as? UpdateUiState.Ready ?: return
+        if (updateJob?.isActive == true) return
+        val busy = runCatching { SrsApplication.instance.isCaptureBusyForUpdate() }
+            .getOrDefault(true)
+        if (busy) {
+            _updateUiState.value = st.copy(blockedByRecording = true)
+            return
+        }
+        updateJob = viewModelScope.launch {
+            installReadyInternal(userInitiated = true)
+        }
+    }
+
+    private suspend fun installReadyInternal(userInitiated: Boolean) {
+        _updateUiState.value = UpdateUiState.Installing
+        try {
+            val updates = SrsApplication.instance.updates
+            val outcome = updates.installReady(userInitiated)
+            val busy = runCatching { SrsApplication.instance.isCaptureBusyForUpdate() }
+                .getOrDefault(false)
+            when (outcome) {
+                UpdateManager.InstallOutcome.Installing ->
+                    _updateUiState.value = UpdateUiState.Installing
+                is UpdateManager.InstallOutcome.Ready -> _updateUiState.value = UpdateUiState.Ready(
+                    outcome.targetVersionCode,
+                    outcome.targetName,
+                    blockedByRecording = !userInitiated && busy,
+                    cancelled = false,
+                )
+                is UpdateManager.InstallOutcome.Error ->
+                    _updateUiState.value = UpdateUiState.Error(outcome.message)
+                UpdateManager.InstallOutcome.NeedPermission ->
+                    _updateUiState.value = UpdateUiState.NeedPermission
+                is UpdateManager.InstallOutcome.UpToDate -> {
+                    clearPendingUpdate()
+                    _updateUiState.value = UpdateUiState.UpToDate(outcome.tag)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _updateUiState.value = UpdateUiState.Error(e.message ?: "Update failed")
+        }
+    }
+
+    /** Refresh the Recording-blocked flag of a Ready state; returns busy. */
+    fun refreshUpdateInstallBlocked(): Boolean {
+        val busy = runCatching { SrsApplication.instance.isCaptureBusyForUpdate() }
+            .getOrDefault(false)
+        val st = _updateUiState.value
+        if (st is UpdateUiState.Ready && st.blockedByRecording != busy) {
+            _updateUiState.value = st.copy(blockedByRecording = busy)
+        }
+        return busy
     }
 
     init {
@@ -1631,25 +1804,151 @@ class SrsViewModel(
             }
         }
         startPendingRetryLoop()
-        // Show a persisted install result once on next launch, then clear it.
+        // 1. Apply the synchronous startup reconciliation effects first.
+        // reconcileStartupSync consumes the persisted record once; a second
+        // ViewModel in the same process gets an empty, idempotent result.
+        val startupEffects = runCatching {
+            SrsApplication.instance.updates.reconcileStartupSync()
+        }.getOrDefault(emptyList())
+        applyStartupUpdateEffects(startupEffects)
         viewModelScope.launch {
-            val result = runCatching { settings.consumeUpdateInstallResult() }.getOrNull()
-            when {
-                result == "installed" -> _updateUiState.value = UpdateUiState.Installed
-                result != null && result.startsWith("failed") ->
-                    _updateUiState.value = UpdateUiState.Error(installFailedMessage(null))
+            // Restore the always-visible last-check summary.
+            val checkState = runCatching { settings.loadUpdateCheckState() }.getOrNull()
+            val (outcome, message) = runCatching { settings.loadUpdateCheckOutcome() }
+                .getOrNull() ?: ("" to "")
+            val lastTag = if (outcome == "uptodate" || outcome == "available") message else ""
+            _updateInfo.value = UpdateInfo(
+                lastCheckedAtMs = checkState?.lastCheckAtMs ?: 0L,
+                lastOutcome = outcome,
+                lastMessage = message,
+                lastTag = lastTag,
+            )
+            // Legacy install-result migration: only "installed" matters, and
+            // only when the state is still Idle (never overwrite an
+            // Updated/Error/Ready restore). Failure strings are ignored.
+            val legacy = runCatching { settings.consumeUpdateInstallResult() }.getOrNull()
+            if (legacy == "installed" && _updateUiState.value is UpdateUiState.Idle) {
+                _updateUiState.value = UpdateUiState.Installed("")
             }
+            if (_updateUiState.value is UpdateUiState.Idle) {
+                restoreUpdateUiState()
+            }
+            checkForUpdates(manual = false)
         }
         viewModelScope.launch {
             SrsApplication.instance.updates.installEvents.collect { event ->
-                _updateUiState.value = if (event.success) {
-                    UpdateUiState.Installed
-                } else {
-                    UpdateUiState.Error(installFailedMessage(event.message))
+                _updateUiState.value = when {
+                    event.awaitingUser -> UpdateUiState.AwaitingUser
+                    event.aborted -> {
+                        val ready = SrsApplication.instance.updates.readyForUi()
+                        val busy = runCatching {
+                            SrsApplication.instance.isCaptureBusyForUpdate()
+                        }.getOrDefault(false)
+                        if (ready != null) {
+                            UpdateUiState.Ready(
+                                ready.targetVersionCode,
+                                ready.targetName,
+                                blockedByRecording = busy,
+                                cancelled = true,
+                            )
+                        } else {
+                            UpdateUiState.Idle
+                        }
+                    }
+                    event.success -> UpdateUiState.Installed("")
+                    else -> UpdateUiState.Error(installFailedMessage(event.message))
                 }
             }
         }
-        checkForUpdates(manual = false)
+    }
+
+    private fun applyStartupUpdateEffects(effects: List<UpdateStartupEffect>) {
+        for (effect in effects) {
+            when (effect) {
+                is UpdateStartupEffect.Updated -> {
+                    val fromName = if (effect.fromVc > 0L && effect.fromVc != effect.toVc) {
+                        "1.0 (${effect.fromVc})"
+                    } else {
+                        null
+                    }
+                    _updateUiState.value = UpdateUiState.Updated(fromName, effect.name)
+                    pendingUpdatedNotice = "1.0 (${effect.toVc})"
+                }
+                is UpdateStartupEffect.NotInstalled -> {
+                    _updateUiState.value = UpdateUiState.Error(
+                        appContext.getString(
+                            R.string.settings_updates_not_installed,
+                            "1.0 (${effect.targetVc})",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun restoreUpdateUiState() {
+        val updates = SrsApplication.instance.updates
+        val ready = updates.readyForUi()
+        if (ready != null) {
+            val busy = runCatching { SrsApplication.instance.isCaptureBusyForUpdate() }
+                .getOrDefault(false)
+            _updateUiState.value = UpdateUiState.Ready(
+                ready.targetVersionCode,
+                ready.targetName,
+                blockedByRecording = busy,
+                cancelled = ready.state == "cancelled",
+            )
+            return
+        }
+        if (updates.pendingState() == "awaiting_user") {
+            _updateUiState.value = UpdateUiState.AwaitingUser
+            return
+        }
+        val availableInfo = runCatching { settings.loadUpdateAvailableInfo() }.getOrNull()
+        if (availableInfo != null) {
+            val (releaseJson, assetName, repo) = availableInfo
+            val release = runCatching {
+                updateJson.decodeFromString<GitHubRelease>(releaseJson)
+            }.getOrNull()
+            val asset = release?.assets?.firstOrNull { it.name == assetName }
+            if (release != null && asset != null) {
+                val selected = SelectedRelease(
+                    release,
+                    UpdatePolicy.parseTag(release.tag_name) ?: UpdatePolicy.Semver(0, 0, 0),
+                    asset,
+                )
+                val state = runCatching { settings.loadUpdateCheckState() }.getOrNull()
+                    ?: UpdateCheckState(0L, 0L, "", 0L)
+                val availability = UpdatePolicy.decideAvailability(
+                    installedSha256 = updates.installedShaOrNull(),
+                    lastSeenFingerprint = state.lastSeenFingerprint,
+                    lastSeenVersionCode = state.lastSeenVersionCode,
+                    installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                    selected = selected,
+                    repo = repo,
+                )
+                if (availability == UpdatePolicy.Availability.AVAILABLE) {
+                    val token = runCatching { settings.loadUpdateToken() }.getOrDefault("")
+                    pendingUpdate = selected
+                    pendingRepo = repo
+                    pendingToken = token
+                    setLatestReleaseUrl(release.html_url, repo)
+                    _updateUiState.value = UpdateUiState.Available(
+                        selected.tag,
+                        asset.name,
+                        asset.size,
+                        repo,
+                        token,
+                    )
+                    return
+                }
+            }
+        }
+        runCatching { settings.clearUpdateAvailableInfo() }
+        val info = _updateInfo.value
+        if (info.lastOutcome == "uptodate" && info.lastTag.isNotBlank()) {
+            _updateUiState.value = UpdateUiState.UpToDate(info.lastTag)
+        }
     }
 
     override fun onCleared() {

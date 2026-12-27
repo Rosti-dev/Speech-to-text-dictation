@@ -1,5 +1,7 @@
 package com.srs.android.data
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /**
@@ -11,6 +13,7 @@ import kotlinx.serialization.Serializable
  */
 
 // --- /pair/begin -----------------------------------------------------------
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PairBeginRequest(
     val device_name: String,
@@ -19,6 +22,9 @@ data class PairBeginRequest(
     val phone_nonce: String,
     /** Canonical base64url (no padding) of the phone's P-256 SPKI DER. */
     val phone_eph_pub: String,
+    /** "guest" (default) or "owner"; always sent even with encodeDefaults=false. */
+    @EncodeDefault
+    val role: String = "guest",
 )
 
 @Serializable

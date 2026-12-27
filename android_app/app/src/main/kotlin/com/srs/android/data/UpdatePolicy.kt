@@ -52,6 +52,61 @@ object UpdatePolicy {
     const val DEFAULT_REPO = "Rosti-dev/Speech-to-text-dictation"
     const val MAX_APK_BYTES = 100_000_000L
 
+    /** Minimum spacing between automatic update checks. */
+    const val AUTO_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
+
+    /**
+     * True when the daily check window allows a check: the backoff/rate-limit
+     * gate passed and either no check ran yet or [minIntervalMs] elapsed.
+     */
+    fun autoCheckDue(
+        lastCheckAtMs: Long,
+        nextAllowedAtMs: Long,
+        nowMs: Long,
+        minIntervalMs: Long = AUTO_CHECK_INTERVAL_MS,
+    ): Boolean = nowMs >= nextAllowedAtMs &&
+        (lastCheckAtMs <= 0L || nowMs - lastCheckAtMs >= minIntervalMs)
+
+    /** No capture, call, meeting, keyboard, bubble or service anchor is active. */
+    fun canInstallNow(
+        recording: Boolean,
+        meetingActive: Boolean,
+        meetingFinishing: Boolean,
+        callActive: Boolean,
+        imeVisible: Boolean,
+        bubbleVisible: Boolean,
+        anchorClaimed: Boolean,
+    ): Boolean = !recording &&
+        !meetingActive &&
+        !meetingFinishing &&
+        !callActive &&
+        !imeVisible &&
+        !bubbleVisible &&
+        !anchorClaimed
+
+    enum class AutoInstallAction { NONE, INSTALL, WAIT }
+
+    /**
+     * Decide what an automatic (non-user-initiated) install pass should do.
+     * NONE when nothing is ready, auto-install is off, or the target is
+     * blocked; INSTALL only when it is safe and the app is in the background;
+     * otherwise WAIT.
+     */
+    fun autoInstallAction(
+        ready: Boolean,
+        autoInstall: Boolean,
+        blocked: Boolean,
+        safeNow: Boolean,
+        appVisible: Boolean,
+    ): AutoInstallAction {
+        if (!ready || !autoInstall || blocked) return AutoInstallAction.NONE
+        return if (safeNow && !appVisible) AutoInstallAction.INSTALL else AutoInstallAction.WAIT
+    }
+
+    /** Notify about a downloaded ready update once per target versionCode. */
+    fun shouldNotifyReady(targetVersionCode: Long, notifiedVersionCode: Long): Boolean =
+        targetVersionCode > 0 && targetVersionCode != notifiedVersionCode
+
     private val REPO_SEGMENT_REGEX = Regex("""^[A-Za-z0-9_.-]+$""")
 
     private val ALLOWED_HOSTS = setOf(

@@ -1,6 +1,9 @@
 package com.srs.android.update
 
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -8,19 +11,24 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import com.srs.android.BuildConfig
+import com.srs.android.SrsApplication
 import com.srs.android.data.DebugLog
 import com.srs.android.data.GitHubRelease
 import com.srs.android.data.SettingsStore
 import com.srs.android.data.UpdateCache
 import com.srs.android.data.UpdateCheckState
 import com.srs.android.data.UpdatePolicy
+import com.srs.android.data.UpdatePolicy.AutoInstallAction
 import com.srs.android.data.UpdatePolicy.SelectedRelease
 import com.srs.android.data.UpdatePolicy.VerifyFailure
+import com.srs.android.data.UpdateStatePolicy
+import com.srs.android.data.UpdateStatePolicy.UpdateStartupEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -82,6 +90,10 @@ class UpdateManager(
     sealed interface InstallOutcome {
         data object NeedPermission : InstallOutcome
         data class UpToDate(val tag: String) : InstallOutcome
+        data class Ready(
+            val targetVersionCode: Long,
+            val targetName: String,
+        ) : InstallOutcome
         data object Installing : InstallOutcome
         data class Error(
             val message: String,
@@ -94,7 +106,11 @@ class UpdateManager(
         val sessionId: Int,
         val success: Boolean,
         val message: String? = null,
+        val aborted: Boolean = false,
+        val awaitingUser: Boolean = false,
     )
+
+    private val store = UpdateStore(context)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -123,6 +139,8 @@ class UpdateManager(
 
     private val checkMutex = Mutex()
     private val downloadMutex = Mutex()
+    private val installMutex = Mutex()
+    private val retryMutex = Mutex()
 
     private val _installEvents = MutableSharedFlow<InstallEvent>(extraBufferCapacity = 4)
     val installEvents: SharedFlow<InstallEvent> = _installEvents.asSharedFlow()
@@ -153,9 +171,20 @@ class UpdateManager(
     private fun cleanupCacheLocked() {
         cleanupDone = true
         runCatching {
+            val now = System.currentTimeMillis()
+            val ready = store.readReady()
+            if (ready != null) {
+                val stale = ready.downloadedAtMs <= 0L ||
+                    now - ready.downloadedAtMs > STALE_READY_MS ||
+                    ready.targetVersionCode <= BuildConfig.VERSION_CODE.toLong()
+                if (stale) {
+                    store.clearReady()
+                    runCatching { File(ready.apkPath).delete() }
+                }
+            }
+            val currentReadyPath = store.readReady()?.apkPath
             val dir = updatesDir
             if (!dir.isDirectory) return@runCatching
-            val now = System.currentTimeMillis()
             val partCutoff = now - STALE_PART_MS
             val apkCutoff = now - STALE_APK_MS
             val files = dir.listFiles() ?: return@runCatching
@@ -164,7 +193,9 @@ class UpdateManager(
                 when {
                     file.name.endsWith(".part") && file.lastModified() < partCutoff ->
                         runCatching { file.delete() }
-                    file.name == APK_FILE_NAME && file.lastModified() < apkCutoff ->
+                    file.name == APK_FILE_NAME &&
+                        file.absolutePath != currentReadyPath &&
+                        file.lastModified() < apkCutoff ->
                         runCatching { file.delete() }
                 }
             }
@@ -180,6 +211,10 @@ class UpdateManager(
     }
 
     private fun deleteCachedApk() {
+        val ready = store.readReady()
+        val path = ready?.apkPath?.takeIf { it.isNotBlank() }
+            ?: File(updatesDir, APK_FILE_NAME).absolutePath
+        runCatching { File(path).delete() }
         runCatching { File(updatesDir, APK_FILE_NAME).delete() }
     }
 
@@ -187,6 +222,61 @@ class UpdateManager(
     fun clearCache() {
         runCatching { cacheFile.delete() }
     }
+
+    // --- Startup reconciliation + UI helpers --------------------------------
+
+    /**
+     * Synchronous, idempotent startup reconciliation against the persisted
+     * update state. Called once from the ViewModel init (SharedPreferences +
+     * pure logic); returns the one-shot effects to apply.
+     */
+    @Synchronized
+    fun reconcileStartupSync(): List<UpdateStartupEffect> {
+        val result = runCatching {
+            val record = store.readStartupRecord()
+            val now = System.currentTimeMillis()
+            val res = UpdateStatePolicy.reconcileStartup(
+                state = record,
+                currentVc = BuildConfig.VERSION_CODE.toLong(),
+                currentName = BuildConfig.VERSION_NAME,
+                nowMs = now,
+            )
+            store.writeStartupRecord(res.record)
+            res
+        }.getOrNull() ?: return emptyList()
+        if (result.effects.any { it is UpdateStartupEffect.Updated }) {
+            store.pendingSessionId = 0
+            store.clearReady()
+            deleteCachedApk()
+            UpdateNotifier.cancel(context, UpdateNotifier.NOTIF_UPDATE_READY)
+            cancelWake()
+        }
+        debugLog?.log(
+            DebugLog.Tag.APP,
+            "update startup reconcile",
+            "effects=${result.effects.joinToString(",") { it.javaClass.simpleName }} " +
+                "baseline=${result.record.baselineVersionCode}",
+        )
+        return result.effects
+    }
+
+    /** Cheaply validated ready record for the settings UI (no hashing). */
+    fun readyForUi(): UpdateStore.ReadyRecord? {
+        val ready = store.readReady() ?: return null
+        if (ready.state != "ready" && ready.state != "cancelled") return null
+        if (ready.targetVersionCode <= BuildConfig.VERSION_CODE.toLong()) return null
+        val file = File(ready.apkPath)
+        if (!file.isFile || file.length() <= 0L) return null
+        return ready
+    }
+
+    fun hasReadyInstall(): Boolean = readyForUi() != null
+
+    fun blockedVersion(): Long = store.blockedVersion
+
+    fun installedShaOrNull(): String? = runCatching { installedApkSha256() }.getOrNull()
+
+    fun pendingState(): String = store.readStartupRecord().pendingState
 
     // --- Update check ------------------------------------------------------
 
@@ -452,7 +542,11 @@ class UpdateManager(
 
     // --- Download + install ------------------------------------------------
 
-    suspend fun downloadAndInstall(
+    /**
+     * Download and verify the selected release, then persist a ReadyRecord.
+     * Does NOT start an install session (see [installReady]).
+     */
+    suspend fun downloadUpdate(
         selected: SelectedRelease,
         repo: String,
         token: String,
@@ -467,7 +561,7 @@ class UpdateManager(
             val apk = File(dir, APK_FILE_NAME)
             try {
                 ensureCleanupLocked()
-                if (!context.packageManager.canRequestPackageInstalls()) {
+                if (!canRequestInstalls()) {
                     return@withContext InstallOutcome.NeedPermission
                 }
                 if (downloadUrl == null) {
@@ -557,23 +651,28 @@ class UpdateManager(
                     }
                     return@withContext InstallOutcome.Error(failureMessage(failure), failure)
                 }
-                // Persist before handing off to PackageInstaller so a later
-                // failed install still suppresses re-downloading this asset.
+                // Persist before writing the ready record so a later failed
+                // install still suppresses re-downloading this asset.
                 runCatching {
                     settings.setUpdateSeen(fingerprint, archive.versionCode)
                 }
-
-                return@withContext try {
-                    installApk(apk)
-                    InstallOutcome.Installing
-                } catch (e: CancellationException) {
-                    runCatching { apk.delete() }
-                    throw e
-                } catch (e: Exception) {
-                    runCatching { apk.delete() }
-                    debugLog?.logError("update install failed", e)
-                    InstallOutcome.Error(e.message ?: "Could not start the installer.")
-                }
+                val targetName = selected.release.tag_name
+                store.writeReady(
+                    UpdateStore.ReadyRecord(
+                        targetVersionCode = archive.versionCode,
+                        targetName = targetName,
+                        tag = targetName,
+                        assetName = asset.name,
+                        repo = repo,
+                        apkPath = apk.absolutePath,
+                        apkSha256 = fileSha,
+                        expectedSha = expectedSha,
+                        size = apk.length(),
+                        downloadedAtMs = System.currentTimeMillis(),
+                        state = "ready",
+                    )
+                )
+                return@withContext InstallOutcome.Ready(archive.versionCode, targetName)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -583,6 +682,162 @@ class UpdateManager(
             }
         }
     }
+
+    /** Verify the persisted ReadyRecord and start the install when allowed. */
+    suspend fun installReady(userInitiated: Boolean): InstallOutcome =
+        commitReady(userInitiated = userInitiated, allowWhileVisible = false)
+
+    private suspend fun commitReady(
+        userInitiated: Boolean,
+        allowWhileVisible: Boolean,
+    ): InstallOutcome = installMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val ready = store.readReady()
+                ?: return@withContext invalidReady()
+            val targetVc = ready.targetVersionCode
+            val installedVc = BuildConfig.VERSION_CODE.toLong()
+            val apk = File(ready.apkPath)
+            if (targetVc <= installedVc) {
+                store.clearReady()
+                runCatching { apk.delete() }
+                return@withContext InstallOutcome.Error(
+                    "The downloaded update is no longer valid. Check again."
+                )
+            }
+            if (!apk.isFile || apk.length() <= 0L) return@withContext invalidReady(apk)
+            val fileSha = fileSha256(apk)
+            if (fileSha == null || !fileSha.equals(ready.apkSha256, ignoreCase = true)) {
+                return@withContext invalidReady(apk)
+            }
+            val archive = inspectArchive(apk)
+            if (archive == null || archive.versionCode != targetVc) {
+                return@withContext invalidReady(apk)
+            }
+            val failure = UpdatePolicy.verifyDownloadedApk(
+                expectedPackage = context.packageName,
+                actualPackage = archive.packageName,
+                remoteVersionCode = archive.versionCode,
+                installedVersionCode = installedVc,
+                installedSignerSha256s = installedSignerSha256s(),
+                archiveSignerSha256s = archive.signers,
+                fileSha256 = fileSha,
+                expectedFileSha256 = ready.expectedSha,
+            )
+            if (failure != null) {
+                store.clearReady()
+                runCatching { apk.delete() }
+                if (failure == VerifyFailure.VERSION_NOT_NEWER) {
+                    return@withContext InstallOutcome.UpToDate(ready.tag)
+                }
+                return@withContext InstallOutcome.Error(failureMessage(failure), failure)
+            }
+            if (!userInitiated && !allowWhileVisible &&
+                store.readStartupRecord().pendingState == "awaiting_user"
+            ) {
+                // The user is confirming that exact session; do not abandon it.
+                return@withContext InstallOutcome.Ready(targetVc, ready.targetName)
+            }
+            if (!canRequestInstalls()) return@withContext InstallOutcome.NeedPermission
+            val blocked = targetVc <= store.blockedVersion
+            if (!userInitiated && !allowWhileVisible) {
+                val action = UpdatePolicy.autoInstallAction(
+                    ready = true,
+                    autoInstall = runCatching { settings.loadUpdateAutoInstall() }
+                        .getOrDefault(false),
+                    blocked = blocked,
+                    safeNow = !SrsApplication.instance.isCaptureBusyForUpdate(),
+                    appVisible = SrsApplication.instance.hasVisibleActivity,
+                )
+                if (action != AutoInstallAction.INSTALL) {
+                    return@withContext InstallOutcome.Ready(targetVc, ready.targetName)
+                }
+            } else if (userInitiated) {
+                if (store.blockedVersion == targetVc) store.blockedVersion = 0L
+            }
+            val busy = SrsApplication.instance.isCaptureBusyForUpdate()
+            if (!InstallGate.tryStartCommit(busy)) {
+                return@withContext if (userInitiated) {
+                    InstallOutcome.Error("Finish the recording first.")
+                } else {
+                    InstallOutcome.Ready(targetVc, ready.targetName)
+                }
+            }
+            try {
+                val oldSession = store.pendingSessionId
+                if (oldSession != 0) {
+                    runCatching {
+                        context.packageManager.packageInstaller.abandonSession(oldSession)
+                    }
+                    store.pendingSessionId = 0
+                }
+                val now = System.currentTimeMillis()
+                val sessionId = installApk(apk) { sid ->
+                    // Persist the pending record (state + session id) BEFORE
+                    // session.commit(): the process may be killed right after.
+                    val current = store.readStartupRecord()
+                    store.writeStartupRecord(
+                        current.copy(
+                            pendingFromVc = installedVc,
+                            pendingTargetVc = targetVc,
+                            pendingTargetName = ready.targetName,
+                            pendingAtMs = now,
+                            pendingState = "committed",
+                        )
+                    )
+                    store.pendingSessionId = sid
+                }
+                store.resetWakeCount()
+                // A lost installer status broadcast must not block the
+                // microphone/gate forever; the ready record stays for retry.
+                scope.launch {
+                    delay(COMMIT_BACKSTOP_MS)
+                    installMutex.withLock {
+                        if (store.pendingSessionId == sessionId &&
+                            store.readStartupRecord().pendingState == "committed" &&
+                            InstallGate.isCommitted
+                        ) {
+                            InstallGate.release()
+                            store.setPendingState("")
+                            store.pendingSessionId = 0
+                            store.clearPending()
+                        }
+                    }
+                }
+                InstallOutcome.Installing
+            } catch (e: CancellationException) {
+                InstallGate.release()
+                store.clearPending()
+                throw e
+            } catch (e: Exception) {
+                InstallGate.release()
+                store.clearPending()
+                debugLog?.logError("update install failed", e)
+                InstallOutcome.Error(e.message ?: "Could not start the installer.")
+            }
+        }
+    }
+
+    private fun invalidReady(apk: File? = null): InstallOutcome.Error {
+        store.clearReady()
+        if (apk != null) runCatching { apk.delete() }
+        return InstallOutcome.Error("The downloaded update is no longer valid. Check again.")
+    }
+
+    private fun canRequestInstalls(): Boolean =
+        runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+
+    private fun fileSha256(file: File): String? = runCatching {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (n > 0) md.update(buffer, 0, n)
+            }
+        }
+        digestToHex(md.digest())
+    }.getOrNull()
 
     private class UpdateFailure(
         message: String,
@@ -692,12 +947,25 @@ class UpdateManager(
         ArchiveInfo(pkg, info.longVersionCode, signers)
     }.getOrNull()
 
-    private fun installApk(apk: File) {
+    /**
+     * Create, fill and commit a full-install session. [onSessionCreated] runs
+     * right before `session.commit(...)` so the caller can persist the pending
+     * record (state + session id) before the process may be killed.
+     */
+    private fun installApk(apk: File, onSessionCreated: (Int) -> Unit): Int {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(
             PackageInstaller.SessionParams.MODE_FULL_INSTALL
         ).apply {
             setSize(apk.length())
+            if (Build.VERSION.SDK_INT >= 31) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                setAppPackageName(context.packageName)
+                setPackageSource(PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
+            }
+            setInstallReason(PackageManager.INSTALL_REASON_USER)
         }
         val sessionId = installer.createSession(params)
         try {
@@ -719,6 +987,7 @@ class UpdateManager(
                     intent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 )
+                onSessionCreated(sessionId)
                 session.commit(pending.intentSender)
             } finally {
                 runCatching { session.close() }
@@ -727,6 +996,7 @@ class UpdateManager(
             runCatching { installer.abandonSession(sessionId) }
             throw e
         }
+        return sessionId
     }
 
     private fun failureMessage(failure: VerifyFailure): String = when (failure) {
@@ -740,27 +1010,477 @@ class UpdateManager(
         VerifyFailure.DIGEST_MISMATCH -> "The downloaded APK failed the SHA-256 check."
     }
 
-    // --- Install result callback (from UpdateInstallReceiver) --------------
+    // --- Install callbacks (from UpdateInstallReceiver) ---------------------
 
     fun onInstallResult(sessionId: Int, status: Int, message: String?) {
-        val success = status == PackageInstaller.STATUS_SUCCESS
-        val failureText = if (success) {
-            null
-        } else {
-            message?.takeIf { it.isNotBlank() } ?: "Install failed (status $status)"
+        val expected = store.pendingSessionId
+        if ((expected != 0 && sessionId != expected) ||
+            (expected == 0 && status != PackageInstaller.STATUS_SUCCESS)
+        ) {
+            debugLog?.log(
+                DebugLog.Tag.APP,
+                "stale install status ignored",
+                "session=$sessionId expected=$expected status=$status",
+            )
+            return
         }
-        deleteCachedApk()
-        _installEvents.tryEmit(InstallEvent(sessionId, success, failureText))
-        scope.launch {
-            runCatching {
-                settings.setUpdateInstallResult(if (success) "installed" else "failed:$status")
+        InstallGate.release()
+        val pending = store.readStartupRecord()
+        val targetVc = pending.pendingTargetVc
+        val targetName = pending.pendingTargetName.ifBlank { BuildConfig.VERSION_NAME }
+        val fromVc = pending.pendingFromVc
+        when (status) {
+            PackageInstaller.STATUS_SUCCESS -> {
+                if (targetVc > 0L) {
+                    store.writeStartupRecord(
+                        pending.copy(
+                            pendingFromVc = 0,
+                            pendingTargetVc = 0,
+                            pendingTargetName = "",
+                            pendingAtMs = 0,
+                            pendingState = "",
+                            blockedVersion = if (pending.blockedVersion == targetVc) {
+                                0
+                            } else {
+                                pending.blockedVersion
+                            },
+                            noticeFromVc = fromVc,
+                            noticeToVc = targetVc,
+                            noticeName = targetName,
+                        )
+                    )
+                    store.lastInstalled = targetVc to System.currentTimeMillis()
+                } else {
+                    store.setPendingState("")
+                }
+                store.pendingSessionId = 0
+                store.clearReady()
+                deleteCachedApk()
+                cancelWake()
+                UpdateNotifier.cancel(context, UpdateNotifier.NOTIF_UPDATE_READY)
+                UpdateNotifier.cancel(context, UpdateNotifier.NOTIF_INSTALL_CONFIRM)
+                _installEvents.tryEmit(InstallEvent(sessionId, true, null))
+            }
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                if (store.readReady() != null) store.setReadyState("cancelled")
+                store.setPendingState("")
+                store.pendingSessionId = 0
+                UpdateNotifier.cancel(context, UpdateNotifier.NOTIF_INSTALL_CONFIRM)
+                if (targetVc > 0L) store.blockedVersion = targetVc
+                _installEvents.tryEmit(
+                    InstallEvent(
+                        sessionId = sessionId,
+                        success = false,
+                        message = "The installation was cancelled.",
+                        aborted = true,
+                    )
+                )
+            }
+            else -> {
+                deleteCachedApk()
+                store.clearReady()
+                store.setPendingState("")
+                store.pendingSessionId = 0
+                UpdateNotifier.cancel(context, UpdateNotifier.NOTIF_INSTALL_CONFIRM)
+                if (targetVc > 0L) store.blockedVersion = targetVc
+                cancelWake()
+                val failureText = message?.takeIf { it.isNotBlank() }
+                    ?: "Install failed (status $status)"
+                _installEvents.tryEmit(InstallEvent(sessionId, false, failureText))
             }
         }
         debugLog?.log(
             DebugLog.Tag.APP,
             "update install result",
-            "session=$sessionId status=$status",
+            "session=$sessionId status=$status target=$targetVc",
         )
+    }
+
+    /**
+     * The installer needs user confirmation. Launch it directly when a
+     * VoxNote screen is visible; otherwise post a notification that opens
+     * MainActivity (never the raw installer intent) so the gate is re-checked
+     * while visible.
+     */
+    fun onPendingUserAction(sessionId: Int, confirmIntent: Intent?) {
+        val expected = store.pendingSessionId
+        if (expected == 0 || sessionId != expected) {
+            debugLog?.log(
+                DebugLog.Tag.APP,
+                "stale install status ignored",
+                "session=$sessionId expected=$expected status=pending_user_action",
+            )
+            return
+        }
+        InstallGate.release()
+        val pending = store.readStartupRecord()
+        val targetVc = pending.pendingTargetVc
+        val targetName = pending.pendingTargetName.ifBlank { BuildConfig.VERSION_NAME }
+        store.setPendingState("awaiting_user")
+        val ready = store.readReady()
+        if (ready != null && ready.targetVersionCode == targetVc) {
+            store.setReadyState("awaiting_user")
+        }
+        if (targetVc > 0L) store.notifiedVersion = targetVc
+        if (confirmIntent == null) {
+            _installEvents.tryEmit(
+                InstallEvent(
+                    sessionId = sessionId,
+                    success = false,
+                    message = "Install confirmation could not be opened",
+                )
+            )
+            return
+        }
+        val visible = runCatching { SrsApplication.instance.hasVisibleActivity }
+            .getOrDefault(false)
+        var launched = false
+        if (visible) {
+            launched = runCatching {
+                context.startActivity(
+                    Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                true
+            }.getOrDefault(false)
+        }
+        if (!launched) {
+            runCatching { UpdateNotifier.showInstallConfirm(context, targetName) }
+        }
+        _installEvents.tryEmit(
+            InstallEvent(sessionId, false, null, awaitingUser = true)
+        )
+        debugLog?.log(
+            DebugLog.Tag.APP,
+            "update pending user action",
+            "session=$sessionId visible=$visible launched=$launched",
+        )
+    }
+
+    /** Called on app foreground: re-verify cached state and retry an awaiting install. */
+    suspend fun onAppForegrounded() {
+        runCatching { store.resetWakeCount() }
+        if (InstallGate.isCommitted &&
+            store.readStartupRecord().pendingState != "committed"
+        ) {
+            // Stale gate after a process/flow hiccup: no committed install.
+            InstallGate.release()
+        }
+        runCatching { downloadMutex.withLock { cleanupCacheLocked() } }
+        runCatching { retryAwaitingInstall() }
+    }
+
+    /** Called when the app goes to the background: try an automatic install. */
+    suspend fun onAppBackgrounded() {
+        maybeAutoInstall()
+    }
+
+    /**
+     * Idempotent, main-safe retry for a confirmation that was waiting while
+     * the app was not visible. Abandons the old session and commits the
+     * verified APK again through the same atomic gate; a PENDING broadcast
+     * while visible is launched directly by [onPendingUserAction].
+     */
+    suspend fun retryAwaitingInstall() = retryMutex.withLock {
+        val pending = store.readStartupRecord()
+        if (pending.pendingState != "awaiting_user") return@withLock
+        if (InstallGate.isCommitted) return@withLock
+        if (BuildConfig.VERSION_CODE.toLong() >= pending.pendingTargetVc) return@withLock
+        val ready = store.readReady()
+        if (ready == null || ready.targetVersionCode != pending.pendingTargetVc) return@withLock
+        if (ready.state != "ready" && ready.state != "awaiting_user") return@withLock
+        val oldSession = store.pendingSessionId
+        if (oldSession != 0) {
+            runCatching { context.packageManager.packageInstaller.abandonSession(oldSession) }
+            store.pendingSessionId = 0
+        }
+        store.setPendingState("")
+        val outcome = commitReady(userInitiated = false, allowWhileVisible = true)
+        when (outcome) {
+            is InstallOutcome.Ready -> {
+                // Stay awaiting so the next foreground / background pass retries.
+                store.setPendingState("awaiting_user")
+            }
+            InstallOutcome.Installing -> {
+                // commitReady persisted pendingState="committed"; the
+                // PENDING_USER_ACTION broadcast updates it while visible.
+            }
+            else -> {
+                // NeedPermission / UpToDate / Error: never leave awaiting_user
+                // orphaned in pending or ready state.
+                runCatching {
+                    UpdateNotifier.cancel(context, UpdateNotifier.NOTIF_INSTALL_CONFIRM)
+                }
+                store.setPendingState("")
+                if (store.readReady() != null) store.setReadyState("ready")
+            }
+        }
+    }
+
+    /**
+     * Auto-install pass (background, job or after download): installs only
+     * when auto-install is on, nothing is capturing and no screen is visible;
+     * otherwise notifies once per target version when auto-install is off.
+     */
+    suspend fun maybeAutoInstall() {
+        // The user is confirming an exact session; leave everything alone.
+        if (store.readStartupRecord().pendingState == "awaiting_user") return
+        val ready = store.readReady()
+        if (ready == null) {
+            cancelWake()
+            return
+        }
+        val installedVc = BuildConfig.VERSION_CODE.toLong()
+        if (ready.targetVersionCode <= installedVc) {
+            store.clearReady()
+            deleteCachedApk()
+            cancelWake()
+            return
+        }
+        val autoInstall = runCatching { settings.loadUpdateAutoInstall() }.getOrDefault(false)
+        val blocked = ready.targetVersionCode <= store.blockedVersion
+        if (blocked) {
+            cancelWake()
+            if (!autoInstall &&
+                UpdatePolicy.shouldNotifyReady(ready.targetVersionCode, store.notifiedVersion)
+            ) {
+                UpdateNotifier.showUpdateReady(context, ready.targetName)
+                store.notifiedVersion = ready.targetVersionCode
+            }
+            return
+        }
+        val safeNow = !SrsApplication.instance.isCaptureBusyForUpdate()
+        val appVisible = SrsApplication.instance.hasVisibleActivity
+        val action = UpdatePolicy.autoInstallAction(
+            ready = true,
+            autoInstall = autoInstall,
+            blocked = blocked,
+            safeNow = safeNow,
+            appVisible = appVisible,
+        )
+        when (action) {
+            AutoInstallAction.INSTALL -> {
+                val outcome = installReady(userInitiated = false)
+                if (outcome is InstallOutcome.Ready) {
+                    // Capture/visibility race: retry sooner or stop waiting.
+                    if (SrsApplication.instance.hasVisibleActivity) cancelWake()
+                    else scheduleWake(WAKE_DELAY_MS)
+                }
+            }
+            AutoInstallAction.WAIT -> {
+                if (!safeNow) {
+                    val n = store.wakeCount + 1
+                    store.wakeCount = n
+                    scheduleWake(
+                        minLatencyMs = minOf(
+                            WAKE_DELAY_MS shl n.coerceAtMost(4),
+                            WAKE_MAX_DELAY_MS,
+                        )
+                    )
+                } else {
+                    cancelWake()
+                }
+            }
+            AutoInstallAction.NONE -> {
+                cancelWake()
+                if (UpdatePolicy.shouldNotifyReady(ready.targetVersionCode, store.notifiedVersion)) {
+                    UpdateNotifier.showUpdateReady(context, ready.targetName)
+                    store.notifiedVersion = ready.targetVersionCode
+                }
+            }
+        }
+    }
+
+    // --- JobScheduler + background check ------------------------------------
+
+    private fun jobScheduler(): JobScheduler? =
+        runCatching { context.getSystemService(JobScheduler::class.java) }.getOrNull()
+
+    fun schedulePeriodic(enabled: Boolean) {
+        val js = jobScheduler() ?: return
+        runCatching {
+            if (enabled) {
+                if (js.getPendingJob(JOB_PERIODIC) != null) return@runCatching
+                val job = JobInfo.Builder(
+                    JOB_PERIODIC,
+                    ComponentName(context, UpdateCheckJobService::class.java),
+                )
+                    .setPeriodic(UpdatePolicy.AUTO_CHECK_INTERVAL_MS)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true)
+                    .build()
+                js.schedule(job)
+            } else {
+                js.cancel(JOB_PERIODIC)
+            }
+        }
+    }
+
+    /** Read the persisted auto-check preference off the main thread and apply it. */
+    fun reschedulePeriodicFromStoredSetting() {
+        scope.launch {
+            runCatching {
+                val enabled = settings.loadUpdateAutoCheck()
+                schedulePeriodic(enabled)
+            }
+        }
+    }
+
+    private fun scheduleWake(minLatencyMs: Long = WAKE_DELAY_MS) {
+        val js = jobScheduler() ?: return
+        runCatching {
+            // Re-schedule so a changed backoff latency takes effect.
+            js.cancel(JOB_WAKE)
+            val job = JobInfo.Builder(
+                JOB_WAKE,
+                ComponentName(context, UpdateCheckJobService::class.java),
+            )
+                .setMinimumLatency(minLatencyMs)
+                .build()
+            js.schedule(job)
+        }
+    }
+
+    fun cancelWake() {
+        runCatching { store.resetWakeCount() }
+        val js = jobScheduler() ?: return
+        runCatching { js.cancel(JOB_WAKE) }
+    }
+
+    fun onAutoCheckChanged(enabled: Boolean) {
+        schedulePeriodic(enabled)
+        if (!enabled) cancelWake()
+    }
+
+    fun onAutoInstallChanged(enabled: Boolean) {
+        if (!enabled) {
+            cancelWake()
+        } else {
+            scope.launch { runCatching { maybeAutoInstall() } }
+        }
+    }
+
+    /** Entry point for [UpdateCheckJobService]. */
+    suspend fun runJob(jobId: Int) {
+        when (jobId) {
+            JOB_WAKE -> maybeAutoInstall()
+            JOB_PERIODIC -> {
+                runScheduledCheck()
+                maybeAutoInstall()
+            }
+        }
+    }
+
+    /** Daily background check (no UI): check, download if allowed, then auto-install. */
+    suspend fun runScheduledCheck() {
+        val autoCheck = runCatching { settings.loadUpdateAutoCheck() }.getOrDefault(false)
+        if (!autoCheck) {
+            cancelWake()
+            return
+        }
+        val state = runCatching { settings.loadUpdateCheckState() }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
+        // A 24h periodic job may fire slightly early; allow a 1h tolerance so
+        // it is never skipped and never drifts to 48h.
+        val periodicMinInterval = UpdatePolicy.AUTO_CHECK_INTERVAL_MS - 60L * 60 * 1000
+        if (!UpdatePolicy.autoCheckDue(
+                state.lastCheckAtMs,
+                state.nextAllowedAtMs,
+                now,
+                minIntervalMs = periodicMinInterval,
+            )
+        ) {
+            return
+        }
+        val existingReady = store.readReady()
+        if (existingReady != null) {
+            if (existingReady.targetVersionCode <= BuildConfig.VERSION_CODE.toLong()) {
+                store.clearReady()
+                deleteCachedApk()
+                cancelWake()
+            } else {
+                maybeAutoInstall()
+                return
+            }
+        }
+        val outcome = try {
+            checkLatest()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CheckOutcome.Error(e.message ?: "Update check failed")
+        }
+        persistOutcome(outcome)
+        when (outcome) {
+            is CheckOutcome.Available -> {
+                if (!canRequestInstalls()) {
+                    val targetVc = UpdatePolicy.assetVersionCodeHint(outcome.selected.asset) ?: 1L
+                    if (UpdatePolicy.shouldNotifyReady(targetVc, store.notifiedVersion)) {
+                        UpdateNotifier.showUpdateReady(context, outcome.selected.tag)
+                        store.notifiedVersion = targetVc
+                    }
+                    return
+                }
+                when (val install = downloadUpdate(
+                    selected = outcome.selected,
+                    repo = outcome.repo,
+                    token = outcome.token,
+                    onProgress = { _, _ -> },
+                )) {
+                    is InstallOutcome.Ready,
+                    InstallOutcome.Installing,
+                    is InstallOutcome.NeedPermission,
+                    is InstallOutcome.UpToDate,
+                    is InstallOutcome.Error -> {
+                        if (install is InstallOutcome.Ready || install is InstallOutcome.Installing) {
+                            maybeAutoInstall()
+                        } else if (install is InstallOutcome.UpToDate) {
+                            store.clearReady()
+                            deleteCachedApk()
+                            runCatching {
+                                settings.setUpdateLastCheckOutcome("uptodate", install.tag)
+                                settings.clearUpdateAvailableInfo()
+                            }
+                        }
+                    }
+                }
+            }
+            is CheckOutcome.UpToDate -> {
+                store.clearReady()
+                deleteCachedApk()
+                cancelWake()
+            }
+            is CheckOutcome.Error -> {
+                // Quiet background failure; the outcome is persisted for Settings.
+            }
+        }
+    }
+
+    /** Persist the last check outcome and the available release info for the UI. */
+    suspend fun persistOutcome(outcome: CheckOutcome) {
+        runCatching {
+            when (outcome) {
+                is CheckOutcome.UpToDate -> {
+                    settings.setUpdateLastCheckOutcome("uptodate", outcome.tag)
+                    settings.clearUpdateAvailableInfo()
+                }
+                is CheckOutcome.Available -> {
+                    val releaseJson = json.encodeToString(
+                        GitHubRelease.serializer(),
+                        outcome.selected.release,
+                    )
+                    settings.setUpdateLastCheckOutcome("available", outcome.selected.tag)
+                    settings.setUpdateAvailableInfo(
+                        releaseJson,
+                        outcome.selected.asset.name,
+                        outcome.repo,
+                    )
+                }
+                is CheckOutcome.Error -> {
+                    settings.setUpdateLastCheckOutcome("error", outcome.message)
+                    settings.clearUpdateAvailableInfo()
+                }
+            }
+        }
     }
 
     // --- HTTP helpers ------------------------------------------------------
@@ -861,8 +1581,15 @@ class UpdateManager(
         private const val DEFAULT_EXPECTED_BYTES = 20L * 1024 * 1024
         private const val FREE_SPACE_MARGIN_BYTES = 8L * 1024 * 1024
         private const val STALE_PART_MS = 5L * 60 * 1000
-        private const val STALE_APK_MS = 24L * 60 * 60 * 1000
+        private const val STALE_APK_MS = 7L * 24 * 60 * 60 * 1000
+        private const val STALE_READY_MS = 7L * 24 * 60 * 60 * 1000
         private const val NETWORK_BACKOFF_MS = 15L * 60 * 1000
         private const val MAX_RATE_LIMIT_BACKOFF_MS = 60L * 60 * 1000
+
+        const val JOB_PERIODIC = 0x5A17
+        const val JOB_WAKE = 0x5A18
+        private const val WAKE_DELAY_MS = 60_000L
+        private const val WAKE_MAX_DELAY_MS = 15L * 60_000L
+        private const val COMMIT_BACKSTOP_MS = 30_000L
     }
 }
