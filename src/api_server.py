@@ -92,6 +92,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from threading import Lock
 from typing import Callable, Optional, Union
+from urllib.parse import urlsplit
 
 import numpy as np
 import soundfile as sf
@@ -105,6 +106,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
+from starlette.requests import Request as StarletteRequest
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
@@ -217,6 +219,26 @@ CLIENT_LOGS_RATE_WINDOW_SECONDS: float = 60.0
 # short JSON lines; 64 KiB per call is generous.
 CLIENT_LOGS_MAX_BODY_BYTES: int = 64 * 1024
 
+# Guard-middleware body caps and timing limits.  Every HTTP request crosses the
+# outer ASGI guard before FastAPI parses a body, so oversized or stalled uploads
+# are rejected with a bounded response instead of pinning an AnyIO worker.
+CLIENT_KEY_MAX_BODY_BYTES: int = 64 * 1024
+CLIENT_TEXT_MAX_BODY_BYTES: int = 4 * 1024 * 1024
+DEFAULT_POST_MAX_BODY_BYTES: int = 1024 * 1024
+ASR_BODY_OVERHEAD_BYTES: int = 2 * 1024 * 1024
+SAFE_GET_MAX_BODY_BYTES: int = 64 * 1024
+REQUEST_GUARD_IDLE_TIMEOUT_SECONDS: float = 30.0
+REQUEST_GUARD_PAIR_TOTAL_TIMEOUT_SECONDS: float = 30.0
+REQUEST_GUARD_CLIENT_TOTAL_TIMEOUT_SECONDS: float = 30.0
+REQUEST_GUARD_DEFAULT_TOTAL_TIMEOUT_SECONDS: float = 60.0
+
+# Guard-middleware rate limits for public endpoints (remote clients only;
+# loopback/TestClient callers are exempt).
+PAIR_COMPLETE_RATE_LIMIT: int = 180
+HEALTH_RATE_LIMIT: int = 120
+READY_RATE_LIMIT: int = 120
+PUBLIC_RATE_WINDOW_SECONDS: float = 60.0
+
 # Redirect HF/torch caches to the fixed project folder BEFORE any model
 # module is imported (this file is the standalone ``python -m src.api_server``
 # entry point; without this, weights would land in ~/.cache on the system
@@ -246,6 +268,9 @@ public_app = FastAPI(
     title="VoxNote API",
     description="Public LAN surface: transcription + pairing bootstrap",
     version=__version__,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 admin_app = FastAPI(
@@ -255,6 +280,9 @@ admin_app = FastAPI(
         "and model switching. Not reachable from the LAN."
     ),
     version=__version__,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 # Legacy alias.  ``TestClient(api_server.app)`` and ``uvicorn
@@ -268,6 +296,9 @@ app = FastAPI(
         "use public_app + admin_app separately."
     ),
     version=__version__,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 # Pairing-start rate limiter.  Per client-IP sliding window.
@@ -276,6 +307,14 @@ _pair_start_hits: dict[str, list[float]] = defaultdict(list)
 # Pairing-begin rate limiter (public endpoint), per client-IP sliding window.
 _pair_begin_lock = threading.Lock()
 _pair_begin_hits: dict[str, list[float]] = defaultdict(list)
+# Guard-middleware public rate-limit buckets (remote clients only).
+_pair_complete_hits: dict[str, list[float]] = defaultdict(list)
+_health_hits: dict[str, list[float]] = defaultdict(list)
+_ready_hits: dict[str, list[float]] = defaultdict(list)
+_middleware_rate_lock = threading.Lock()
+_RATE_LIMIT_MAX_KEYS: int = 2048
+_RATE_LIMIT_SWEEP_EVERY: int = 256
+_rate_limit_checks: int = 0
 
 config = load_config()
 service: Optional[TranscriptionService] = None
@@ -1201,6 +1240,22 @@ def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     return value or None
 
 
+def _cached_request_principal(request: Optional[Request]) -> Optional[str]:
+    """Return a principal already resolved by the pre-body guard, if any."""
+    if request is None:
+        return None
+    try:
+        state = getattr(request, "state", None)
+        if state is None:
+            return None
+        value = getattr(state, "voxnote_principal", None)
+        if isinstance(value, str) and value:
+            return value
+    except Exception:
+        return None
+    return None
+
+
 def _authorize_request(
     authorization: Optional[str], request: Optional[Request]
 ) -> str:
@@ -1218,7 +1273,16 @@ def _authorize_request(
     4. Non-loopback callers with neither a paired token nor a matching
        ``API_KEY`` are rejected with ``401`` and a hint to pair or set the
        environment variable.
+
+    The guard middleware resolves this once before reading a protected
+    request body and stores the result in ``request.state``; later calls in
+    the same request return that cached principal without re-validating the
+    bearer token.
     """
+    cached = _cached_request_principal(request)
+    if cached is not None:
+        return cached
+
     bearer = _extract_bearer(authorization)
 
     # 1) Paired-device bearer is the primary LAN credential.
@@ -1272,6 +1336,535 @@ def _is_admin_request(authorization: Optional[str], client_host: Optional[str]) 
     if is_loopback_host(client_host):
         return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# Outer HTTP guard middleware
+# ---------------------------------------------------------------------------
+#
+# Registered last on every ASGI app so it wraps the existing activity and
+# request-log middleware and runs before FastAPI routes, dependencies, or
+# body parsing.  It is pure ASGI (no BaseHTTPMiddleware streaming buffers)
+# and does only constant-time header parsing and per-request checks.
+#
+# Responsibilities:
+#   * Admin guard: Host/Origin/Sec-Fetch-Site must name a loopback host (plus
+#     ``testserver`` for Starlette's TestClient).  A valid API_KEY bearer
+#     short-circuits the browser-header checks for headless/admin tools.
+#   * Public loopback guard: requests whose TCP source is loopback are only
+#     accepted when Host/Origin/Sec-Fetch-Site prove same-origin loopback,
+#     closing browser DNS-rebinding/CSRF against loopback-auth endpoints.
+#   * Pre-body auth for protected POST endpoints so unauthenticated LAN
+#     clients get the normal 401/403 before any multipart/form parsing.
+#   * Per-route request body caps and idle/total read timeouts; aborting the
+#     receive() wrapper stops draining the upstream body and sends one JSON
+#     error from the middleware (never from inside receive()).
+#   * Per-IP sliding-window limits for remote /pair/complete, /health, /ready.
+
+_ADMIN_PATH_PREFIXES = (
+    "/model/switch",
+    "/pair/start",
+    "/pair/session",
+    "/pair/devices",
+    "/pair/mode",
+)
+_ADMIN_GUARD_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "testserver"})
+_LOOPBACK_ORIGIN_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_PREBODY_AUTH_PATHS = frozenset(
+    {
+        "/asr",
+        "/v1/audio/transcriptions",
+        "/client/text",
+        "/client/key",
+        "/client/logs",
+    }
+)
+_GUARD_HEADER_VALUE_LIMIT = 2048
+
+
+class _RequestGuardAbort(Exception):
+    """Private sentinel raised when the body guard aborts a request."""
+
+
+def _scope_header_values(scope: dict, name: str) -> list[str]:
+    target = name.lower().encode("latin-1")
+    values: list[str] = []
+    try:
+        for raw_key, raw_value in scope.get("headers") or []:
+            try:
+                if raw_key.lower() == target:
+                    values.append(raw_value.decode("latin-1"))
+            except Exception:
+                continue
+    except Exception:
+        return []
+    return values
+
+
+def _scope_header(scope: dict, name: str) -> Optional[str]:
+    values = _scope_header_values(scope, name)
+    return values[-1] if values else None
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _parse_host_header(host_header: Optional[str]) -> tuple[str, int]:
+    if (
+        not isinstance(host_header, str)
+        or not host_header
+        or len(host_header) > _GUARD_HEADER_VALUE_LIMIT
+        or _has_control_chars(host_header)
+    ):
+        raise ValueError("invalid Host header")
+    parts = urlsplit("//" + host_header)
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("userinfo in Host header")
+    if parts.path or parts.query or parts.fragment:
+        raise ValueError("path/query/fragment in Host header")
+    hostname = parts.hostname
+    if not hostname:
+        raise ValueError("missing Host hostname")
+    hostname = hostname.lower()
+    port = parts.port  # raises ValueError for invalid/out-of-range ports
+    return hostname, int(port if port is not None else 80)
+
+
+def _parse_origin_header(origin_header: str) -> tuple[str, str, int]:
+    if not isinstance(origin_header, str):
+        raise ValueError("invalid Origin header")
+    if not origin_header or not origin_header.strip():
+        raise ValueError("empty Origin header")
+    if len(origin_header) > _GUARD_HEADER_VALUE_LIMIT:
+        raise ValueError("oversized Origin header")
+    if _has_control_chars(origin_header):
+        raise ValueError("control character in Origin header")
+    if origin_header.strip().lower() == "null":
+        raise ValueError("opaque Origin")
+    parts = urlsplit(origin_header.strip())
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("unsupported Origin scheme")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("userinfo in Origin header")
+    if parts.path or parts.query or parts.fragment:
+        raise ValueError("path/query/fragment in Origin header")
+    hostname = parts.hostname
+    if not hostname:
+        raise ValueError("missing Origin hostname")
+    hostname = hostname.lower()
+    if hostname not in _LOOPBACK_ORIGIN_HOSTS:
+        raise ValueError("non-loopback Origin hostname")
+    port = parts.port
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, hostname, int(port)
+
+
+def _safe_loopback_origin(
+    host_header: Optional[str],
+    origin_header: Optional[str],
+    sec_fetch_site: Optional[str],
+) -> bool:
+    """Return ``True`` only for an allowed loopback Host/Origin pair.
+
+    Parses headers defensively and never raises: malformed, oversized,
+    non-ASCII/control or otherwise unparseable values fail closed.
+    """
+    try:
+        hostname, host_port = _parse_host_header(host_header)
+        if hostname not in _ADMIN_GUARD_HOSTS:
+            return False
+        if origin_header is not None:
+            _scheme, origin_host, origin_port = _parse_origin_header(origin_header)
+            if origin_host not in _LOOPBACK_ORIGIN_HOSTS:
+                return False
+            if origin_host != hostname or origin_port != host_port:
+                return False
+        if sec_fetch_site is not None:
+            value = sec_fetch_site.strip().lower()
+            if value not in ("same-origin", "none"):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _admin_api_key_matches(authorization: Optional[str]) -> bool:
+    key = _api_key
+    if key is None:
+        return False
+    try:
+        bearer = _extract_bearer(authorization)
+        if bearer is None:
+            return False
+        return hmac.compare_digest(bearer, key)
+    except Exception:
+        return False
+
+
+def _is_admin_path(path: str) -> bool:
+    return any(path.startswith(prefix) for prefix in _ADMIN_PATH_PREFIXES)
+
+
+def _body_guard_limits(method: str, path: str) -> tuple[int, float, Optional[float]]:
+    """Return ``(max_body_bytes, idle_timeout, total_deadline)`` for a request."""
+    upper = (method or "").upper()
+    idle = float(REQUEST_GUARD_IDLE_TIMEOUT_SECONDS)
+    if upper == "POST":
+        if path in ("/pair/begin", "/pair/complete"):
+            return (
+                int(PAIR_REQUEST_MAX_BODY_BYTES),
+                idle,
+                float(REQUEST_GUARD_PAIR_TOTAL_TIMEOUT_SECONDS),
+            )
+        if path == "/client/logs":
+            return (
+                int(CLIENT_LOGS_MAX_BODY_BYTES),
+                idle,
+                float(REQUEST_GUARD_CLIENT_TOTAL_TIMEOUT_SECONDS),
+            )
+        if path == "/client/key":
+            return (
+                int(CLIENT_KEY_MAX_BODY_BYTES),
+                idle,
+                float(REQUEST_GUARD_CLIENT_TOTAL_TIMEOUT_SECONDS),
+            )
+        if path == "/client/text":
+            return int(CLIENT_TEXT_MAX_BODY_BYTES), idle, None
+        if path in ("/asr", "/v1/audio/transcriptions"):
+            try:
+                upload_cap = int(_max_upload_bytes())
+            except Exception:
+                upload_cap = int(MAX_UPLOAD_BYTES)
+            return upload_cap + int(ASR_BODY_OVERHEAD_BYTES), idle, None
+        return (
+            int(DEFAULT_POST_MAX_BODY_BYTES),
+            idle,
+            float(REQUEST_GUARD_DEFAULT_TOTAL_TIMEOUT_SECONDS),
+        )
+    if upper in ("PUT", "PATCH"):
+        return (
+            int(DEFAULT_POST_MAX_BODY_BYTES),
+            idle,
+            float(REQUEST_GUARD_DEFAULT_TOTAL_TIMEOUT_SECONDS),
+        )
+    return int(SAFE_GET_MAX_BODY_BYTES), idle, None
+
+
+def _guard_abort_response(kind: str, method: str, path: str) -> tuple[int, dict]:
+    if kind == "timeout":
+        return 408, {"detail": "Request timed out"}
+    if (method or "").upper() == "POST" and path in ("/pair/begin", "/pair/complete"):
+        return 400, {
+            "detail": {
+                "code": "pair_invalid_claim",
+                "message": "Request body is too large",
+            }
+        }
+    return 413, {"detail": "Request body is too large"}
+
+
+def _content_length_exceeds(scope: dict, cap: int) -> bool:
+    for raw_length in _scope_header_values(scope, "content-length"):
+        try:
+            length = int(raw_length.strip())
+        except (TypeError, ValueError):
+            continue
+        if length > cap:
+            return True
+    return False
+
+
+async def _send_guard_json(
+    send: Callable,
+    status_code: int,
+    payload: dict,
+    headers: Optional[list[tuple[bytes, bytes]]] = None,
+) -> None:
+    body = json.dumps(payload).encode("utf-8")
+    response_headers: list[tuple[bytes, bytes]] = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode("ascii")),
+    ]
+    if headers:
+        response_headers.extend(headers)
+    try:
+        await send(
+            {
+                "type": "http.response.start",
+                "status": int(status_code),
+                "headers": response_headers,
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+    except Exception:
+        # Client went away; nothing useful to send and no error response is
+        # possible anymore.
+        logger.debug("Could not send request-guard response", exc_info=True)
+
+
+def _guard_headers_from_http_exception(
+    exc: HTTPException,
+) -> list[tuple[bytes, bytes]]:
+    headers = getattr(exc, "headers", None)
+    if not headers:
+        return []
+    out: list[tuple[bytes, bytes]] = []
+    try:
+        for key, value in headers.items():
+            out.append(
+                (
+                    str(key).lower().encode("latin-1"),
+                    str(value).encode("latin-1"),
+                )
+            )
+    except Exception:
+        return []
+    return out
+
+
+def _prune_rate_limit_buckets(
+    buckets: dict[str, list[float]], cutoff: float
+) -> None:
+    stale = [
+        key
+        for key, hits in list(buckets.items())
+        if not hits or hits[-1] < cutoff
+    ]
+    for key in stale:
+        buckets.pop(key, None)
+
+
+def _record_guarded_rate_limit(
+    buckets: dict[str, list[float]],
+    client_host: Optional[str],
+    limit: int,
+    window: float,
+) -> Optional[int]:
+    """Record one hit; return retry-after seconds when over quota, else None."""
+    global _rate_limit_checks
+    key = client_host or "unknown"
+    now = time.time()
+    cutoff = now - window
+    with _middleware_rate_lock:
+        _rate_limit_checks += 1
+        if _rate_limit_checks >= int(_RATE_LIMIT_SWEEP_EVERY):
+            _rate_limit_checks = 0
+            _prune_rate_limit_buckets(buckets, cutoff)
+        hits = buckets[key]
+        while hits and hits[0] < cutoff:
+            hits.pop(0)
+        if len(hits) >= limit:
+            retry_after = max(1.0, hits[0] + window - now)
+            return int(retry_after) + 1
+        hits.append(now)
+        max_keys = int(_RATE_LIMIT_MAX_KEYS)
+        if len(buckets) > max_keys:
+            _prune_rate_limit_buckets(buckets, cutoff)
+            while len(buckets) > max_keys:
+                oldest = next(iter(buckets))
+                if oldest == key:
+                    try:
+                        oldest = next(k for k in buckets if k != key)
+                    except StopIteration:
+                        break
+                buckets.pop(oldest, None)
+        return None
+
+
+def _guarded_rate_limit_spec(
+    method: str, path: str
+) -> Optional[tuple[dict[str, list[float]], int, float]]:
+    upper = (method or "").upper()
+    window = float(PUBLIC_RATE_WINDOW_SECONDS)
+    if upper == "POST" and path == "/pair/complete":
+        return _pair_complete_hits, int(PAIR_COMPLETE_RATE_LIMIT), window
+    if upper == "GET" and path == "/health":
+        return _health_hits, int(HEALTH_RATE_LIMIT), window
+    if upper == "GET" and path == "/ready":
+        return _ready_hits, int(READY_RATE_LIMIT), window
+    return None
+
+
+class VoxNoteGuardMiddleware:
+    """Pure-ASGI HTTP hardening guard (see section comment above)."""
+
+    def __init__(self, app: Callable, mode: str = "public") -> None:
+        self.app = app
+        if mode not in ("public", "admin", "combined"):
+            mode = "public"
+        self.mode = mode
+
+    async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = (scope.get("method") or "GET").upper()
+        path = scope.get("path") or ""
+        host_header = _scope_header(scope, "host")
+        origin_header = _scope_header(scope, "origin")
+        sec_fetch_site = _scope_header(scope, "sec-fetch-site")
+        authorization = _scope_header(scope, "authorization")
+        client = scope.get("client")
+        client_host = client[0] if client else None
+        is_loopback_source = bool(is_loopback_host(client_host))
+
+        admin_guard = self.mode == "admin" or (
+            self.mode == "combined" and _is_admin_path(path)
+        )
+        if admin_guard:
+            if not _admin_api_key_matches(authorization):
+                if not _safe_loopback_origin(
+                    host_header, origin_header, sec_fetch_site
+                ):
+                    await _send_guard_json(
+                        send,
+                        403,
+                        {
+                            "detail": (
+                                "Admin access is only available from the host "
+                                "machine."
+                            )
+                        },
+                    )
+                    return
+        elif self.mode in ("public", "combined"):
+            if is_loopback_source and not _safe_loopback_origin(
+                host_header, origin_header, sec_fetch_site
+            ):
+                await _send_guard_json(
+                    send,
+                    403,
+                    {
+                        "detail": (
+                            "Loopback access is only available directly on the "
+                            "host machine."
+                        )
+                    },
+                )
+                return
+
+        rate_spec = _guarded_rate_limit_spec(method, path)
+        if rate_spec is not None and not is_loopback_source:
+            buckets, limit, window = rate_spec
+            retry_after = _record_guarded_rate_limit(
+                buckets, client_host, limit, window
+            )
+            if retry_after is not None:
+                await _send_guard_json(
+                    send,
+                    429,
+                    {
+                        "detail": (
+                            f"Too many requests. Retry in {retry_after} "
+                            "seconds."
+                        )
+                    },
+                    headers=[(b"retry-after", str(retry_after).encode("ascii"))],
+                )
+                return
+
+        if method == "POST" and path in _PREBODY_AUTH_PATHS:
+            try:
+                principal = _authorize_request(
+                    authorization, StarletteRequest(scope)
+                )
+            except HTTPException as exc:
+                await _send_guard_json(
+                    send,
+                    exc.status_code,
+                    {"detail": exc.detail},
+                    headers=_guard_headers_from_http_exception(exc),
+                )
+                return
+            scope.setdefault("state", {})["voxnote_principal"] = principal
+
+        cap, idle, total = _body_guard_limits(method, path)
+        if _content_length_exceeds(scope, cap):
+            status, payload = _guard_abort_response("too_large", method, path)
+            await _send_guard_json(send, status, payload)
+            return
+
+        await self._call_with_body_guard(
+            scope, receive, send, cap, idle, total, method, path
+        )
+
+    async def _call_with_body_guard(
+        self,
+        scope: dict,
+        receive: Callable,
+        send: Callable,
+        cap: int,
+        idle: float,
+        total: Optional[float],
+        method: str,
+        path: str,
+    ) -> None:
+        abort_state: Optional[str] = None
+        response_started = False
+        received = 0
+        deadline: Optional[float] = None
+        started = False
+
+        async def guarded_receive() -> dict:
+            nonlocal abort_state, received, deadline, started
+            if abort_state is not None:
+                raise _RequestGuardAbort()
+            if not started:
+                started = True
+                if total is not None:
+                    deadline = time.monotonic() + float(total)
+            timeout = float(idle)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    abort_state = "timeout"
+                    raise _RequestGuardAbort()
+                timeout = min(timeout, remaining)
+            try:
+                message = await asyncio.wait_for(receive(), timeout=timeout)
+            except asyncio.TimeoutError:
+                abort_state = "timeout"
+                raise _RequestGuardAbort()
+            if abort_state is not None:
+                raise _RequestGuardAbort()
+            if message.get("type") == "http.request":
+                body = message.get("body") or b""
+                if body:
+                    received += len(body)
+                    if received > cap:
+                        abort_state = "too_large"
+                        raise _RequestGuardAbort()
+            return message
+
+        async def guarded_send(message: dict) -> None:
+            nonlocal response_started
+            if abort_state is not None:
+                return
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, guarded_receive, guarded_send)
+        except _RequestGuardAbort:
+            pass
+        except Exception:
+            if abort_state is None:
+                raise
+            logger.debug(
+                "Downstream app raised while request guard aborted",
+                exc_info=True,
+            )
+
+        if abort_state is not None:
+            if not response_started:
+                status, payload = _guard_abort_response(abort_state, method, path)
+                await _send_guard_json(send, status, payload)
+            return
 
 
 def _block_hosted_model_switch() -> None:
@@ -2090,7 +2683,7 @@ async def health(http_request: Request):
         model_loaded=svc.is_model_loaded,
         available_models=svc.available_models,
         host_id=get_host_identity().host_id,
-        addresses=_local_lan_ips(),
+        addresses=_health_addresses_cached(),
         model_ready=bool(inference.get("ready")) and queue_status["accepting"],
         preview_supported=True,
         text_delivery_supported=allowed,
@@ -2177,6 +2770,42 @@ def _local_lan_ips() -> list[str]:
     except Exception:
         logger.debug("Host address enumeration failed", exc_info=True)
     return found
+
+
+# The LAN address enumeration can be mildly expensive (psutil interface walk
+# plus a hostname lookup) and /health is polled often. Cache only the
+# ``addresses`` hint for a short TTL; the rest of the health payload
+# (remote_output_allowed / text_delivery_supported / bearer 401 semantics)
+# stays per-request. Tests monkeypatch ``_local_lan_ips`` and rely on the
+# conftest cache reset between tests.
+HEALTH_ADDRESSES_CACHE_TTL_SECONDS: float = 30.0
+_health_addresses_lock = threading.Lock()
+_health_addresses_cache: Optional[tuple[float, list[str]]] = None
+
+
+def _clear_health_addresses_cache() -> None:
+    global _health_addresses_cache
+    with _health_addresses_lock:
+        _health_addresses_cache = None
+
+
+def _health_addresses_cached() -> list[str]:
+    global _health_addresses_cache
+    try:
+        ttl = float(HEALTH_ADDRESSES_CACHE_TTL_SECONDS)
+    except (TypeError, ValueError):
+        ttl = 30.0
+    now = time.monotonic()
+    with _health_addresses_lock:
+        cached = _health_addresses_cache
+        if cached is not None and (now - cached[0]) < ttl:
+            return list(cached[1])
+        try:
+            addresses = list(_local_lan_ips())
+        except Exception:
+            addresses = []
+        _health_addresses_cache = (now, list(addresses))
+        return list(addresses)
 
 
 @admin_router.post("/model/switch")
@@ -3157,14 +3786,46 @@ def _check_pair_begin_rate_limit(client_host: Optional[str]) -> None:
 
 
 async def _read_pair_json_object(http_request: Request) -> dict:
-    """Parse a pairing request body manually (never emit Pydantic 422)."""
+    """Parse a pairing request body manually (never emit Pydantic 422).
+
+    The body is read in bounded chunks so a chunked/absent Content-Length
+    request cannot allocate more than :data:`PAIR_REQUEST_MAX_BODY_BYTES`.
+    Guard-middleware aborts (413/408) are re-raised unchanged so the outer
+    middleware can send its own response shape.
+    """
+    max_bytes = int(PAIR_REQUEST_MAX_BODY_BYTES)
+    raw_length = http_request.headers.get("content-length")
+    if raw_length is not None:
+        try:
+            content_length = int(raw_length)
+        except (TypeError, ValueError):
+            content_length = None
+        if content_length is not None and content_length > max_bytes:
+            raise _pair_error(
+                400, "pair_invalid_claim", "Request body is too large"
+            )
+    chunks: list[bytes] = []
+    total = 0
     try:
-        raw = await http_request.body()
+        async for chunk in http_request.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                raise _pair_error(
+                    400, "pair_invalid_claim", "Request body is too large"
+                )
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    except _RequestGuardAbort:
+        raise
+    except HTTPException:
+        raise
     except Exception as exc:
         raise _pair_error(
             400, "pair_invalid_claim", "Could not read request body"
         ) from exc
-    if len(raw) > PAIR_REQUEST_MAX_BODY_BYTES:
+    if len(raw) > max_bytes:
         raise _pair_error(
             400, "pair_invalid_claim", "Request body is too large"
         )
@@ -3718,7 +4379,10 @@ async def client_logs(
     principal = _authorize_request(authorization, http_request)
 
     # Bound the body before we do any work with the payload.
-    body_len = int(http_request.headers.get("content-length", "0") or "0")
+    try:
+        body_len = int(http_request.headers.get("content-length", "0") or "0")
+    except (TypeError, ValueError):
+        body_len = 0
     if body_len > CLIENT_LOGS_MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail="Log payload too large")
 
@@ -3950,3 +4614,11 @@ async def update_paired_device_remote_output(
 # All decorator-based route registrations have run by now.  Mount the
 # routers on the public, admin, and combined ASGI apps.
 _mount_routers()
+
+# Register the hardening guard LAST on every app.  Starlette's
+# ``add_middleware`` inserts at index 0, so this becomes the outermost user
+# middleware (outside the activity and request-log middleware registered
+# above and outside FastAPI body parsing/dependencies).
+public_app.add_middleware(VoxNoteGuardMiddleware, mode="public")
+admin_app.add_middleware(VoxNoteGuardMiddleware, mode="admin")
+app.add_middleware(VoxNoteGuardMiddleware, mode="combined")

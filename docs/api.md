@@ -767,6 +767,49 @@ curl -k -H "Authorization: Bearer your-secret-key" https://localhost:9000/health
 
 Never commit `API_KEY` or any paired token to `config.yaml`. The on-disk pairing store (`.paired_api_clients.json`) and the client-side token/pin files (`.selected_api_endpoint_token`, `.selected_api_endpoint_cert`, `.selected_api_endpoint_host_id`) are gitignored.
 
+## HTTP hardening
+
+The server installs an outermost pure-ASGI guard middleware (`VoxNoteGuardMiddleware`) on `public_app`, `admin_app` and the combined `app`. It runs before FastAPI routing, dependencies and body parsing.
+
+### Request guards
+
+- **Admin Host/Origin guard:** Admin routes (and the combined app's admin prefixes `/model/switch`, `/pair/start`, `/pair/session`, `/pair/devices`, `/pair/mode`) require `Host` to be exactly `127.0.0.1`, `localhost`, `::1` (or `testserver` for Starlette TestClient). If `Origin` is present it must be `http` or `https` with a loopback hostname matching the `Host` hostname and effective port (default ports 80/443). If `Sec-Fetch-Site` is present it must be `same-origin` or `none`. Malformed or unparseable headers fail closed with `403` JSON `{"detail":"Admin access is only available from the host machine."}`. A valid `Authorization: Bearer <API_KEY>` short-circuits these browser-header checks (headless/admin tools); the route-level admin check still applies.
+- **Public loopback-source guard:** Requests whose TCP source is loopback (including TestClient) require the same Host/Origin/Sec-Fetch-Site checks on public paths. Failure returns `403` JSON `{"detail":"Loopback access is only available directly on the host machine."}`. Non-loopback LAN/Tailscale clients are unaffected. This closes browser DNS-rebinding and cross-port loopback CSRF against loopback-auth `/asr`, `/client/*`, `/health` and friends.
+- **Pre-body auth:** `POST /asr`, `/v1/audio/transcriptions`, `/client/text`, `/client/key` and `/client/logs` run `_authorize_request` before any body is read, preserving the existing 401/403 detail strings and precedence. The resolved principal is cached in request state so the route does not validate the bearer token a second time.
+- **Docs disabled:** `/docs`, `/redoc` and `/openapi.json` return `404` on all three apps.
+
+### Body caps, timeouts and early rejects
+
+| Request | Body cap | Idle timeout | Total deadline | Oversize response |
+|---------|----------|--------------|----------------|-------------------|
+| `POST /pair/begin`, `POST /pair/complete` | 16 KiB | 30 s | 30 s | `400` pair error `pair_invalid_claim` / `Request body is too large` |
+| `POST /client/logs` | 64 KiB | 30 s | 30 s | `413` `{"detail":"Request body is too large"}` |
+| `POST /client/key` | 64 KiB | 30 s | 30 s | `413` `{"detail":"Request body is too large"}` |
+| `POST /client/text` | 4 MiB | 30 s | none | `413` `{"detail":"Request body is too large"}` |
+| `POST /asr`, `POST /v1/audio/transcriptions` | `_max_upload_bytes() + 2 MiB` (evaluated per request) | 30 s | none | `413` `{"detail":"Request body is too large"}` |
+| Other `POST`/`PUT`/`PATCH` (admin routes, `/model/switch`, `/pair/mode`, etc.) | 1 MiB | 30 s | 60 s | `413` `{"detail":"Request body is too large"}` |
+| `GET`/`HEAD`/`DELETE`/`OPTIONS` | 64 KiB | 30 s | none | `413` `{"detail":"Request body is too large"}` |
+
+An oversized `Content-Length` is rejected before the app or `receive()` is called. Chunked/absent `Content-Length` bodies are counted as they arrive, and the guard aborts at the cap without draining the rest of the upstream body. A stalled body read aborts with `408` `{"detail":"Request timed out"}` (including pairing endpoints). Route-level caps remain as extra defense.
+
+### Rate limits
+
+Guard-middleware limits apply to remote clients only (loopback and TestClient callers are exempt):
+
+| Endpoint | Limit | Over-limit response |
+|----------|-------|---------------------|
+| `POST /pair/complete` | 180 requests / 60 s | `429` `{"detail":"Too many requests. Retry in N seconds."}` + `Retry-After` |
+| `GET /health` | 120 requests / 60 s | same |
+| `GET /ready` | 120 requests / 60 s | same |
+
+Existing route-level limits are unchanged: `POST /pair/start` 5/min, `POST /pair/begin` 10/min, `POST /client/logs` 10/min.
+
+### Other notes
+
+- `GET /health` caches only its LAN address list (`addresses`) for 30 s. `remote_output_allowed`, `text_delivery_supported` and invalid-bearer `401` semantics are evaluated per request.
+- Pairing INFO/WARNING logs sanitize control characters and truncate device names/platforms before formatting one log line.
+- Deployment guidance is unchanged: LAN/Tailscale only, HTTPS-only public surface, loopback-only admin surface. The guard is not a WAF; it adds no token-expiry change and no guest quotas.
+
 ## Android Keyboard Integration
 
 Use with a custom Android keyboard or other LAN client:

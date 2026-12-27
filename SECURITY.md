@@ -31,6 +31,44 @@ personal project.
   network. See the deployment guidance below.
 - Feature requests and non-security bugs.
 
+## HTTP hardening
+
+- An outermost pure-ASGI guard middleware runs on `public_app`, `admin_app`
+  and the combined `app` before FastAPI body parsing and routes.
+- **Admin Host/Origin guard:** admin routes and combined-app admin prefixes
+  require a loopback `Host` (`127.0.0.1`, `localhost`, `::1`; `testserver`
+  only for TestClient), a matching loopback `Origin` (same hostname and
+  effective port, http/https) when present, and `Sec-Fetch-Site` only
+  `same-origin`/`none` when present. Malformed values fail closed with 403.
+  A valid `API_KEY` bearer short-circuits the browser-header checks.
+- **Loopback-source public guard:** loopback clients (including TestClient)
+  must pass the same Host/Origin/Sec-Fetch-Site checks on public paths,
+  blocking browser DNS-rebinding and cross-port loopback CSRF. Non-loopback
+  LAN/Tailscale clients are unaffected.
+- **Pre-body auth:** protected POST endpoints (`/asr`,
+  `/v1/audio/transcriptions`, `/client/text`, `/client/key`, `/client/logs`)
+  authenticate before reading any body, with the existing 401/403 details.
+- **Body caps and timeouts:** pairing JSON 16 KiB (400 pair shape),
+  `/client/logs` and `/client/key` 64 KiB, `/client/text` 4 MiB, `/asr` and
+  `/v1/audio/transcriptions` `_max_upload_bytes() + 2 MiB`, other
+  POST/PUT/PATCH 1 MiB, GET/HEAD/DELETE/OPTIONS 64 KiB. Idle read timeout
+  30 s (total deadlines 30 s pair/logs/key, 60 s other POST/PUT/PATCH; none
+  for `/client/text` and uploads). Oversize returns 413 (or 400 for pair
+  endpoints); stalled reads return 408. Oversized `Content-Length` is
+  rejected before reading the body; chunked bodies stop at the cap.
+- **Docs disabled:** `/docs`, `/redoc`, `/openapi.json` return 404 on every
+  app.
+- **Rate limits:** remote-only `POST /pair/complete` 180/60 s,
+  `GET /health` 120/60 s, `GET /ready` 120/60 s (429 + `Retry-After`);
+  loopback/TestClient exempt. Existing `/pair/start`, `/pair/begin`,
+  `/client/logs` limits are unchanged.
+- **Health cache:** only the `addresses` list is cached for 30 s; capability
+  and bearer semantics stay per-request.
+- **Pairing logs:** device names/platforms are sanitized against newlines and
+  control characters and truncated before logging.
+- Still LAN/Tailscale only with HTTPS public and loopback admin surfaces.
+  This is not a WAF, adds no token-expiry change, and adds no guest quotas.
+
 ## Deployment guidance
 
 - The API host defaults to loopback-only (`127.0.0.1`). Keep it there unless

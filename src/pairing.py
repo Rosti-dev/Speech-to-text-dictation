@@ -67,6 +67,19 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 logger = logging.getLogger(__name__)
 
+
+def _log_safe(value: object, limit: int = 64) -> str:
+    """Return ``value`` safe for one log line (no control chars/newlines)."""
+    text = "" if value is None else str(value)
+    cleaned = "".join(
+        ch if (ch == " " or ch.isprintable()) else " " for ch in text
+    )
+    try:
+        max_len = max(0, int(limit))
+    except (TypeError, ValueError):
+        max_len = 64
+    return cleaned[:max_len]
+
 DEFAULT_PIN_TTL_SECONDS: int = 120
 DEFAULT_PIN_MAX_ATTEMPTS: int = 5
 DEFAULT_TOKEN_BYTES: int = 32
@@ -880,8 +893,8 @@ class PairingManager:
                 )
                 logger.info(
                     "Pairing session claimed by device '%s' (%s, role=%s)",
-                    name,
-                    platform,
+                    _log_safe(name),
+                    _log_safe(platform),
                     live.role,
                 )
                 return result
@@ -916,7 +929,7 @@ class PairingManager:
                         existing.finished_at = now
                         logger.info(
                             "Replacing stale pairing request from '%s' (%s)",
-                            existing.device_name,
+                            _log_safe(existing.device_name),
                             source,
                         )
 
@@ -961,8 +974,8 @@ class PairingManager:
             )
             logger.info(
                 "Pairing request from device '%s' (%s, role=%s, source=%s)",
-                name,
-                platform,
+                _log_safe(name),
+                _log_safe(platform),
                 requested,
                 source,
             )
@@ -1085,7 +1098,7 @@ class PairingManager:
             session.finished_at = now
             logger.info(
                 "Pairing approved for device '%s' (role=%s)",
-                device_name,
+                _log_safe(device_name),
                 session.role,
             )
             return dict(issued)
@@ -1148,7 +1161,7 @@ class PairingManager:
                 if session.device_name:
                     logger.info(
                         "Pairing cancelled for device '%s'",
-                        session.device_name,
+                        _log_safe(session.device_name),
                     )
                 else:
                     logger.info("Pairing session cancelled")
@@ -1215,7 +1228,7 @@ class PairingManager:
                 session.state = "approved"
                 logger.info(
                     "Pairing allowed for device '%s' (role=%s)",
-                    session.device_name,
+                    _log_safe(session.device_name),
                     session.role,
                 )
             else:
@@ -1228,7 +1241,10 @@ class PairingManager:
                 session.decision = False
                 session.state = "denied"
                 session.finished_at = now
-                logger.info("Pairing denied for device '%s'", session.device_name)
+                logger.info(
+                    "Pairing denied for device '%s'",
+                    _log_safe(session.device_name),
+                )
             return self._session_status_locked(session, now)
 
     def get_session_status(self, session_id: object) -> Optional[dict]:
@@ -1315,7 +1331,7 @@ class PairingManager:
         logger.info(
             "%sPairing completed for device '%s' (role=%s)",
             log_prefix,
-            device.name,
+            _log_safe(device.name),
             device.role,
         )
         return device.device_id, token
@@ -1543,7 +1559,7 @@ class PairingManager:
             logger.info(
                 "Remote output %s for paired device '%s' (id=%s...)",
                 "allowed" if allowed else "denied",
-                device.name,
+                _log_safe(device.name),
                 device.device_id[:8],
             )
             return True
@@ -1561,7 +1577,7 @@ class PairingManager:
             self._save_locked()
             logger.info(
                 "Revoked paired device '%s' (%s...)",
-                device.name,
+                _log_safe(device.name),
                 device.device_id[:8],
             )
             return True

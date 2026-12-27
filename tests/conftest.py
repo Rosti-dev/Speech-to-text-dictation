@@ -137,11 +137,22 @@ def _never_drive_real_input(monkeypatch, tmp_path):
         pass
     # Reset the pairing endpoint rate-limit buckets so TestClient's shared
     # "testclient" bucket never leaks across tests.
-    for attr in ("_pair_start_hits", "_pair_begin_hits"):
+    for attr in (
+        "_pair_start_hits",
+        "_pair_begin_hits",
+        "_client_logs_hits",
+        "_pair_complete_hits",
+        "_health_hits",
+        "_ready_hits",
+    ):
         try:
             getattr(api_server_module, attr).clear()
         except Exception:
             pass
+    try:
+        api_server_module._clear_health_addresses_cache()
+    except Exception:
+        pass
     # Never let a test scan/kill live SRS processes (the user's running app).
     # The candidate scan alone is not enough: launcher.main() also reads the
     # real .run.pid and taskkills its holder. Field report (2026-12-03): a
