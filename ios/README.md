@@ -11,6 +11,12 @@ design, the protocol and the reliability rules are the same ones the Android
 client already runs, and the Android implementation is the reference for
 behaviour.
 
+**iOS feature freeze (2026-12-28):** Android changes are no longer ported to
+iOS one by one. Every Android release is listed in
+[`android_app/CHANGELOG.md`](../android_app/CHANGELOG.md); iOS catches up
+separately using the checklist in [`PORT_BACKLOG.md`](PORT_BACKLOG.md) when
+the first Mac build happens.
+
 ---
 
 ## 1. What you get

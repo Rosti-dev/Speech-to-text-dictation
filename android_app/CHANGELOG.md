@@ -1,0 +1,156 @@
+# VoxNote for Android: changelog (by versionCode)
+
+The app keeps `versionName = "1.0"` for every build; only `versionCode`
+increases. The newest signed APK is always `dist\VoxNote-1.0.apk` (mirrored to
+the user's network drive `S:\VoxNote-1.0.apk`); older builds stay in
+`dist\archive\VoxNote-1.0-vc<N>.apk`.
+
+iOS is intentionally not rebuilt for every Android change (see
+`ios/PORT_BACKLOG.md`): Android is the reference implementation and the iOS
+source catches up separately.
+
+## 8 (42f82d2, 2026-12-27)
+
+Fixes from the vc6/vc7 audits plus the keyboard and bubble requests.
+
+- **Keyboard stays open while a keyboard dictation is recording**: when the
+  app merely hides the keyboard (tap outside / scroll), the keyboard asks the
+  system to show itself again (3 throttled attempts) and the 1.2 s grace
+  finalize is cancelled so the dictation continues. Never for the keyboard's
+  own hide key, the meeting button, or when the app ends input (then the
+  recording finalizes to History as before). No setting.
+- **Long-press the main record button** toggles the floating mic (toast +
+  haptic, permission walk when needed).
+- **Bubble and keyboard mic share one dictation** (`DictationCoordinator`):
+  tapping one while the other is recording stops that same recording instead
+  of "another recording is already active". Meetings and calls still win.
+- **Bubble can rest half-hidden** on the left or right screen edge; drag it
+  back out, or to the bottom edge (red X) to turn it off.
+- **Copies outside the app** (opt-in, Settings > "Copies outside the app"):
+  transcripts, notes and call notes are mirrored as plain text into
+  `Documents/VoxNote/{Transcripts,Notes,Calls}` through MediaStore (no
+  permission needed). Edits update the same file, deletes remove it,
+  "Copy everything now" re-syncs. Off by default; turning it off stops writes
+  and leaves existing copies. `TranscriptEntry` gained an optional `source`
+  used for the "Kind:" header line.
+- **Filler settings wording**: the description no longer lists "um" among the
+  removed fillers (the filter already protected bare "um" and "er"; only
+  äh, ähm, uh, uhm, hmm are removed).
+- Audit fixes (vc6/vc7):
+  - Recording anchor: claims are only taken when a recording can actually
+    start, released on busy/refused paths, never cleared for other callers,
+    `promote()` failure drops only the triggering claim, anchor is retried
+    when VoxNote becomes visible during a meeting/call, and the anchor no
+    longer stays stuck after "another recording is already active".
+  - Floating bubble: dictation no longer refuses to record when the
+    accessibility service is off (falls back to History as documented);
+    enable/disable write is non-cancellable and re-checked so a quick toggle
+    cannot start the bubble with the preference off; pointer-up and rotation
+    handling for the drag gesture; toast when a running recording is
+    discarded on turn-off.
+  - Updater: commit gate and foreground retry serialized (no gate release
+    mid-commit); "committed" state persisted right after the gate; pending
+    installer session abandoned and re-committed on foreground so the system
+    confirm dialog is re-launched while visible (no more "waiting for your
+    confirmation" dead end); retry leaves `awaiting_user` cleanly when the
+    recorder is busy; 30 s backstop emits an aborted event instead of a stuck
+    "Installing"; per-download APK filenames so a background download cannot
+    overwrite a ready APK mid-install; daily check keeps looking for newer
+    releases past a cancelled/blocked ready record; expired pending records
+    get full cleanup; `NeedPermission` after restoring a ready record works;
+    consistent "1.0 (N)" version label; "Updated to version 1.0 (N)" clears
+    the stale "update available" line; `MY_PACKAGE_REPLACED` receiver uses
+    `goAsync`; auto-check reschedule re-reads the stored setting.
+  - Repo field: default comparison is case-insensitive; a custom repo is not
+    overwritten when the field is focused before the first load.
+  - Pairing copy describes the pairing-mode flow (phone initiates); the dead
+    `pair_no_session` mapping and string were removed.
+  - `isCaptureBusyForUpdate` counts the bubble only while it is actually
+    recording, so an enabled idle bubble no longer blocks update installs.
+  - Background-install hook fires only when the last activity stopped (not on
+    rotation).
+
+## 7 (48ac45a, 2026-12-27)
+
+- **Pairing mode (host 721e61d)**: pairing screen has a Guest / Owner choice;
+  `POST /pair/begin` sends `role`; the host-granted role is used for the
+  matching code. New messages for `pair_mode_off`
+  ("The PC is not in pairing mode..."), `pair_role_not_allowed`, `pair_busy`.
+- **Updater v2**:
+  - Always shows "Last checked: ..." and the last result; the found update
+    and download survive app restarts ("Update <tag> is downloaded and
+    verified" + Install now).
+  - Crash-safe records (synchronous SharedPreferences + pure
+    `UpdateStatePolicy`): pending install, ready APK (sha256 + versionCode +
+    signer re-verified), blocked version after a cancelled system dialog,
+    one-time "Updated to version 1.0 (N) / Previously 1.0 (M)" notice.
+  - Silent self-update where Android allows it
+    (`REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION`,
+    `SessionParams.USER_ACTION_NOT_REQUIRED` on API 31+,
+    `setAppPackageName`/`setPackageSource` on API 33+); vc6 -> vc7 is the
+    last update that shows the system dialog.
+  - Background confirmation: if the system wants user action while VoxNote is
+    not visible, a notification opens MainActivity (never the raw installer
+    intent from background) and the install is re-committed while visible.
+  - Install safety gate (`InstallGate`): atomic with `AudioRecorder.start`;
+    blocks while any capture is active (app, IME, bubble, meeting including
+    Finishing, call, recording anchor); auto-install only when VoxNote is in
+    the background and nothing records; "Install now" disabled while
+    recording; one-off wake job with backoff.
+  - Daily JobScheduler check (24 h period, network constraint, persisted,
+    23 h tolerance) + wake job + `MY_PACKAGE_REPLACED` receiver; auto-install
+    switch is off by default (opt-in until the silent path has been seen
+    working on a release); auto-check + background download + "Update ready"
+    notification are on by default.
+
+## 6 (3aa41ce, 2026-12-26)
+
+- **Crash fix** `ForegroundServiceDidNotStartInTimeException`: the recording
+  anchor service now answers every `startForegroundService()` with
+  `startForeground()` first (minimal notification) before reconciling caller
+  claims; a stop is a claim release and never calls `stopService`; the IME's
+  `stopService` fallback was removed; on Android 14+ the meeting anchor is
+  only requested when VoxNote is while-in-use eligible
+  (`canStartMicForegroundNow`).
+- Floating mic: main-screen switch (shared controller with Settings),
+  drag down to the bottom edge (red X) to turn it off, accessibility check +
+  better insertion (appends when the cursor is unknown, logs reason codes).
+- Transcript cards scroll inside their capped box (file transcript and live
+  transcript).
+- Settings > Updates: repository field pre-filled with
+  `Rosti-dev/Speech-to-text-dictation`; saving the default stores "default".
+
+## 5 (8f4331e, 2026-12-26)
+
+- Custom GitHub update source: "Repository" field (`owner/name` or URL,
+  default `Rosti-dev/Speech-to-text-dictation`) and an optional token for
+  private repos (stored encrypted, sent only to `api.github.com`, stripped on
+  redirects; private assets via the API asset URL). "Open latest release on
+  GitHub". Cache keyed by repo + authorized; 401/404/403 handling.
+
+## 4 (8357654, 2026-12-25)
+
+- Release APK signs with v1 + v2 + v3 schemes and uses legacy JNI packaging
+  (`useLegacyPackaging = true`) for OEM installer compatibility; verified on a
+  clean Android 14 emulator (fresh install and upgrades from vc1..vc3).
+
+## 3 (cfd18dd, 2026-12-22)
+
+- In-app update check from GitHub Releases: semver release selection, ETag
+  cache, rate-limit backoff, SHA-256 / signer / versionCode verification,
+  PackageInstaller hand-off, Settings > Updates.
+
+## 2 (56cd91e, 2026-12-22)
+
+- Pairing v3 (method 3): HTTPS-only with SPKI-pinned host certificate,
+  matching code shown on both screens + "Codes match" on the phone + Allow on
+  the host, `/pair/me` before persisting, legacy profiles discarded, `/health`
+  host_id and 401 handling. Live compatibility test against the host
+  (`LiveHostCompatTest`, opt-in via `VOXNOTE_LIVE_HOST`).
+
+## 1 (6d8a0c6, 2026-12-17)
+
+- First public VoxNote 1.0 Android release: dictation (app + custom VoxNote
+  keyboard), meeting recorder, notes, history, call recording/notes,
+  multi-select copy/share/export, excluded callers, PIN pairing (superseded
+  by pairing v3 in vc2).
