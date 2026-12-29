@@ -128,6 +128,28 @@ def test_all_fallbacks_seed_from_config_without_persisted_list():
     ]
 
 
+def test_all_fallbacks_sanitize_bare_config_fallback_without_persisted_key():
+    from types import SimpleNamespace
+
+    from src.main import Application
+
+    app = Application.__new__(Application)
+    app._load_persisted = lambda key, default="": default
+    app.config = SimpleNamespace(
+        model=SimpleNamespace(
+            api_endpoint=SimpleNamespace(
+                url="https://192.0.2.9",
+                port=9100,
+                fallback_urls=["100.64.0.5"],
+            )
+        )
+    )
+
+    assert app._all_api_endpoint_fallback_urls() == [
+        "https://100.64.0.5:9100"
+    ]
+
+
 def _app_for_endpoint_settings(*, active="parakeet"):
     from types import SimpleNamespace
     from unittest.mock import MagicMock

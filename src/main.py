@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List, Optional
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     import numpy as np
@@ -414,6 +415,45 @@ class _ErrorHighlightHandler(logging.Handler):
         except Exception:
             # logging.Handler.emit must never raise.  Swallow.
             return
+
+
+def _endpoint_host_of(url: str) -> str:
+    """Extract the lowercase host from an endpoint URL/IP (or bare host)."""
+    try:
+        raw = str(url or "").strip()
+        if not raw:
+            return ""
+        if "://" not in raw:
+            raw = "https://" + raw
+        hostname = urlsplit(raw).hostname
+        if hostname:
+            return hostname.strip().lower().rstrip(".")
+    except Exception:
+        pass
+    try:
+        text = str(url or "").strip()
+        if "://" in text:
+            text = text.split("://", 1)[1]
+        text = text.split("/", 1)[0]
+        if text.startswith("["):
+            end = text.find("]")
+            if end != -1:
+                return text[1:end].strip().lower().rstrip(".")
+        if ":" in text:
+            text = text.rsplit(":", 1)[0]
+        return text.strip().lower().rstrip(".")
+    except Exception:
+        return ""
+
+
+def _endpoint_scope(host: str, port: int) -> str:
+    """Canonical ``host:port`` key for learned-route scope matching."""
+    try:
+        port_value = int(port)
+    except (TypeError, ValueError):
+        port_value = port
+    host_text = str(host or "").strip().lower().strip("[]").rstrip(".")
+    return f"{host_text}:{port_value}"
 
 
 class Application:
@@ -4069,6 +4109,26 @@ class Application:
             )
             model_name = fallback
 
+        if model_name == "api_endpoint":
+            try:
+                persisted_primary = str(
+                    self._load_persisted(
+                        "api_endpoint_url",
+                        self.config.model.api_endpoint.url,
+                    )
+                ).strip()
+                if persisted_primary and not persisted_primary.lower().startswith(
+                    "https://"
+                ):
+                    self.logger.info(
+                        "Persisted API endpoint %s is not https://; refusing "
+                        "legacy HTTP primary. Re-pair via Connect to Host "
+                        "over https://.",
+                        persisted_primary,
+                    )
+            except Exception:
+                pass
+
         # Unload current model
         self.transcription.unload_model()
         self._model_is_loaded = False
@@ -4787,7 +4847,21 @@ class Application:
         if adapter.check_host_alive():
             # The host may have revoked remote output while connected.
             self._enforce_remote_output_permission()
+            try:
+                self._persist_learned_endpoint_urls()
+            except Exception:
+                self.logger.debug(
+                    "Failed to persist learned endpoint URLs from liveness probe",
+                    exc_info=True,
+                )
             return True
+        try:
+            self._persist_learned_endpoint_urls()
+        except Exception:
+            self.logger.debug(
+                "Failed to persist learned endpoint URLs from liveness probe",
+                exc_info=True,
+            )
         url = ""
         try:
             url = self._api_endpoint_kwargs().get("url", "")
@@ -6047,14 +6121,9 @@ class Application:
             )
             return
 
-        import json
-
-        self._persist("api_endpoint_url", used_host)
-        self._persist("api_endpoint_port", str(port_value))
-        self._persist("api_endpoint_urls", json.dumps(alternates_value))
-        self.config.model.api_endpoint.url = used_host
-        self.config.model.api_endpoint.port = port_value
-        self.config.model.api_endpoint.token = token
+        self._persist_paired_endpoint(
+            used_host, port_value, alternates_value, token
+        )
         self.logger.info(
             "Paired with host %s as '%s' (role=%s); %d alternate route(s) stored.",
             used_host,
@@ -6227,27 +6296,280 @@ class Application:
             return []
         return [u.strip() for u in items if isinstance(u, str) and u.strip()]
 
-    def _all_api_endpoint_fallback_urls(self) -> list[str]:
-        """Effective alternate routes.
+    def _effective_primary_endpoint(self) -> tuple[str, int]:
+        """Host + port of the effective primary (persisted wins over config)."""
+        cfg = getattr(
+            getattr(getattr(self, "config", None), "model", None),
+            "api_endpoint",
+            None,
+        )
+        cfg_url = str(getattr(cfg, "url", "") or "")
+        cfg_port = getattr(cfg, "port", 9000)
+        try:
+            url = self._load_persisted("api_endpoint_url", cfg_url)
+        except Exception:
+            url = cfg_url
+        try:
+            port_text = self._load_persisted("api_endpoint_port", str(cfg_port))
+        except Exception:
+            port_text = str(cfg_port)
+        try:
+            port = int(port_text)
+        except (TypeError, ValueError):
+            try:
+                port = int(cfg_port)
+            except (TypeError, ValueError):
+                port = 9000
+        return _endpoint_host_of(str(url or "")), port
 
-        A persisted list (written by the settings/pairing dialogs or learned
-        from /health) is authoritative, so removing an address in the UI
-        sticks. The config ``fallback_urls`` are the initial defaults for a
-        fresh/headless install with no persisted list yet.
+    def _update_learned_endpoint_scope(
+        self,
+        new_primary_url: str,
+        new_user_urls: list[str],
+        new_port: int | None = None,
+    ) -> None:
+        """Invalidate/learn-suppress old-scope learned routes on primary edits.
+
+        Learned routes only belong to the primary ``host:port`` they were
+        discovered for. When the primary stays on the same scope but the
+        user edits alternates, any learned host the user removed is
+        suppressed so a later /health probe cannot silently re-add it.
+        Changing host or port clears learned + suppression because they
+        belonged to a different endpoint.
         """
-        persisted_raw = self._load_persisted(
-            "api_endpoint_urls", ""
-        ).strip()
-        if persisted_raw:
-            return self._load_api_endpoint_fallback_urls()
-        return [
-            str(url).strip()
-            for url in (
-                getattr(self.config.model.api_endpoint, "fallback_urls", None)
-                or []
+        import json
+
+        try:
+            old_host, old_port = self._effective_primary_endpoint()
+            if new_port is None:
+                new_port = old_port
+            old_scope = _endpoint_scope(old_host, old_port)
+            new_primary_host = _endpoint_host_of(new_primary_url)
+            new_scope = _endpoint_scope(new_primary_host, new_port)
+
+            old_learned: list[str] = []
+            stored_learned_scope = self._load_persisted(
+                "api_endpoint_learned_host", ""
+            ).strip()
+            if stored_learned_scope == old_scope:
+                raw_learned = self._load_persisted(
+                    "api_endpoint_learned_urls", ""
+                )
+                try:
+                    parsed = json.loads(raw_learned) if raw_learned else []
+                except Exception:
+                    parsed = []
+                if isinstance(parsed, list):
+                    old_learned = [
+                        str(item)
+                        for item in parsed
+                        if isinstance(item, str) and str(item).strip()
+                    ]
+
+            old_suppressed: list[str] = []
+            stored_suppressed_scope = self._load_persisted(
+                "api_endpoint_learned_suppressed_scope", ""
+            ).strip()
+            if stored_suppressed_scope == old_scope:
+                raw_suppressed = self._load_persisted(
+                    "api_endpoint_learned_suppressed", ""
+                )
+                try:
+                    parsed = json.loads(raw_suppressed) if raw_suppressed else []
+                except Exception:
+                    parsed = []
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        host = _endpoint_host_of(str(item)) or str(item).strip().lower()
+                        if host:
+                            old_suppressed.append(host)
+
+            if new_scope == old_scope:
+                new_user_hosts = {
+                    _endpoint_host_of(u)
+                    for u in (new_user_urls or [])
+                    if str(u or "").strip()
+                }
+                new_suppressed = list(old_suppressed)
+                for old_url in old_learned:
+                    host = _endpoint_host_of(old_url)
+                    if (
+                        host
+                        and host not in new_user_hosts
+                        and host not in new_suppressed
+                    ):
+                        new_suppressed.append(host)
+            else:
+                new_suppressed = []
+
+            self._persist("api_endpoint_learned_urls", "[]")
+            self._persist("api_endpoint_learned_host", "")
+            self._persist(
+                "api_endpoint_learned_suppressed", json.dumps(new_suppressed)
             )
-            if str(url).strip()
-        ]
+            self._persist("api_endpoint_learned_suppressed_scope", new_scope)
+        except Exception:
+            self.logger.debug(
+                "Failed to update learned endpoint scope", exc_info=True
+            )
+
+    def _persist_paired_endpoint(
+        self,
+        used_host: str,
+        port_value: int,
+        alternates_value: list[str],
+        token: str,
+    ) -> None:
+        """Persist a newly paired host (clearing stale learned routes)."""
+        import json
+
+        self._update_learned_endpoint_scope(
+            used_host, alternates_value, port_value
+        )
+        self._persist("api_endpoint_url", used_host)
+        self._persist("api_endpoint_port", str(port_value))
+        self._persist("api_endpoint_urls", json.dumps(alternates_value))
+        self.config.model.api_endpoint.url = used_host
+        self.config.model.api_endpoint.port = port_value
+        self.config.model.api_endpoint.token = token
+
+    def _all_api_endpoint_fallback_urls(self) -> list[str]:
+        """Effective alternate routes (user alternates, then learned Tailscale).
+
+        A persisted user list (written by the settings/pairing dialogs) is
+        authoritative, so removing an address in the UI sticks. The config
+        ``fallback_urls`` are the initial defaults for a fresh/headless
+        install with no persisted list yet. Learned Tailscale routes live in
+        separate keys scoped to the primary ``host:port`` so they can never
+        outlive a re-pair or pollute a different host's route list.
+        """
+        import json
+
+        cfg = getattr(
+            getattr(getattr(self, "config", None), "model", None),
+            "api_endpoint",
+            None,
+        )
+        cfg_url = str(getattr(cfg, "url", "") or "")
+        _, port = self._effective_primary_endpoint()
+
+        raw_primary = self._load_persisted("api_endpoint_url", cfg_url)
+        if not str(raw_primary or "").strip():
+            raw_primary = cfg_url
+        primary_url = ""
+        if str(raw_primary or "").strip():
+            try:
+                primary_url = normalize_https_base_url(raw_primary, port)
+            except Exception:
+                primary_url = ""
+        primary_host = _endpoint_host_of(
+            primary_url or str(raw_primary or "")
+        )
+        scope = _endpoint_scope(primary_host, port)
+
+        persisted_raw = self._load_persisted("api_endpoint_urls", "").strip()
+        stored_valid = False
+        stored_list: list[str] = []
+        if persisted_raw:
+            try:
+                parsed = json.loads(persisted_raw)
+            except Exception:
+                parsed = None
+            if isinstance(parsed, list):
+                stored_valid = True
+                stored_list = [
+                    str(item).strip()
+                    for item in parsed
+                    if isinstance(item, str) and str(item).strip()
+                ]
+            base_tokens = stored_list
+        else:
+            base_tokens = [
+                str(url).strip()
+                for url in (
+                    getattr(cfg, "fallback_urls", None) or []
+                )
+                if str(url).strip()
+            ]
+
+        cleaned_base = api_endpoint.sanitize_fallback_urls(
+            base_tokens, port, primary_url
+        )
+        if persisted_raw and (
+            not stored_valid
+            or json.dumps(cleaned_base) != json.dumps(stored_list)
+        ):
+            self._persist("api_endpoint_urls", json.dumps(cleaned_base))
+
+        # Learned routes only apply to the exact primary host:port scope
+        # they were discovered for.
+        try:
+            learned_scope = self._load_persisted(
+                "api_endpoint_learned_host", ""
+            ).strip()
+            if learned_scope == scope:
+                raw_learned = self._load_persisted(
+                    "api_endpoint_learned_urls", ""
+                )
+                try:
+                    learned_parsed = (
+                        json.loads(raw_learned) if raw_learned else []
+                    )
+                except Exception:
+                    learned_parsed = []
+                learned_tokens = (
+                    [
+                        str(item).strip()
+                        for item in learned_parsed
+                        if isinstance(item, str) and str(item).strip()
+                    ]
+                    if isinstance(learned_parsed, list)
+                    else []
+                )
+                cleaned_learned = api_endpoint.sanitize_fallback_urls(
+                    learned_tokens, port, primary_url
+                )
+                suppressed_hosts: set[str] = set()
+                suppressed_scope = self._load_persisted(
+                    "api_endpoint_learned_suppressed_scope", ""
+                ).strip()
+                if suppressed_scope == scope:
+                    raw_suppressed = self._load_persisted(
+                        "api_endpoint_learned_suppressed", ""
+                    )
+                    try:
+                        suppressed_parsed = (
+                            json.loads(raw_suppressed) if raw_suppressed else []
+                        )
+                    except Exception:
+                        suppressed_parsed = []
+                    if isinstance(suppressed_parsed, list):
+                        for item in suppressed_parsed:
+                            host = (
+                                _endpoint_host_of(str(item))
+                                or str(item).strip().lower()
+                            )
+                            if host:
+                                suppressed_hosts.add(host)
+                seen_hosts = {
+                    _endpoint_host_of(url) for url in cleaned_base
+                }
+                for url in cleaned_learned:
+                    host = _endpoint_host_of(url)
+                    if (
+                        not host
+                        or host == primary_host
+                        or host in seen_hosts
+                        or host in suppressed_hosts
+                    ):
+                        continue
+                    cleaned_base.append(url)
+                    seen_hosts.add(host)
+        except Exception:
+            self.logger.debug(
+                "Failed to merge learned endpoint URLs", exc_info=True
+            )
+        return cleaned_base
 
     def _get_api_endpoint_settings_values(self) -> tuple[str, int, list[str]]:
         """Current primary/port/fallbacks for the settings dialog."""
@@ -6304,6 +6626,11 @@ class Application:
             exclude=url_text,
         )
 
+        # Update learned route scope BEFORE persisting the new primary so
+        # the helper still sees the old effective primary/port.
+        self._update_learned_endpoint_scope(
+            url_text, normalized_fallbacks, port_value
+        )
         self.config.model.api_endpoint.url = url_text
         self.config.model.api_endpoint.port = port_value
         self._persist("api_endpoint_url", url_text)
@@ -6335,50 +6662,84 @@ class Application:
         return url_text, port_value, normalized_fallbacks
 
     def _persist_learned_endpoint_urls(self) -> None:
-        """Union host-advertised addresses into the fallback list."""
-        import json
+        """Persist host-advertised Tailscale routes in their own scoped keys.
 
-        def _host_of(url: str) -> str:
-            try:
-                if "://" in url:
-                    host_part = url.split("://", 1)[1].split("/", 1)[0]
-                    return host_part.rsplit(":", 1)[0].lower()
-            except Exception:
-                pass
-            return url.strip().lower()
+        Advertised LAN addresses are ignored (only Tailscale CGNAT
+        100.64.0.0/10 routes are learned). Routes the user removed in the
+        settings UI stay suppressed for the same primary scope, and the
+        primary host itself is never learned as a fallback.
+        """
+        import json
 
         try:
             adapter = getattr(self.transcription, "_adapter", None)
-            learned = list(getattr(adapter, "advertised_base_urls", None) or [])
-            if not learned:
-                return
-            primary_host = _host_of(
-                self._load_persisted("api_endpoint_url", "")
+            advertised = list(
+                getattr(adapter, "advertised_base_urls", None) or []
             )
-            merged = self._all_api_endpoint_fallback_urls()
-            merged_hosts = {_host_of(u) for u in merged}
-            changed = False
-            for url in learned:
-                candidate = url.strip().rstrip("/")
-                if not candidate:
+            if not advertised:
+                return
+            primary_host, primary_port = self._effective_primary_endpoint()
+            scope = _endpoint_scope(primary_host, primary_port)
+
+            suppressed_hosts: set[str] = set()
+            suppressed_scope = self._load_persisted(
+                "api_endpoint_learned_suppressed_scope", ""
+            ).strip()
+            if suppressed_scope == scope:
+                raw_suppressed = self._load_persisted(
+                    "api_endpoint_learned_suppressed", ""
+                )
+                try:
+                    suppressed_parsed = (
+                        json.loads(raw_suppressed) if raw_suppressed else []
+                    )
+                except Exception:
+                    suppressed_parsed = []
+                if isinstance(suppressed_parsed, list):
+                    for item in suppressed_parsed:
+                        host = (
+                            _endpoint_host_of(str(item))
+                            or str(item).strip().lower()
+                        )
+                        if host:
+                            suppressed_hosts.add(host)
+
+            learned: list[str] = []
+            seen_hosts: set[str] = set()
+            for raw_url in advertised:
+                if not isinstance(raw_url, str) or not raw_url.strip():
+                    continue
+                candidate_host = _endpoint_host_of(raw_url)
+                if not api_endpoint._is_tailscale_ip(candidate_host):
                     continue
                 try:
-                    candidate = require_https_url(candidate)
-                except ValueError:
+                    normalized = normalize_https_base_url(
+                        raw_url.strip(), primary_port
+                    )
+                except HostPinError:
                     continue
-                host = _host_of(candidate)
-                if host == primary_host or host in merged_hosts:
+                host = _endpoint_host_of(normalized)
+                if (
+                    not host
+                    or host == primary_host
+                    or host in suppressed_hosts
+                    or host in seen_hosts
+                ):
                     continue
-                merged.append(candidate)
-                merged_hosts.add(host)
-                changed = True
-            if changed:
-                self._persist("api_endpoint_urls", json.dumps(merged))
-                self.logger.info(
-                    "Learned %d alternate host route(s): %s",
-                    len(merged),
-                    ", ".join(merged),
-                )
+                seen_hosts.add(host)
+                learned.append(normalized)
+
+            if not learned:
+                return
+            self._persist(
+                "api_endpoint_learned_urls", json.dumps(learned)
+            )
+            self._persist("api_endpoint_learned_host", scope)
+            self.logger.info(
+                "Learned %d Tailscale host route(s): %s",
+                len(learned),
+                ", ".join(learned),
+            )
         except Exception:
             self.logger.debug(
                 "Failed to persist learned endpoint URLs", exc_info=True

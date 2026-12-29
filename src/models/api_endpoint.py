@@ -4,6 +4,7 @@ This adapter lets a low-power client machine use a SpeechRecognitionSystem
 host running the FastAPI API instead of loading an ASR model locally.
 """
 
+import ipaddress
 import io
 import json
 import logging
@@ -14,7 +15,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -59,6 +61,152 @@ class APIEndpointError(RuntimeError):
 def _normalize_base_url(url: str, port: int) -> str:
     """Normalize an endpoint base URL: HTTPS default, reject non-HTTPS."""
     return normalize_https_base_url(url, port)
+
+
+_TAILSCALE_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_PRIVATE_172_NETWORK = ipaddress.ip_network("172.16.0.0/12")
+
+
+def _canonical_host(host: str) -> str:
+    """Normalize a hostname for validation: lowercase, no dots/brackets."""
+    try:
+        value = str(host or "").strip().lower().rstrip(". ").strip()
+        if value.startswith("[") and value.endswith("]"):
+            value = value[1:-1].strip()
+        return value
+    except Exception:
+        return ""
+
+
+def _is_numeric_like_label(label: str) -> bool:
+    if not label:
+        return False
+    if label.isdigit():
+        return True
+    lowered = label.lower()
+    if lowered.startswith("0x") and len(lowered) > 2:
+        try:
+            int(lowered, 16)
+            return all(ch in "0123456789abcdef" for ch in lowered[2:])
+        except ValueError:
+            return False
+    # Octal-looking labels (leading zero + digits) are already caught by
+    # isdigit(); keep explicit check for clarity.
+    if lowered.startswith("0") and all(ch in "01234567" for ch in lowered):
+        return True
+    return False
+
+
+def _is_disallowed_ip(ip: Any) -> bool:
+    try:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return _is_disallowed_ip(ip.ipv4_mapped)
+        if (
+            ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            return True
+        if isinstance(ip, ipaddress.IPv4Address) and ip in _PRIVATE_172_NETWORK:
+            return True
+        return False
+    except Exception:
+        return True
+
+
+def is_valid_fallback_url(url: str) -> bool:
+    """True when ``url`` is a safe failover target (never loopback/link-local).
+
+    Accepts a full URL or a bare host/IP; non-HTTPS URLs are rejected. Never
+    raises: a malformed value simply returns False.
+    """
+    try:
+        raw = str(url or "").strip()
+        if not raw:
+            return False
+        if "://" not in raw:
+            raw = "https://" + raw
+        parts = urlsplit(raw)
+        if parts.scheme.lower() != "https":
+            return False
+        host = _canonical_host(parts.hostname or "")
+        if not host:
+            return False
+        if host == "localhost" or host.endswith(".localhost"):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None:
+            return not _is_disallowed_ip(ip)
+        labels = [label for label in host.split(".") if label]
+        if labels and all(_is_numeric_like_label(label) for label in labels):
+            # Shorthand/integer/hex/octal IPv4 spellings (127.1,
+            # 2130706433, 0x7f.1, 0177.0.0.1) must never be treated as
+            # ordinary MagicDNS-style hostnames.
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _is_tailscale_ip(ip: str) -> bool:
+    """True for Tailscale CGNAT IPv4 addresses (100.64.0.0/10)."""
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+        return isinstance(addr, ipaddress.IPv4Address) and addr in _TAILSCALE_NETWORK
+    except Exception:
+        return False
+
+
+def _url_host(url: str) -> str:
+    try:
+        parts = urlsplit(str(url or "").strip())
+        return _canonical_host(parts.hostname or "")
+    except Exception:
+        return ""
+
+
+def sanitize_fallback_urls(
+    values: Iterable[str], port: int, primary_url: str
+) -> list[str]:
+    """Normalize, validate, deduplicate and filter alternate endpoint routes.
+
+    Never raises: bad tokens (non-HTTPS, loopback/link-local/localhost or
+    shorthand IPs) are silently skipped, as is the primary URL itself.
+    """
+    result: list[str] = []
+    try:
+        normalized_primary = ""
+        if str(primary_url or "").strip():
+            try:
+                normalized_primary = _normalize_base_url(primary_url, port)
+            except Exception:
+                normalized_primary = ""
+        if isinstance(values, str):
+            iterable: Iterable[Any] = [values]
+        else:
+            iterable = values or []
+        for raw in iterable:
+            try:
+                token = str(raw or "").strip()
+                if not token:
+                    continue
+                normalized = _normalize_base_url(token, port)
+                if not normalized or not is_valid_fallback_url(normalized):
+                    continue
+                if normalized_primary and normalized == normalized_primary:
+                    continue
+                if normalized not in result:
+                    result.append(normalized)
+            except Exception:
+                continue
+    except Exception:
+        return []
+    return result
 
 
 def parse_endpoint_urls(
@@ -176,15 +324,24 @@ class APIEndpointAdapter(BaseModelAdapter):
         raw_fallbacks = kwargs.get("fallback_urls") or []
         if isinstance(raw_fallbacks, str):
             raw_fallbacks = [u for u in raw_fallbacks.split(",")]
-        self._fallback_urls = []
+        self._fallback_urls = sanitize_fallback_urls(
+            raw_fallbacks, port, self._base_url
+        )
+        excluded_primary = self._base_url
         for fallback in raw_fallbacks:
-            try:
-                normalized = _normalize_base_url(str(fallback or ""), port)
-            except HostPinError as exc:
-                raise APIEndpointError(str(exc)) from exc
-            if normalized and normalized != self._base_url \
-                    and normalized not in self._fallback_urls:
-                self._fallback_urls.append(normalized)
+            token = str(fallback or "").strip()
+            candidate = ""
+            if token:
+                try:
+                    candidate = _normalize_base_url(token, port)
+                except Exception:
+                    candidate = ""
+            if (
+                not candidate
+                or not is_valid_fallback_url(candidate)
+                or candidate == excluded_primary
+            ):
+                logger.warning("Ignoring invalid fallback route: %r", fallback)
 
         # Reset the host-status probes; previously-true values must
         # not leak across load() calls (e.g. model switch).
@@ -193,95 +350,129 @@ class APIEndpointAdapter(BaseModelAdapter):
         self._advertised_urls = []
         self._remote_output_allowed = False
 
-        # Retry health check with exponential backoff so a host that
-        # comes online shortly after the client survives without error.
-        # The probe distinguishes three states:
+        # Deterministic failover scan: try the entered primary first,
+        # then user alternates, then learned (Tailscale-only) routes.
+        # Each candidate is probed once per round with no sleeps so a
+        # dead route can never stall the scan; the host stay-alive retry
+        # sleeps only apply to re-probing the primary when nothing else
+        # is reachable. The probe distinguishes three states:
         #   - host up + model ready    -> adapter ready
         #   - host up + model loading  -> adapter refuses, set loading flag
         #   - host down                -> adapter refuses, raise RuntimeError
+        primary_url = self._base_url
+        candidates = [primary_url, *self._fallback_urls]
         last_exc: Optional[Exception] = None
-        loading_candidate: Optional[str] = None
-        # A dead/DNS-blackholed candidate must not hold the whole load
-        # thread (and therefore the retry that would recover) forever.
-        scan_deadline = time.monotonic() + 90.0
-        for base_url in [self._base_url, *self._fallback_urls]:
-            if time.monotonic() >= scan_deadline:
-                logger.info(
-                    "API endpoint scan budget exhausted after %.0fs; "
-                    "will retry",
-                    90.0,
+        loading_candidates: list[str] = []
+
+        def _probe(candidate: str) -> bool:
+            """Probe one candidate. True = ready, False = still loading."""
+            self._base_url = candidate
+            logger.info("Probing API endpoint: %s", candidate)
+            payload = self._probe_health(PROBE_TIMEOUT_SECONDS)
+            self._learn_advertised_addresses(payload, port)
+            if isinstance(payload, dict):
+                self._remote_output_allowed = bool(
+                    payload.get("remote_output_allowed")
                 )
-                break
-            self._base_url = base_url
-            logger.info("Probing API endpoint: %s", base_url)
-            for attempt in range(3):
-                if time.monotonic() >= scan_deadline:
-                    break
+            if not isinstance(payload, dict):
+                raise RuntimeError("invalid /health response")
+            host_model_loaded = bool(payload.get("model_loaded")) and bool(
+                payload.get("model_ready", True)
+            )
+            if host_model_loaded:
+                self._preview_supported = payload.get("preview_supported") is True
+                self._host_model_loaded = True
+                self._host_model_loading = False
+                self._loaded = True
+                logger.info(
+                    "API endpoint model ready at %s (host model loaded)",
+                    self._base_url,
+                )
+                return True
+            # Host is reachable but its model is still loading.
+            # Stay ``_loaded=False`` so transcribe refuses to send
+            # audio (the host would return HTTP 500 from /asr if we
+            # did). Remember it and keep scanning the remaining
+            # candidates: a *ready* host elsewhere beats a
+            # merely-reachable one.
+            #
+            # INFO (not WARNING): the user explicitly does not want
+            # this transient state surfaced as a warning or error;
+            # the client tray already shows an amber loading color
+            # for it. Logging it as WARNING also triggered the
+            # ``_ErrorHighlightHandler`` that flipped the tray red,
+            # which contradicted the amber loading state.
+            logger.info(
+                "Host %s reachable but its model is still loading; "
+                "main.py will retry every 15s",
+                self._base_url,
+            )
+            return False
+
+        # Round 1: primary, then alternates/learned, one probe each.
+        for candidate in candidates:
+            try:
+                if _probe(candidate):
+                    return
+                if candidate not in loading_candidates:
+                    loading_candidates.append(candidate)
+            except APIEndpointError:
+                # Missing/invalid pin or changed host identity: fail
+                # closed immediately, never retry or fall back.
+                self._base_url = primary_url
+                raise
+            except Exception as exc:
+                last_exc = exc
+
+        # Round 2 (only if a reachable candidate reported loading):
+        # re-probe each loading candidate once, in order.
+        if loading_candidates:
+            still_loading: list[str] = []
+            for candidate in loading_candidates:
                 try:
-                    payload = self._probe_health(PROBE_TIMEOUT_SECONDS)
-                    self._learn_advertised_addresses(payload, port)
-                    if isinstance(payload, dict):
-                        self._remote_output_allowed = bool(
-                            payload.get("remote_output_allowed")
-                        )
-                    if not isinstance(payload, dict):
-                        raise RuntimeError("invalid /health response")
-                    host_model_loaded = bool(payload.get("model_loaded")) and bool(
-                        payload.get("model_ready", True)
-                    )
-                    if host_model_loaded:
-                        self._preview_supported = payload.get("preview_supported") is True
-                        self._host_model_loaded = True
-                        self._host_model_loading = False
-                        self._loaded = True
-                        logger.info(
-                            "API endpoint model ready at %s (host model loaded)",
-                            self._base_url,
-                        )
+                    if _probe(candidate):
                         return
-                    # Host is reachable but its model is still loading.
-                    # Stay ``_loaded=False`` so transcribe refuses to send
-                    # audio (the host would return HTTP 500 from /asr if we
-                    # did). Remember it and keep scanning the remaining
-                    # candidates: a *ready* host elsewhere beats a
-                    # merely-reachable one.
-                    if loading_candidate is None:
-                        loading_candidate = base_url
-                    # INFO (not WARNING): the user explicitly does not want
-                    # this transient state surfaced as a warning or error;
-                    # the client tray already shows an amber loading color
-                    # for it. Logging it as WARNING also triggered the
-                    # ``_ErrorHighlightHandler`` that flipped the tray red,
-                    # which contradicted the amber loading state.
-                    logger.info(
-                        "Host %s reachable but its model is still loading; "
-                        "main.py will retry every 15s",
-                        self._base_url,
-                    )
-                    break
+                    if candidate not in still_loading:
+                        still_loading.append(candidate)
                 except APIEndpointError:
-                    # Missing/invalid pin or changed host identity: fail
-                    # closed immediately, never retry or fall back.
+                    self._base_url = primary_url
                     raise
                 except Exception as exc:
                     last_exc = exc
-                    if attempt < 2:
-                        delay = (2 ** attempt) * 2  # 2s, 4s
-                        logger.info(
-                            "Waiting %ds to retry %s (attempt %d/3)...",
-                            delay, self._base_url, attempt + 1,
-                        )
-                        time.sleep(delay)
+            if still_loading:
+                # Every reachable host is still warming up its model.
+                # Surface the amber waiting state (not an error) and let
+                # main.py's 15s retry cycle drive recovery.
+                chosen = still_loading[0]
+                self._base_url = chosen
+                self._host_model_loading = True
+                self._host_model_loaded = False
+                self._loaded = False
+                raise RuntimeError(
+                    f"Host {chosen} reachable but its model "
+                    f"is still loading; will retry"
+                )
 
-        if loading_candidate is not None:
-            # Every reachable host is still warming up its model. Surface
-            # the amber waiting state (not an error) and let main.py's
-            # 15s retry cycle drive recovery.
-            self._base_url = loading_candidate
+        # No reachable candidate left: give the primary two more chances
+        # with explicit backoff (2s then 4s) before reporting failure.
+        for delay in (2, 4):
+            time.sleep(delay)
+            try:
+                ready = _probe(primary_url)
+            except APIEndpointError:
+                self._base_url = primary_url
+                raise
+            except Exception as exc:
+                last_exc = exc
+                continue
+            if ready:
+                return
+            self._base_url = primary_url
             self._host_model_loading = True
+            self._host_model_loaded = False
             self._loaded = False
             raise RuntimeError(
-                f"Host {loading_candidate} reachable but its model "
+                f"Host {primary_url} reachable but its model "
                 f"is still loading; will retry"
             )
 
@@ -295,26 +486,35 @@ class APIEndpointAdapter(BaseModelAdapter):
         # ``loading`` state or the slow ``client_connecting`` pulse for
         # this case; logging it as WARNING would flip the tray red via
         # the _ErrorHighlightHandler, contradicting the calm state.
-        logger.info(
-            "API endpoint %s not reachable after 3 attempts; "
-            "main.py will retry every 15s",
-            self._base_url,
-        )
+        self._base_url = primary_url
+        self._host_model_loading = False
+        self._host_model_loaded = False
         self._loaded = False
+        logger.info(
+            "API endpoint %s not reachable after probing %s",
+            primary_url,
+            ", ".join(candidates),
+        )
         if last_exc is not None:
             raise RuntimeError(
-                f"API endpoint is not reachable: {self._base_url}"
+                f"API endpoint is not reachable: {primary_url}"
             ) from last_exc
+        raise RuntimeError(
+            f"API endpoint is not reachable: {primary_url}"
+        )
 
     def _learn_advertised_addresses(
         self, payload: Any, port: int
     ) -> None:
-        """Collect the host's self-reported interface addresses.
+        """Collect the host's self-reported Tailscale addresses.
 
         ``/health`` may carry ``addresses: [ip, ...]`` (LAN, Tailscale,
-        WireGuard). Stored as full base URLs on ``advertised_base_urls``
-        so the app can persist them as future failover candidates.
-        Never raises; a missing/odd field just yields nothing.
+        WireGuard). Only Tailscale CGNAT addresses (100.64.0.0/10) are
+        learned, stored as full base URLs on ``advertised_base_urls`` so
+        the app can persist them as future failover candidates. The
+        current base URL is included if advertised (the app decides
+        whether it is a user alternate or a learned route). Never raises;
+        a missing/odd field just yields nothing.
         """
         try:
             if not isinstance(payload, dict):
@@ -328,7 +528,10 @@ class APIEndpointAdapter(BaseModelAdapter):
                 except HostPinError:
                     # Never learn a non-HTTPS route from /health.
                     continue
-                if url != self._base_url and url not in learned:
+                host = _url_host(url)
+                if not _is_tailscale_ip(host):
+                    continue
+                if url not in learned:
                     learned.append(url)
             self._advertised_urls = learned
         except Exception:

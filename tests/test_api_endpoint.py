@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import ssl
 import threading
 import time
@@ -319,14 +320,16 @@ def test_unload_clears_host_state_flags():
 
 
 def test_load_eventually_succeeds_after_model_becomes_ready(monkeypatch):
-    """Simulate the retry path: first call sees model_loaded=false,
-    a later call sees model_loaded=true. The adapter should end up
-    ready with the loading flag cleared."""
+    """Simulate the retry path: first load sees model_loaded=false on
+    every probe, the next load sees model_loaded=true. The adapter should
+    end up ready with the loading flag cleared."""
     adapter = _new_adapter()
-    responses = iter(
-        [_health_response(model_loaded=False), _health_response(model_loaded=True)]
+    state = {"ready": False}
+    monkeypatch.setattr(
+        adapter,
+        "_request_json",
+        lambda *a, **kw: _health_response(model_loaded=state["ready"]),
     )
-    monkeypatch.setattr(adapter, "_request_json", lambda *a, **kw: next(responses))
 
     import pytest
     with pytest.raises(RuntimeError, match="still loading"):
@@ -334,6 +337,7 @@ def test_load_eventually_succeeds_after_model_becomes_ready(monkeypatch):
     assert adapter.is_host_model_loading is True
     assert adapter.is_loaded is False
 
+    state["ready"] = True
     adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
     assert adapter.is_loaded is True
     assert adapter.is_host_model_loading is False
@@ -570,7 +574,7 @@ class TestEndpointFallbackPersistence:
         app = self._app({})
         assert app._api_endpoint_kwargs()["fallback_urls"] == []
 
-    def test_learned_urls_merged_and_persisted(self):
+    def test_learned_urls_persisted_separately_and_tailscale_only(self):
         import json
 
         app = self._app(
@@ -580,14 +584,24 @@ class TestEndpointFallbackPersistence:
             }
         )
         app.transcription._adapter.advertised_base_urls = [
-            "https://100.64.0.1:9000",  # duplicate: kept once
-            "https://10.0.0.5:9000",  # new: appended
+            "https://10.0.0.5:9000",  # LAN: ignored (Tailscale only)
+            "https://100.64.0.2:9000",  # new Tailscale route
+            "https://100.64.0.2:9000",  # duplicate: kept once
             "https://192.0.2.9:9000",  # primary host: skipped
         ]
         app._persist_learned_endpoint_urls()
+        # User alternates are untouched; learned routes live in their own
+        # scoped keys.
         assert json.loads(app._store["api_endpoint_urls"]) == [
+            "https://100.64.0.1:9000"
+        ]
+        assert json.loads(app._store["api_endpoint_learned_urls"]) == [
+            "https://100.64.0.2:9000"
+        ]
+        assert app._store["api_endpoint_learned_host"] == "192.0.2.9:9000"
+        assert app._all_api_endpoint_fallback_urls() == [
             "https://100.64.0.1:9000",
-            "https://10.0.0.5:9000",
+            "https://100.64.0.2:9000",
         ]
 
 # ---------------------------------------------------------------------
@@ -663,17 +677,29 @@ def test_load_rejects_persisted_http_url_fail_closed(monkeypatch):
     adapter._request_json.assert_not_called()
 
 
-def test_load_rejects_http_fallback_url_fail_closed(monkeypatch):
+def test_load_drops_http_fallback_with_warning_and_uses_primary(
+    monkeypatch, caplog
+):
     adapter = _new_adapter()
-    monkeypatch.setattr(adapter, "_request_json", MagicMock())
-    with pytest.raises(api_endpoint.APIEndpointError, match="https"):
+    request = MagicMock(
+        return_value=_health_response(model_loaded=True)
+    )
+    monkeypatch.setattr(adapter, "_request_json", request)
+    with caplog.at_level(logging.WARNING, logger="src.models.api_endpoint"):
         adapter.load(
             url="https://host",
             port=9000,
             pinned_cert_pem=TEST_CERT_PEM,
             fallback_urls=["http://other:9000"],
         )
-    adapter._request_json.assert_not_called()
+    assert adapter.is_loaded is True
+    assert adapter._fallback_urls == []
+    assert adapter._base_url == "https://host:9000"
+    assert any(
+        "Ignoring invalid fallback route" in record.getMessage()
+        for record in caplog.records
+    )
+    request.assert_called_once()
 
 
 def test_certificate_verification_failure_reports_identity_changed():

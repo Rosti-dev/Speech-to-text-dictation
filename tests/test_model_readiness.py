@@ -152,16 +152,21 @@ def test_remote_load_failure_preserves_host_warmup_state_and_can_retry(model_env
         "pinned_cert_pem": generate_host_identity().cert_pem,
     }
     adapter = APIEndpointAdapter()
-    responses = iter([
-        {"model_loaded": False, "model_ready": False},
-        {"model_loaded": True, "model_ready": True},
-    ])
-    monkeypatch.setattr(adapter, "_request_json", lambda *a, **kw: next(responses))
+    state = {"ready": False}
+
+    def _health(*_a, **_kw):
+        return {
+            "model_loaded": state["ready"],
+            "model_ready": state["ready"],
+        }
+
+    monkeypatch.setattr(adapter, "_request_json", _health)
     monkeypatch.setattr(service_module, "get_adapter", lambda name: adapter)
     with pytest.raises(RuntimeError, match="still loading"):
         service.load_model()
     assert service._adapter is adapter and not service.is_model_loaded
     assert adapter.is_host_model_loading
+    state["ready"] = True
     service.load_model()
     assert service.is_model_loaded and not adapter.is_host_model_loading
 
