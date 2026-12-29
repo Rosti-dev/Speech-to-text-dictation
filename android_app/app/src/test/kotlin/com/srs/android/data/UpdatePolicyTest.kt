@@ -938,6 +938,116 @@ class UpdatePolicyTest {
         )
     }
 
+    @Test
+    fun replacedAssetUnderSameV10TagOffersUpdate() {
+        // Rolling release model: the tag stays v1.0 and only the APK asset is
+        // replaced when a new build is published.
+        val oldAsset = asset(
+            name = "VoxNote-1.0-vc9.apk",
+            size = 4_371_678L,
+            digest = "sha256:" + "11".repeat(32),
+            updatedAt = "2026-12-29T10:00:00Z",
+        )
+        val newAsset = asset(
+            name = "VoxNote-1.0-vc10.apk",
+            size = 4_400_000L,
+            digest = "sha256:" + "22".repeat(32),
+            updatedAt = "2026-12-30T10:00:00Z",
+        )
+        val oldSel = UpdatePolicy.selectRelease(
+            listOf(release(tag = "v1.0", assets = listOf(oldAsset)))
+        )!!
+        val newSel = UpdatePolicy.selectRelease(
+            listOf(release(tag = "v1.0", assets = listOf(newAsset)))
+        )!!
+        assertEquals("v1.0", newSel.tag)
+        assertEquals(newAsset, newSel.asset)
+
+        // vc9 installed from the old asset: up to date while the release is old.
+        assertEquals(
+            UpdatePolicy.Availability.UP_TO_DATE,
+            UpdatePolicy.decideAvailability(
+                installedSha256 = "11".repeat(32),
+                lastSeenFingerprint = oldSel.assetFingerprint,
+                lastSeenVersionCode = 9L,
+                installedVersionCode = 9L,
+                selected = oldSel,
+            ),
+        )
+        // Same tag, replaced asset: the new build is offered.
+        assertEquals(
+            UpdatePolicy.Availability.AVAILABLE,
+            UpdatePolicy.decideAvailability(
+                installedSha256 = "11".repeat(32),
+                lastSeenFingerprint = oldSel.assetFingerprint,
+                lastSeenVersionCode = 9L,
+                installedVersionCode = 9L,
+                selected = newSel,
+            ),
+        )
+        // If the release briefly lists both assets, the higher -vc<N> wins.
+        val both = UpdatePolicy.selectRelease(
+            listOf(release(tag = "v1.0", assets = listOf(oldAsset, newAsset)))
+        )!!
+        assertEquals(newAsset, both.asset)
+        assertEquals(
+            UpdatePolicy.Availability.AVAILABLE,
+            UpdatePolicy.decideAvailability(
+                installedSha256 = "11".repeat(32),
+                lastSeenFingerprint = oldSel.assetFingerprint,
+                lastSeenVersionCode = 9L,
+                installedVersionCode = 9L,
+                selected = both,
+            ),
+        )
+        // Installed vc10: the same release now reads as up to date.
+        assertEquals(
+            UpdatePolicy.Availability.UP_TO_DATE,
+            UpdatePolicy.decideAvailability(
+                installedSha256 = "22".repeat(32),
+                lastSeenFingerprint = newSel.assetFingerprint,
+                lastSeenVersionCode = 10L,
+                installedVersionCode = 10L,
+                selected = newSel,
+            ),
+        )
+    }
+
+    @Test
+    fun replacedLegacyNamedAssetUnderSameTagOffersUpdate() {
+        // Legacy unversioned name re-uploaded under v1.0 (delete old, upload
+        // new with the same file name): the digest or fingerprint changes.
+        val newAsset = asset(
+            name = "VoxNote-1.0.apk",
+            size = 4_400_000L,
+            digest = "sha256:" + "33".repeat(32),
+            updatedAt = "2026-12-30T10:00:00Z",
+        )
+        val newSel = UpdatePolicy.selectRelease(
+            listOf(release(tag = "v1.0", assets = listOf(newAsset)))
+        )!!
+        assertEquals(
+            UpdatePolicy.Availability.AVAILABLE,
+            UpdatePolicy.decideAvailability(
+                installedSha256 = snapshotDigestHex,
+                lastSeenFingerprint = "sha256:$snapshotDigestHex",
+                lastSeenVersionCode = 1L,
+                installedVersionCode = 9L,
+                selected = newSel,
+            ),
+        )
+        assertEquals(
+            UpdatePolicy.Availability.UP_TO_DATE,
+            UpdatePolicy.decideAvailability(
+                installedSha256 = "33".repeat(32),
+                lastSeenFingerprint = newSel.assetFingerprint,
+                lastSeenVersionCode = 10L,
+                installedVersionCode = 10L,
+                selected = newSel,
+            ),
+        )
+    }
+
     // --- verifyDownloadedApk ----------------------------------------------
 
     private val pkg = "com.srs.android"

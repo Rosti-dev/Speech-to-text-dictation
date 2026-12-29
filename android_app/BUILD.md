@@ -99,26 +99,47 @@ which you can `apksigner` sign externally.
 
 Release checklist (Android)
 ---------------------------
+VoxNote uses one rolling GitHub release per versionName. versionName stays
+`1.0` across builds, so every iteration re-uses the existing release and its
+tag (`v1.0`) instead of creating a new tag. Draft and prerelease entries are
+ignored by the updater.
+
 Before every public GitHub release:
 
 1. Bump `versionCode` in `app/build.gradle.kts`; it MUST increase with every
    publish. `versionName` stays `1.0` until there is a marketing version
    bump; the in-app updater relies on versionCode and the signing certificate,
    never on the tag or file name.
-2. Tag the release with a semver tag (`vX.Y.Z`, for example `v1.0.1`). Draft
-   and prerelease entries are ignored by the updater.
+2. Edit the existing release for the current versionName (`v1.0`); do not
+   create a new tag per build. GitHub cannot overwrite an asset in place:
+   delete the old APK asset from the release first, then upload the new one.
 3. Android asset names MUST be versioned
    `VoxNote-<versionName>-vc<versionCode>.apk` (for example
-   `VoxNote-1.0-vc3.apk`). The legacy `VoxNote-<versionName>.apk` name is
-   still recognized, but without the `-vc<versionCode>` suffix the updater
-   cannot suppress an already-installed or older build before downloading.
-4. Update `SHA256SUMS.txt` with the new APK hash. When GitHub provides the
-   asset `digest` field (`sha256:...`), the updater checks it as well.
+   `VoxNote-1.0-vc10.apk`). The updater reads `-vc<versionCode>` to skip a
+   download when the asset is not newer than the installed app, and still
+   verifies the downloaded APK's real versionCode and signer. The legacy
+   `VoxNote-<versionName>.apk` name is still recognized (its digest or asset
+   fingerprint decides), but without the suffix the updater cannot tell that
+   the build is older or already installed before downloading. Keep exactly
+   one APK asset on the release.
+4. Delete and re-upload `SHA256SUMS.txt` with the new APK hash. When GitHub
+   provides the asset `digest` field (`sha256:...`), the updater checks it as
+   well.
+5. Update the release title/body to name the build
+   (for example `VoxNote 1.0 (build 10)`), so the Releases page and the
+   in-app "Open release" button show which build is current.
+
+Replacing the asset changes the release's asset list, so the GitHub Releases
+API response and its ETag change. The app's next check (daily automatic check
+or Check now) therefore sees the new asset even though the tag and the
+release's published date stay the same.
 
 The in-app updater (Settings > Updates) reads GitHub Releases for
-`Rosti-dev/Speech-to-text-dictation` and downloads only from allowlisted
-GitHub hosts. It installs only an APK with a strictly higher versionCode than
-the running app that is signed with the same key as the installed app.
+`Rosti-dev/Speech-to-text-dictation`, picks the release with the highest
+semver tag and its highest `-vc<versionCode>` APK asset, and downloads only
+from allowlisted GitHub hosts. It installs only an APK with a strictly higher
+versionCode than the running app that is signed with the same key as the
+installed app.
 
 Installing and enabling the IME
 -------------------------------
