@@ -131,6 +131,7 @@
 
     <!-- О приложении -->
     <string name="settings_version">Версия</string>
+    <string name="settings_updated_on">Последнее обновление: %1$s</string>
 
     <!-- История: группы встреч -->
     <string name="history_meeting_title">Запись встречи</string>
@@ -147,6 +148,7 @@
     <string name="ime_saved_to_notes">Сохранено в Заметки</string>
     <string name="call_notification_title">Запись звонка</string>
     <string name="call_notification_text">Записано автоматически; транскрипт попадёт в Заметки</string>
+    <string name="call_recording_stopped_muted">Запись звонка остановлена: она отключила бы ваш микрофон в разговоре.</string>
     <string name="notif_stop">Стоп</string>
     <string name="notif_cancel">Отменить</string>
     <string name="notif_ignore_app">Игнорировать это приложение</string>

@@ -131,6 +131,7 @@
 
     <!-- Über die App -->
     <string name="settings_version">Version</string>
+    <string name="settings_updated_on">Zuletzt aktualisiert: %1$s</string>
 
     <!-- Verlauf: Meeting-Gruppen -->
     <string name="history_meeting_title">Meeting-Aufnahme</string>
@@ -147,6 +148,7 @@
     <string name="ime_saved_to_notes">In Notizen gespeichert</string>
     <string name="call_notification_title">Anrufaufnahme</string>
     <string name="call_notification_text">Automatisch aufgenommen; Transkript landet in Notizen</string>
+    <string name="call_recording_stopped_muted">Anrufaufnahme gestoppt: Sie würde dein Gespräch stummschalten.</string>
     <string name="notif_stop">Stopp</string>
     <string name="notif_cancel">Verwerfen</string>
     <string name="notif_ignore_app">Diese App ignorieren</string>

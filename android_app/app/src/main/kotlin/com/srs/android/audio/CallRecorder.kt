@@ -36,6 +36,11 @@ import java.util.UUID
  *
  * Ownership: the monitor only stops a recording it started (matching callId).
  * A user meeting that was already running is never hijacked or stopped.
+ *
+ * Mute guard: while a call recording runs, if any active recording client is
+ * reported silenced (a conflicting app, here the call app, lost its
+ * microphone), the recording is aborted and discarded after two consecutive
+ * polls so the call is never muted.
  */
 class CallRecorder(
     private val context: Context,
@@ -65,6 +70,8 @@ class CallRecorder(
     @Volatile private var suppressed = false
     /** Attributed call app package for the active call. */
     @Volatile private var attributedPackage: String? = null
+    /** Consecutive polls where an active recording client was silenced. */
+    private var mutedStrikes = 0
 
     /** True while the monitor is watching for calls. */
     @Volatile var armed: Boolean = false
@@ -117,6 +124,7 @@ class CallRecorder(
         suppressed = false
         recordingCallId = null
         attributedPackage = null
+        mutedStrikes = 0
         val rawForeground = CallAppTracker.foregroundPackage
         val foreground = CallAppCatalog.cleanForeground(context, rawForeground)
         val ignored = ignoredApps()
@@ -238,6 +246,44 @@ class CallRecorder(
         val callId = recordingCallId ?: return
         if (suppressed) return
         session?.heartbeat(callId)
+        val silenced = anyRecordingClientSilenced()
+        if (silenced == true) {
+            mutedStrikes++
+            if (mutedStrikes >= 2) {
+                val app = attributedPackage
+                suppressed = true
+                recordingCallId = null
+                attributedPackage = null
+                mutedStrikes = 0
+                CallAppTracker.activeCallPackage = null
+                onActiveCallPackageChanged()
+                withContext(NonCancellable) {
+                    if (meeting.meetingId == callId) runCatching { meeting.abort() }
+                    try {
+                        session?.abortCall(callId, reason = "call_muted")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        debugLog?.logError("call abort after mute guard failed", e)
+                    }
+                }
+                debugLog?.log(
+                    DebugLog.Tag.RECORDER,
+                    "call recording stopped (mute guard)",
+                    "call=${callId.take(8)} app=${app ?: "?"} mode=$mode strikes=2",
+                )
+                mainHandler.post {
+                    Toast.makeText(
+                        context.applicationContext,
+                        R.string.call_recording_stopped_muted,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return
+            }
+        } else {
+            mutedStrikes = 0
+        }
         val foreground = CallAppCatalog.cleanForeground(context, CallAppTracker.foregroundPackage)
         val ignored = ignoredApps()
         var attributed = attributedPackage
@@ -251,6 +297,7 @@ class CallRecorder(
             attributedPackage = foreground
             if (foreground in ignored) {
                 suppressed = true
+                mutedStrikes = 0
                 recordingCallId = null
                 CallAppTracker.activeCallPackage = null
                 onActiveCallPackageChanged()
@@ -285,6 +332,7 @@ class CallRecorder(
         val excluded = session?.onCallPulse(callId, foreground, mode, attributed) == true
         if (excluded) {
             suppressed = true
+            mutedStrikes = 0
             recordingCallId = null
             attributedPackage = null
             CallAppTracker.activeCallPackage = null
@@ -316,6 +364,7 @@ class CallRecorder(
         val owned = callId != null && meeting.meetingId == callId
         callActive = false
         suppressed = false
+        mutedStrikes = 0
         recordingCallId = null
         attributedPackage = null
         CallAppTracker.activeCallPackage = null
@@ -344,6 +393,7 @@ class CallRecorder(
         val owned = callId != null && meeting.meetingId == callId
         callActive = false
         suppressed = false
+        mutedStrikes = 0
         recordingCallId = null
         attributedPackage = null
         CallAppTracker.activeCallPackage = null
@@ -358,6 +408,23 @@ class CallRecorder(
         }
         if (wasActive) {
             debugLog?.log(DebugLog.Tag.RECORDER, "call monitor disarmed during call", "owned=$owned")
+        }
+    }
+
+    /**
+     * True when any active recording configuration reports its client as
+     * silenced; null when the state cannot be read (no configs, error).
+     */
+    private fun anyRecordingClientSilenced(): Boolean? {
+        val am = runCatching { context.getSystemService(AudioManager::class.java) }.getOrNull()
+            ?: return null
+        val configs = runCatching { am.activeRecordingConfigurations }.getOrNull()
+            ?: return null
+        if (configs.isEmpty()) return null
+        return try {
+            configs.any { runCatching { it.isClientSilenced }.getOrDefault(false) }
+        } catch (_: Exception) {
+            null
         }
     }
 

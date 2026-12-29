@@ -145,6 +145,8 @@ fun SettingsScreen(
     var heightDraft by remember(keyboardHeightFraction) { mutableStateOf(keyboardHeightFraction) }
 
     val context = LocalContext.current
+    val versionText = remember { appVersionText(context) }
+    val updatedText = remember { appUpdatedText(context) }
 
     // Changing the app language has to rebuild the whole UI. On Android 13+
     // the platform does it for us; on older releases we recreate the Activity
@@ -1559,7 +1561,14 @@ fun SettingsScreen(
             // The build number, so a bug report says which APK is installed.
             ListItem(
                 headlineContent = { Text(stringResource(R.string.settings_version)) },
-                supportingContent = { Text(appVersionText(context)) },
+                supportingContent = {
+                    Column {
+                        Text(versionText)
+                        if (updatedText.isNotBlank()) {
+                            Text(stringResource(R.string.settings_updated_on, updatedText))
+                        }
+                    }
+                },
             )
         }
     }
@@ -1728,6 +1737,14 @@ private fun formatCallAudioSize(bytes: Long): String = when {
 
 private fun callAudioLimitLabel(mb: Int): String =
     if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
+
+/** Local "yyyy-MM-dd HH:mm" of when the installed APK was last updated. */
+private fun appUpdatedText(context: Context): String = try {
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    formatUpdateDateTime(info.lastUpdateTime)
+} catch (_: Exception) {
+    ""
+}
 
 /** "1.1 (2)" - the version name and the version code. */
 private fun appVersionText(context: Context): String = try {

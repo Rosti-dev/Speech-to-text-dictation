@@ -993,7 +993,7 @@ class SettingsStore(private val app: Context) {
     ): JobTarget = JobTarget(
         hostIdentity = pairingIdentity(), host = host.value, port = port.value,
         destination = outputDestinationFor(health), textFilters = fillerCleanup.value,
-        routeAliases = addresses,
+        routeAliases = NetworkAddresses.sanitizeAliases(addresses),
     )
 }
 

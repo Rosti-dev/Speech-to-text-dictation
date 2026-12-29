@@ -131,6 +131,7 @@
 
     <!-- Settings: about -->
     <string name="settings_version">Version</string>
+    <string name="settings_updated_on">Last updated: %1$s</string>
 
     <!-- History: meeting groups -->
     <string name="history_meeting_title">Meeting recording</string>
@@ -147,6 +148,7 @@
     <string name="ime_saved_to_notes">Saved to Notes</string>
     <string name="call_notification_title">Call recording</string>
     <string name="call_notification_text">Automatically recorded; transcript goes to Notes</string>
+    <string name="call_recording_stopped_muted">Call recording stopped: it would mute your call.</string>
     <string name="notif_stop">Stop</string>
     <string name="notif_cancel">Cancel</string>
     <string name="notif_ignore_app">Ignore this app</string>

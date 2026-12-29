@@ -9,6 +9,22 @@ iOS is intentionally not rebuilt for every Android change (see
 `ios/PORT_BACKLOG.md`): Android is the reference implementation and the iOS
 source catches up separately.
 
+## 9 (2026-12-29)
+
+- **Call recording mute guard**: while an automatic call recording runs
+  (Settings > Record calls), each poll reads
+  `AudioManager.activeRecordingConfigurations`; if any active recording
+  client is reported silenced for two consecutive polls (the call app lost
+  its microphone, or our own capture is being silenced), the call recording
+  is aborted and discarded immediately and a toast says "Call recording
+  stopped: it would mute your call." The call is never muted by VoxNote.
+- **"Last updated: <date>" line** under the Version row in Settings (from
+  the OS package update time), alongside `1.0 (N)`.
+- **Route-alias sanitizing**: host-advertised `/health` addresses used as
+  pending-job route aliases are filtered to safe IPv4 unicast literals
+  (loopback, link-local, unspecified, multicast, reserved and the
+  172.16.0.0/12 virtual/Docker ranges are dropped), with unit tests.
+
 ## 8 (42f82d2, 2026-12-27)
 
 Fixes from the vc6/vc7 audits plus the keyboard and bubble requests.
