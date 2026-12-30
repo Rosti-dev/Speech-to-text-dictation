@@ -734,6 +734,9 @@ class Application:
         self._vad_thread: threading.Thread | None = None
         self._level_thread: threading.Thread | None = None
         self._running = False
+        # Hosting state the current tray menu was built with; see
+        # _sync_tray_menu_hosting_state().
+        self._tray_menu_hosting_state: Optional[bool] = None
         self._last_transcription: str = ""
         # Batch/file transcriptions can overlap: the user may start a new
         # recording while the previous request is still running. The state
@@ -1073,6 +1076,41 @@ class Application:
         except Exception:
             self.logger.debug("Failed to restore tray icon after error window", exc_info=True)
 
+    def _sync_tray_menu_hosting_state(self) -> None:
+        """Rebuild the tray menu whenever hosting start/stop changes it.
+
+        The tray menu items ("Turn on..." / "Turn off" and the Endpoint
+        line) are evaluated when pystray builds the menu, while
+        ``tray.set_state`` only swaps the icon image.  Starting or
+        stopping hosting outside a menu callback (startup restore,
+        pairing-dialog auto-enable, watchdog transitions) therefore left
+        the stale "Turn on..." entry next to an already-orange hosting
+        icon; clicking it then toggled the live server OFF.  Track the
+        hosting state the current menu was built with and rebuild once
+        whenever it changes.  Runs at the top of ``_update_tray_state``
+        so early-return branches (loading / error window) cannot skip it.
+        """
+        try:
+            tray = getattr(self, "tray", None)
+            host = getattr(self, "host", None)
+            if tray is None or host is None:
+                return
+            hosting_now = bool(getattr(host, "is_running", False))
+            previous = getattr(self, "_tray_menu_hosting_state", None)
+            if previous is not hosting_now:
+                # Rebuild first; only remember the state once the menu
+                # rebuild succeeded so a transient failure is retried on
+                # the next update instead of leaving a stale menu cached.
+                tray.update_menu()
+                self._tray_menu_hosting_state = hosting_now
+        except Exception:
+            logger = getattr(self, "logger", None)
+            if logger is not None:
+                logger.debug(
+                    "Could not sync tray menu after hosting state change",
+                    exc_info=True,
+                )
+
     def _update_tray_state(self) -> None:
         """Update tray icon based on current app state.
 
@@ -1095,6 +1133,11 @@ class Application:
         window is signaled as a *pulse* (``"loading_error"``), not as
         a block on the loading state.
         """
+        # Keep the menu's hosting labels in sync before any of the
+        # early-return branches below (loading / host_loading / error
+        # window) can skip the rest of this method.
+        self._sync_tray_menu_hosting_state()
+
         # When a model is actively loading, the loading state wins
         # over the error window. Without this, a transient
         # logger.error anywhere in the app (hotkey health check,
@@ -9653,6 +9696,10 @@ class Application:
 
         self._running = True
         self.tray.start()
+        # tray.start() just built the menu from the current (not yet
+        # restored) hosting state; record it so the later startup restore
+        # via _start_api_hosting() triggers exactly one menu rebuild.
+        self._tray_menu_hosting_state = bool(self.host.is_running)
         self.state.transition(AppState.IDLE)
 
         # Signal ``start.bat`` that the app is up. The marker is a
