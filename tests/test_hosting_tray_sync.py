@@ -112,6 +112,24 @@ def test_failed_menu_rebuild_is_retried() -> None:
     assert app._tray_menu_hosting_state is True
 
 
+def test_background_sync_defers_menu_rebuild_to_main_thread() -> None:
+    app = _app(hosting=False)
+    app.host.is_running = True
+
+    worker = threading.Thread(target=app._sync_tray_menu_hosting_state)
+    worker.start()
+    worker.join()
+
+    # Native menu rebuilds must not run on worker/liveness threads.
+    app.tray.update_menu.assert_not_called()
+    assert app._tray_menu_hosting_pending is True
+
+    app._flush_tray_menu_hosting_sync()
+    app.tray.update_menu.assert_called_once()
+    assert app._tray_menu_hosting_state is True
+    assert app._tray_menu_hosting_pending is None
+
+
 def test_sync_is_safe_on_partial_test_stubs() -> None:
     app = Application.__new__(Application)
     app.logger = MagicMock()

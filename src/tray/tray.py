@@ -382,7 +382,7 @@ class SystemTray:
         # cursor/icon handle).  Holding this lock for the duration of
         # the icon update ensures only one thread is touching the
         # handle at a time.
-        self._icon_lock: threading.Lock = threading.Lock()
+        self._icon_lock = threading.RLock()
 
         # Load streaming mode from persisted state
         self._streaming_mode = False
@@ -410,7 +410,7 @@ class SystemTray:
         # forcing every test to know about the lock.
         lock = getattr(self, "_icon_lock", None)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             self._icon_lock = lock
         with lock:
             self._set_state_locked(state, error=error)
@@ -508,7 +508,7 @@ class SystemTray:
         self._meter_bucket = bucket
         lock = getattr(self, "_icon_lock", None)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             self._icon_lock = lock
         with lock:
             icon = getattr(self, "_icon", None)
@@ -594,7 +594,7 @@ class SystemTray:
         # Acquire the icon lock so we never race with ``set_state``.
         lock = getattr(self, "_icon_lock", None)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             self._icon_lock = lock
         with lock:
             self._update_streaming_icon_locked()
@@ -676,7 +676,7 @@ class SystemTray:
         # at once and immediately producing WinError 1402.
         lock = getattr(self, "_icon_lock", None)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             self._icon_lock = lock
         with lock:
             self._update_generic_pulse_locked()
@@ -2114,7 +2114,7 @@ class SystemTray:
         # stays outside it so its callback/message-loop join cannot deadlock.
         lock = getattr(self, "_icon_lock", None)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             self._icon_lock = lock
         with lock:
             icon = self._icon

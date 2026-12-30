@@ -1,6 +1,7 @@
 """SpeechRecognitionSystem - Main entry point and event loop."""
 
 import datetime
+import functools
 import io
 import logging
 import os
@@ -309,6 +310,23 @@ _AUTOUPDATE_INTERVAL_SECONDS = 30 * 60.0
 # hosting states are not obscured for too long.  See
 # ``_ErrorHighlightHandler`` and ``Application._mark_tray_error``.
 _ERROR_HIGHLIGHT_SECONDS = 10.0
+
+# Serializes endpoint-state read-modify-write sequences and .selected_*
+# file IO. Background load/retry/liveness threads read these files while
+# the Settings dialog saves them; without a lock + atomic replace a reader
+# could see a half-written list and rewrite it as "[]".
+_PERSIST_LOCK = threading.RLock()
+
+
+def _persist_locked(fn):
+    """Run ``fn`` while holding ``_PERSIST_LOCK`` (reentrant)."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _PERSIST_LOCK:
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 # --- Media file transcription ---------------------------------------------
@@ -738,6 +756,7 @@ class Application:
         # Hosting state the current tray menu was built with; see
         # _sync_tray_menu_hosting_state().
         self._tray_menu_hosting_state: Optional[bool] = None
+        self._tray_menu_hosting_pending: Optional[bool] = None
         self._last_transcription: str = ""
         # Batch/file transcriptions can overlap: the user may start a new
         # recording while the previous request is still running. The state
@@ -823,6 +842,9 @@ class Application:
         # cancel bumps it; the worker that loses the race unloads its
         # adapter instead of publishing readiness.
         self._load_generation: int = 0
+        self._active_load_generation: int = 0
+        self._load_worker_thread: Optional[threading.Thread] = None
+        self._endpoint_reconnect_thread: Optional[threading.Thread] = None
         # Persisted: pre-load the model during startup? Off means the
         # app boots with no model in RAM/VRAM and loads on first use.
         try:
@@ -1099,11 +1121,40 @@ class Application:
             hosting_now = bool(getattr(host, "is_running", False))
             previous = getattr(self, "_tray_menu_hosting_state", None)
             if previous is not hosting_now:
-                # Rebuild first; only remember the state once the menu
-                # rebuild succeeded so a transient failure is retried on
-                # the next update instead of leaving a stale menu cached.
-                tray.update_menu()
-                self._tray_menu_hosting_state = hosting_now
+                # Rebuilding the native Win32 menu from a worker/liveness
+                # thread can race TrackPopupMenuEx on pystray's thread.
+                # Queue the rebuild for the main loop; on the main thread
+                # rebuild immediately.
+                self._tray_menu_hosting_pending = hosting_now
+                if threading.current_thread() is threading.main_thread():
+                    self._flush_tray_menu_hosting_sync()
+        except Exception:
+            logger = getattr(self, "logger", None)
+            if logger is not None:
+                logger.debug(
+                    "Could not sync tray menu after hosting state change",
+                    exc_info=True,
+                )
+
+    def _flush_tray_menu_hosting_sync(self) -> None:
+        """Main-thread half of the hosting tray-menu rebuild."""
+        pending = getattr(self, "_tray_menu_hosting_pending", None)
+        if pending is None:
+            return
+        try:
+            tray = getattr(self, "tray", None)
+            host = getattr(self, "host", None)
+            if tray is None or host is None:
+                return
+            current = bool(getattr(host, "is_running", False))
+            if pending != current:
+                self._tray_menu_hosting_pending = None
+                return
+            # Rebuild first; only remember the state once the menu rebuild
+            # succeeded so a transient failure is retried on the next pass.
+            tray.update_menu()
+            self._tray_menu_hosting_state = pending
+            self._tray_menu_hosting_pending = None
         except Exception:
             logger = getattr(self, "logger", None)
             if logger is not None:
@@ -2917,6 +2968,7 @@ class Application:
             # publishing "ready".
             self._load_generation += 1
             load_generation = self._load_generation
+            self._active_load_generation = load_generation
             try:
                 self.transcription.clear_load_cancel()
             except Exception:
@@ -2939,10 +2991,20 @@ class Application:
                     self.logger.info("Model load returned during shutdown; not publishing tray readiness")
                     return
                 if load_generation != self._load_generation:
+                    with self._load_state_lock:
+                        newer_load_active = (
+                            self._load_state == LoadState.LOADING
+                            and getattr(self, "_active_load_generation", None)
+                            != load_generation
+                        )
                     self.logger.info(
                         "Model load superseded by an unload/cancel request; "
                         "releasing the adapter"
                     )
+                    if newer_load_active:
+                        # A newer worker owns the adapter and state machine;
+                        # do not unload it or reset its LOADING state.
+                        return
                     try:
                         self.transcription.unload_model()
                     except Exception:
@@ -2994,6 +3056,20 @@ class Application:
                 # the model is ready.
                 self._maybe_trigger_pending_enable()
             except ModelLoadCancelled:
+                state_lock = getattr(self, "_load_state_lock", None)
+                if state_lock is not None:
+                    with state_lock:
+                        newer_load_active = (
+                            self._load_state == LoadState.LOADING
+                            and getattr(self, "_active_load_generation", None)
+                            != load_generation
+                        )
+                else:
+                    newer_load_active = False
+                if newer_load_active:
+                    # A newer load replaced this cancelled worker; leave its
+                    # state machine and adapter alone.
+                    return
                 # User pressed "Cancel model load" / unload while loading.
                 # Stay quietly unloaded: no retry, no tray error, and no
                 # queued recording that would immediately load it again.
@@ -3005,6 +3081,16 @@ class Application:
                 return
             except Exception as e:
                 if load_generation != self._load_generation:
+                    with self._load_state_lock:
+                        newer_load_active = (
+                            self._load_state == LoadState.LOADING
+                            and getattr(self, "_active_load_generation", None)
+                            != load_generation
+                        )
+                    if newer_load_active:
+                        # Another worker already owns the new load; leave
+                        # its state machine alone.
+                        return
                     # A cancel raced with a real load error. The user's
                     # intent wins: stay unloaded, do not schedule a retry
                     # that would immediately load the model again.
@@ -3233,6 +3319,7 @@ class Application:
                     self._update_tray_state()
 
         t = threading.Thread(target=_load, daemon=True)
+        self._load_worker_thread = t
         t.start()
 
     def _note_client_connection_failure(self, exc: Exception) -> None:
@@ -4173,6 +4260,30 @@ class Application:
             except Exception:
                 pass
 
+        # Invalidate any in-flight load worker and wait for it to exit before
+        # tearing down the adapter. Without this, an old worker that finishes
+        # after the switch can publish readiness for the old endpoint or its
+        # stale-generation cleanup can reset the new load's state.
+        state_lock = getattr(self, "_load_state_lock", None)
+        if state_lock is not None:
+            with state_lock:
+                self._load_generation += 1
+                old_worker = getattr(self, "_load_worker_thread", None)
+        else:
+            self._load_generation = getattr(self, "_load_generation", 0) + 1
+            old_worker = getattr(self, "_load_worker_thread", None)
+        try:
+            self.transcription.request_load_cancel()
+        except Exception:
+            self.logger.debug(
+                "Could not request model-load cancellation", exc_info=True
+            )
+        if (
+            isinstance(old_worker, threading.Thread)
+            and old_worker.is_alive()
+            and old_worker is not threading.current_thread()
+        ):
+            old_worker.join()
         # Unload current model
         self.transcription.unload_model()
         self._model_is_loaded = False
@@ -6366,6 +6477,7 @@ class Application:
                 port = 9000
         return _endpoint_host_of(str(url or "")), port
 
+    @_persist_locked
     def _update_learned_endpoint_scope(
         self,
         new_primary_url: str,
@@ -6457,6 +6569,7 @@ class Application:
                 "Failed to update learned endpoint scope", exc_info=True
             )
 
+    @_persist_locked
     def _persist_paired_endpoint(
         self,
         used_host: str,
@@ -6477,6 +6590,7 @@ class Application:
         self.config.model.api_endpoint.port = port_value
         self.config.model.api_endpoint.token = token
 
+    @_persist_locked
     def _all_api_endpoint_fallback_urls(self) -> list[str]:
         """Effective alternate routes (user alternates, then learned Tailscale).
 
@@ -6539,60 +6653,16 @@ class Application:
         cleaned_base = api_endpoint.sanitize_fallback_urls(
             base_tokens, port, primary_url
         )
-        # Pre-74df556 clients merged host-advertised addresses straight into
-        # the user alternate list. Older hosts could advertise stale LAN
-        # addresses from gethostbyname_ex() (same /24 as the primary but not
-        # the host); drop those once when reading such a legacy list. A list
-        # written by current code has the learned-* keys and is never touched.
-        if persisted_raw and primary_host:
-            sentinel = "\x00voxnote-missing\x00"
-            learned_keys_missing = all(
-                self._load_persisted(
-                    f"api_endpoint_learned_{suffix}", sentinel
-                )
-                == sentinel
-                for suffix in ("host", "urls", "suppressed", "suppressed_scope")
+        if persisted_raw and not stored_valid:
+            # Corrupt/partial JSON: keep the safe in-memory fallback list
+            # but never rewrite the file from a read helper (a concurrent
+            # save or transient read error must not wipe the user's list).
+            self.logger.info(
+                "Persisted alternate endpoint list is unreadable; ignoring it"
             )
-            if learned_keys_missing:
-                import ipaddress
-
-                try:
-                    primary_ip = ipaddress.ip_address(primary_host)
-                except ValueError:
-                    primary_ip = None
-                if isinstance(primary_ip, ipaddress.IPv4Address):
-                    same_lan = ipaddress.ip_network(
-                        f"{primary_ip}/24", strict=False
-                    )
-                    stale: list[str] = []
-                    for candidate in cleaned_base:
-                        host = _endpoint_host_of(candidate)
-                        try:
-                            ip = ipaddress.ip_address(host)
-                        except ValueError:
-                            continue
-                        if (
-                            isinstance(ip, ipaddress.IPv4Address)
-                            and ip != primary_ip
-                            and ip in same_lan
-                            and not api_endpoint._is_tailscale_ip(host)
-                        ):
-                            stale.append(candidate)
-                    if stale:
-                        cleaned_base = [
-                            candidate
-                            for candidate in cleaned_base
-                            if candidate not in stale
-                        ]
-                        self.logger.info(
-                            "Dropped %d stale legacy LAN alternate route(s) "
-                            "on the primary's /24: %s",
-                            len(stale),
-                            ", ".join(stale),
-                        )
-        if persisted_raw and (
-            not stored_valid
-            or json.dumps(cleaned_base) != json.dumps(stored_list)
+        elif (
+            persisted_raw
+            and json.dumps(cleaned_base) != json.dumps(stored_list)
         ):
             self._persist("api_endpoint_urls", json.dumps(cleaned_base))
 
@@ -6677,6 +6747,7 @@ class Application:
             port = cfg.port
         return url, port, self._all_api_endpoint_fallback_urls()
 
+    @_persist_locked
     def _set_api_endpoint_settings(
         self,
         url: str,
@@ -6747,7 +6818,7 @@ class Application:
             self.config.model.active == "api_endpoint"
             and self.state.state != AppState.RECORDING
         ):
-            self._select_model("api_endpoint")
+            self._schedule_api_endpoint_reconnect()
         try:
             self.tray.update_menu()
         except Exception:
@@ -6756,6 +6827,30 @@ class Application:
             )
         return url_text, port_value, normalized_fallbacks
 
+    def _schedule_api_endpoint_reconnect(self) -> None:
+        """Reconnect the API endpoint without blocking the caller (Tk).
+
+        ``_select_model`` waits for any in-flight load worker and for the
+        inference lock, so calling it directly from the Settings dialog's
+        Save button could freeze the Tk main thread for the whole probe
+        budget of an unreachable host.
+        """
+
+        def _work() -> None:
+            try:
+                self._select_model("api_endpoint")
+            except Exception:
+                self.logger.exception("API endpoint reconnect failed")
+
+        thread = threading.Thread(
+            target=_work,
+            name="ApiEndpointReconnect",
+            daemon=True,
+        )
+        self._endpoint_reconnect_thread = thread
+        thread.start()
+
+    @_persist_locked
     def _persist_learned_endpoint_urls(self) -> None:
         """Persist host-advertised Tailscale routes in their own scoped keys.
 
@@ -6775,6 +6870,26 @@ class Application:
                 return
             primary_host, primary_port = self._effective_primary_endpoint()
             scope = _endpoint_scope(primary_host, primary_port)
+            raw_adapter_base = getattr(adapter, "_base_url", "")
+            adapter_base = (
+                raw_adapter_base if isinstance(raw_adapter_base, str) else ""
+            )
+            adapter_host = _endpoint_host_of(adapter_base)
+            if adapter_host:
+                known_hosts = {primary_host}
+                try:
+                    for candidate in self._all_api_endpoint_fallback_urls():
+                        known_hosts.add(_endpoint_host_of(candidate))
+                except Exception:
+                    pass
+                if adapter_host not in known_hosts:
+                    self.logger.debug(
+                        "Skipping learned routes from stale adapter %s "
+                        "(current primary %s)",
+                        adapter_base,
+                        scope,
+                    )
+                    return
 
             suppressed_hosts: set[str] = set()
             suppressed_scope = self._load_persisted(
@@ -8499,6 +8614,7 @@ class Application:
                 return
             if not dialog.is_open:
                 self._settings_dialog = None
+                dialog = None
                 self._collect_tk_garbage()
 
     def _close_settings_dialog(self) -> None:
@@ -9399,11 +9515,12 @@ class Application:
 
     def _load_persisted(self, key: str, default: str) -> str:
         path = PROJECT_ROOT / f".selected_{key}"
-        if path.exists():
-            try:
-                return path.read_text(encoding="utf-8").strip()
-            except Exception:
-                pass
+        with _PERSIST_LOCK:
+            if path.exists():
+                try:
+                    return path.read_text(encoding="utf-8").strip()
+                except Exception:
+                    pass
         return default
 
     def _persist(self, key: str, value: str) -> None:
@@ -9412,10 +9529,23 @@ class Application:
         # wrapped this in its own try/except at debug level, which
         # made "the app keeps switching to moonshine" bugs invisible
         # -- the user's choice was lost on every restart but neither
-        # the log nor the UI gave any hint.
+        # the log nor the UI gave any hint.  Write + os.replace keeps
+        # concurrent readers (background load/retry/liveness threads)
+        # from seeing a truncated value.
+        path = PROJECT_ROOT / f".selected_{key}"
+        tmp = path.with_name(
+            f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
         try:
-            (PROJECT_ROOT / f".selected_{key}").write_text(value, encoding="utf-8")
+            with _PERSIST_LOCK:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(value, encoding="utf-8")
+                os.replace(tmp, path)
         except Exception:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
             self.logger.warning(
                 "Failed to persist .%s=%s", f"selected_{key}", value,
                 exc_info=True,
@@ -9770,6 +9900,15 @@ class Application:
         return True
 
     def run(self) -> None:
+        # Tcl/Tk objects must never be finalized on a background thread;
+        # GC on a pystray/Win32 thread crashed inside tcl86t.dll after a Tk
+        # dialog closed. Disable automatic GC before any worker threads or
+        # Tk windows start and collect deterministically on this (main)
+        # thread instead (see _collect_tk_garbage).
+        import gc
+
+        gc.collect()
+        gc.disable()
         self.logger.info("VoxNote starting...")
         # Record this build's first launch before the tray menu is built so
         # the "Last update applied" label reflects the running code.
@@ -9998,15 +10137,6 @@ class Application:
         except Exception:
             pass
 
-        # Tcl/Tk objects must never be finalized on a background thread;
-        # GC on a pystray/Win32 thread crashed inside tcl86t.dll after a Tk
-        # dialog closed. Disable automatic GC and collect deterministically
-        # on this (main) thread instead.
-        import gc
-
-        gc.collect()
-        gc.disable()
-
         try:
             next_housekeeping = time.monotonic() + 30.0
             next_gc_collect = time.monotonic() + 5.0
@@ -10025,6 +10155,7 @@ class Application:
 
                 # Process queued tkinter dialogs (must run on main thread)
                 self._process_dialog_queue()
+                self._flush_tray_menu_hosting_sync()
                 self._pump_settings_dialog()
                 self._pump_pairing_ui()
 

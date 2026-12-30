@@ -131,6 +131,12 @@ def is_valid_fallback_url(url: str) -> bool:
         parts = urlsplit(raw)
         if parts.scheme.lower() != "https":
             return False
+        try:
+            explicit_port = parts.port
+        except ValueError:
+            return False
+        if explicit_port is not None and not (1 <= explicit_port <= 65535):
+            return False
         host = _canonical_host(parts.hostname or "")
         if not host:
             return False
@@ -217,9 +223,11 @@ def parse_endpoint_urls(
     Accepts commas, semicolons, whitespace and newlines. Each token may
     be a bare hostname/IP or a full ``https://`` URL; a token without an
     explicit port gets ``port``. Explicit non-HTTPS schemes are rejected
-    (``ValueError``) so cleartext routes can never be persisted. The
-    primary address (``exclude``) is removed so the adapter never retries
-    it as a fallback.
+    (``ValueError``) so cleartext routes can never be persisted, and so
+    are fallback targets the adapter would refuse to probe (loopback,
+    link-local, ``localhost``, shorthand/hex IPv4, multicast/reserved,
+    ``172.16.0.0/12``, invalid ports). The primary address (``exclude``)
+    is removed so the adapter never retries it as a fallback.
     """
     normalized_exclude = (
         _normalize_base_url(exclude, port)
@@ -233,6 +241,8 @@ def parse_endpoint_urls(
         candidate = _normalize_base_url(token, port)
         if not candidate or candidate == normalized_exclude:
             continue
+        if not is_valid_fallback_url(candidate):
+            raise ValueError(f"Alternate URL/IP is not allowed: {token}")
         if candidate not in urls:
             urls.append(candidate)
     return urls
@@ -612,6 +622,7 @@ class APIEndpointAdapter(BaseModelAdapter):
         else:
             self._remote_output_allowed = False
         if isinstance(payload, dict) and payload.get("model_loaded") and payload.get("model_ready", True):
+            self._loaded = True
             self._host_model_loaded = True
             self._host_model_loading = False
             return True

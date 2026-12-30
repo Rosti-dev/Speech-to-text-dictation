@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import textwrap
 
+import pytest
+
 from src.config import load_config
 from src.models.api_endpoint import parse_endpoint_urls
 from src.pairing_ui import PairingClientError
@@ -32,6 +34,18 @@ def test_parse_alternates_excludes_primary_and_deduplicates():
 def test_parse_alternates_empty_input():
     assert parse_endpoint_urls("", 9000) == []
     assert parse_endpoint_urls(" , ; \n", 9000) == []
+
+
+def test_parse_alternates_rejects_unsafe_targets_and_invalid_ports():
+    for bad in (
+        "127.0.0.1",
+        "localhost",
+        "172.20.1.5",
+        "[::1]",
+        "192.168.1.9:99999",
+    ):
+        with pytest.raises(ValueError):
+            parse_endpoint_urls(f"100.64.0.5, {bad}", 9000)
 
 
 def test_pairing_error_exposes_http_status():
@@ -205,12 +219,92 @@ def test_set_api_endpoint_settings_normalizes_and_persists():
     app._select_model.assert_not_called()
 
 
+def _wait_until(predicate, timeout=2.0):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return bool(predicate())
+
+
 def test_set_api_endpoint_settings_reconnects_when_active():
     app = _app_for_endpoint_settings(active="api_endpoint")
 
     app._set_api_endpoint_settings("100.64.0.5", 9000, [], source="test")
 
+    assert _wait_until(lambda: app._select_model.called)
     app._select_model.assert_called_once_with("api_endpoint")
+
+
+def test_set_api_endpoint_settings_reconnects_with_single_trimmed_fallback():
+    """Settings "Save & reconnect" after removing most alternates."""
+    app = _app_for_endpoint_settings(active="api_endpoint")
+
+    result = app._set_api_endpoint_settings(
+        "https://192.0.2.9",
+        9000,
+        ["100.64.0.5", "192.0.2.9"],
+        source="settings_dialog",
+    )
+
+    assert result == (
+        "https://192.0.2.9",
+        9000,
+        ["https://100.64.0.5:9000"],
+    )
+    assert _wait_until(lambda: app._select_model.called)
+    app._select_model.assert_called_once_with("api_endpoint")
+
+
+def test_set_api_endpoint_settings_does_not_block_on_reconnect():
+    """Save & reconnect must return immediately even if reconnect stalls."""
+    import threading
+    import time
+
+    app = _app_for_endpoint_settings(active="api_endpoint")
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_select(name):
+        started.set()
+        release.wait(5.0)
+
+    app._select_model = _slow_select
+    try:
+        begin = time.monotonic()
+        app._set_api_endpoint_settings(
+            "100.64.0.5", 9000, [], source="settings_dialog"
+        )
+        elapsed = time.monotonic() - begin
+        assert elapsed < 1.0
+        assert started.wait(2.0)
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "127.0.0.1",
+        "localhost",
+        "172.20.1.5",
+        "[::1]",
+        "192.168.1.9:99999",
+    ],
+)
+def test_set_api_endpoint_settings_rejects_unsafe_fallback(bad):
+    app = _app_for_endpoint_settings()
+
+    with pytest.raises(ValueError):
+        app._set_api_endpoint_settings(
+            "192.0.2.9", 9000, ["100.64.0.5", bad], source="settings_dialog"
+        )
+
+    assert "api_endpoint_url" not in app._store
+    assert "api_endpoint_urls" not in app._store
 
 
 def test_set_api_endpoint_settings_rejects_bad_port():

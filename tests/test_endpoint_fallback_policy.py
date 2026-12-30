@@ -583,7 +583,9 @@ def test_legacy_persisted_junk_is_cleaned_and_rewritten():
         fallbacks=["https://10.0.0.2:9000"],
     )
     assert app._all_api_endpoint_fallback_urls() == []
-    assert app._store["api_endpoint_urls"] == "[]"
+    # Corrupt JSON is ignored in memory but never rewritten from a read
+    # helper (a background refresh or concurrent save must not wipe it).
+    assert app._store["api_endpoint_urls"] == "{not-json"
 
     app2 = _make_app(
         {
@@ -606,47 +608,19 @@ def test_legacy_persisted_junk_is_cleaned_and_rewritten():
     ]
 
 
-def test_legacy_persisted_same_lan_stale_addresses_are_dropped_once():
+def test_explicit_same_lan_alternate_is_kept():
     app = _make_app(
         {
             "api_endpoint_url": "https://192.168.1.9",
             "api_endpoint_port": "9000",
             "api_endpoint_urls": json.dumps(
-                [
-                    "https://192.168.1.204:9000",
-                    "https://192.168.1.9:9000",
-                    "https://100.64.0.5:9000",
-                    "https://10.0.0.2:9000",
-                ]
+                ["https://192.168.1.204:9000", "https://100.64.0.5:9000"]
             ),
         }
     )
     assert app._all_api_endpoint_fallback_urls() == [
+        "https://192.168.1.204:9000",
         "https://100.64.0.5:9000",
-        "https://10.0.0.2:9000",
-    ]
-    assert json.loads(app._store["api_endpoint_urls"]) == [
-        "https://100.64.0.5:9000",
-        "https://10.0.0.2:9000",
-    ]
-
-    # A list saved by current code (learned keys present, even empty) is
-    # authoritative: the user can explicitly keep a same-/24 alternate.
-    explicit = _make_app(
-        {
-            "api_endpoint_url": "https://192.168.1.9",
-            "api_endpoint_port": "9000",
-            "api_endpoint_urls": json.dumps(
-                ["https://192.168.1.204:9000"]
-            ),
-            "api_endpoint_learned_host": "",
-            "api_endpoint_learned_urls": "[]",
-            "api_endpoint_learned_suppressed": "[]",
-            "api_endpoint_learned_suppressed_scope": "192.168.1.9:9000",
-        }
-    )
-    assert explicit._all_api_endpoint_fallback_urls() == [
-        "https://192.168.1.204:9000"
     ]
 
 

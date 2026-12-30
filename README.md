@@ -419,7 +419,7 @@ api_host:
 
 The model unloads after 360 minutes of inactivity by default. Set `model.auto_unload_minutes: 0` to keep it loaded indefinitely. While **Host API Server** is enabled the model is kept loaded permanently, so a client that connects at any moment gets instant transcription instead of a multi-minute cold start; turning hosting off restores the regular idle-unload behavior.
 
-**Updates:** with **Auto-update** enabled (tray -> Settings), the app checks silently every 30 minutes and pulls new commits. It never restarts on its own - the tray then shows **Restart to apply update (<commit>)**, which you click whenever it suits you. The launcher's startup check needs no restart because all modules are imported after the pull. Automatic updates require a git checkout; installed builds (Windows installer/portable and Linux `.deb`) are updated by installing a new release from GitHub Releases.
+**Updates:** with **Auto-update** enabled (tray -> Settings), the app checks silently every 30 minutes and pulls new commits. It never restarts on its own - the tray then shows **Restart to apply update (<commit>)**, which you click whenever it suits you. The launcher's startup check needs no restart because all modules are imported after the pull. Automatic updates require a git checkout; installed builds (Windows installer/portable and Linux `.deb`) are updated by installing a new release from GitHub Releases. The tray Settings submenu, the tray tooltip, and Settings > About VoxNote show **Last update applied** as a local timestamp plus build label; it is stamped on the first launch of each new build (autoupdate restart, git pull or installer update).
 
 ## API hosting
 
