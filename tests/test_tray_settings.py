@@ -162,13 +162,18 @@ def test_settings_submenu_includes_level_meter():
     assert "✓" in level.text
 
 
-def test_settings_submenu_includes_reset_preferences():
-    tray = _make_tray(on_reset_preferences=lambda: None)
+def test_settings_submenu_never_contains_destructive_reset():
+    """Reset stays in the Settings window footer, never in the tray menu."""
+    tray = _make_tray(
+        on_reset_preferences=lambda: None,
+        on_toggle_autoupdate=lambda: None,
+        on_check_for_updates_now=lambda: None,
+    )
     items = _flatten_menu(tray._build_menu())
     settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
     sub_items = _flatten_menu(settings.submenu)
     reset = _find_item(sub_items, lambda i: "Reset" in getattr(i, "text", ""))
-    assert reset is not None
+    assert reset is None
 
 
 def test_settings_submenu_callback_invoked_when_clicked():

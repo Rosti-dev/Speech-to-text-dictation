@@ -736,7 +736,6 @@ class Application:
             on_check_for_updates_now=self._check_for_updates_now,
             get_show_level_meter=self._is_level_meter_enabled,
             on_toggle_level_meter=self._toggle_level_meter,
-            on_reset_preferences=self._reset_user_preferences,
             on_show_floating=self._show_floating_window,
             is_floating_visible=self._is_floating_visible,
             on_transcribe_file=self._show_transcribe_file_dialog,

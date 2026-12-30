@@ -287,11 +287,13 @@ class SettingsDialog:
         footer.pack(side="bottom", fill="x", pady=(10, 0))
         ttk.Separator(footer, orient="horizontal").pack(fill="x", pady=(0, 8))
         ttk.Button(footer, text="Close", command=self.close).pack(side="right")
+        # Destructive action sits alone on the opposite side of the footer,
+        # away from Close, and still requires confirmation.
         ttk.Button(
             footer,
             text="Reset all preferences...",
             command=self._confirm_reset,
-        ).pack(side="right", padx=(0, 8))
+        ).pack(side="left")
 
         # Scrollable body: only the sections scroll.
         body = ttk.Frame(outer)

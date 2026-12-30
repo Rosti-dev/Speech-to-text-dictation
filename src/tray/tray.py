@@ -1642,15 +1642,8 @@ class SystemTray:
                 )
             )
 
-        # Reset all preferences
-        if self._on_reset_preferences:
-            settings_items.append(pystray.Menu.SEPARATOR)
-            settings_items.append(
-                pystray.MenuItem(
-                    "Reset all preferences...",
-                    self._menu_reset_preferences,
-                )
-            )
+        # The destructive "Reset all preferences..." lives only in the
+        # Settings window (sticky footer), never in this quick menu.
 
         return pystray.MenuItem("Settings", pystray.Menu(*settings_items))
 

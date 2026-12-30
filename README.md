@@ -336,9 +336,10 @@ If your dictation cannot be transcribed at all - the host was unreachable when t
 
 **Desktop settings:** tray → **Settings...** (also tray → Settings → Open
 Settings). The modernized Settings window is a modeless, scrollable card layout
-with a sticky footer (**Reset all preferences...** / **Close**). Changes save
-immediately; the window stays open until you close it and does not pause
-recording supervision.
+with a sticky footer (**Reset all preferences...** on the left, **Close** on
+the right; the destructive reset is deliberately not offered in the tray
+Settings submenu). Changes save immediately; the window stays open until you
+close it and does not pause recording supervision.
 “Strip thinking sounds” removes standalone `uh`/`Uh`/`UH` before delivery,
 including the final streaming tail and host-side API paste. German `er` and bare
 `um` remain protected. Desktop API clients forward the option to the host; pending
