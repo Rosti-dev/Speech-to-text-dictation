@@ -9,6 +9,14 @@ iOS is intentionally not rebuilt for every Android change (see
 `ios/PORT_BACKLOG.md`): Android is the reference implementation and the iOS
 source catches up separately.
 
+## 10 (2026-12-30)
+
+- **Log shipping under pairing v3**: `POST /client/logs` now sends the
+  host-issued paired device id (stored at pairing time) instead of a local
+  token-hash id. Fixes the every-minute HTTP 400 retry loop and lets phone
+  debug logs land on the host again. The host also files paired-device logs
+  under the authenticated device id when an older client sends a local id.
+
 ## 9 (2026-12-29)
 
 - **Call recording mute guard**: while an automatic call recording runs

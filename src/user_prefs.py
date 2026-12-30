@@ -50,6 +50,10 @@ class AutoupdatePrefs:
     asked_at: Optional[str] = None
     last_check_at: Optional[str] = None
     last_update_at: Optional[str] = None
+    # When the currently running build was first launched after an update
+    # (the moment the update actually took effect) and its build identity.
+    last_applied_at: Optional[str] = None
+    last_applied_build: Optional[str] = None
 
 
 @dataclass
@@ -257,6 +261,24 @@ class UserPrefs:
         self.autoupdate.last_update_at = str(value) if value is not None else None
 
     @property
+    def autoupdate_last_applied_at(self) -> Optional[str]:
+        return self.autoupdate.last_applied_at
+
+    @autoupdate_last_applied_at.setter
+    def autoupdate_last_applied_at(self, value: Optional[str]) -> None:
+        self.autoupdate.last_applied_at = str(value) if value is not None else None
+
+    @property
+    def autoupdate_last_applied_build(self) -> Optional[str]:
+        return self.autoupdate.last_applied_build
+
+    @autoupdate_last_applied_build.setter
+    def autoupdate_last_applied_build(self, value: Optional[str]) -> None:
+        self.autoupdate.last_applied_build = (
+            str(value) if value is not None else None
+        )
+
+    @property
     def archive_enabled(self) -> bool:
         return self.archive.enabled
 
@@ -403,10 +425,18 @@ def _coerce_autoupdate(raw: object) -> AutoupdatePrefs:
         out.enabled = bool(raw.get("enabled"))
     if "asked" in raw:
         out.asked = bool(raw.get("asked"))
-    for ts_field in ("asked_at", "last_check_at", "last_update_at"):
+    for ts_field in (
+        "asked_at",
+        "last_check_at",
+        "last_update_at",
+        "last_applied_at",
+    ):
         val = raw.get(ts_field)
         if isinstance(val, str):
             setattr(out, ts_field, val)
+    build = raw.get("last_applied_build")
+    if isinstance(build, str):
+        out.last_applied_build = build[:200]
     return out
 
 
@@ -801,6 +831,12 @@ def _apply_updates(prefs: UserPrefs, kwargs: dict) -> None:
             autoupdate.last_check_at = str(value) if value is not None else None
         elif key == "autoupdate_last_update_at":
             autoupdate.last_update_at = str(value) if value is not None else None
+        elif key == "autoupdate_last_applied_at":
+            autoupdate.last_applied_at = str(value) if value is not None else None
+        elif key == "autoupdate_last_applied_build":
+            autoupdate.last_applied_build = (
+                str(value)[:200] if value is not None else None
+            )
         elif key == "archive_enabled":
             archive.enabled = bool(value)
         elif key == "archive_retention_days":

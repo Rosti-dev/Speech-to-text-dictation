@@ -39,6 +39,8 @@ private val Context.prefsDataStore by preferencesDataStore(name = "srs_settings"
 private const val SECURE_FILE = "srs_secure_prefs"
 private const val KEY_TOKEN = "endpoint_token"
 private const val KEY_PAIRING_ID = "pairing_identity"
+/** Host-issued device id from pairing v3; used for `/client/logs` filenames. */
+private const val KEY_DEVICE_ID = "paired_device_id"
 /** Pinned host identity (pairing v3): 64-hex SPKI SHA-256 and certificate PEM. */
 private const val KEY_HOST_ID = "host_id"
 private const val KEY_CERT_PEM = "host_cert_pem"
@@ -619,6 +621,11 @@ class SettingsStore(private val app: Context) {
         securePrefs.getString(KEY_TOKEN, null).orEmpty()
     }.getOrDefault("")
 
+    /** Host-issued paired device id ("" for pre-v3 pairings). */
+    fun loadPairedDeviceId(): String = runCatching {
+        securePrefs.getString(KEY_DEVICE_ID, null).orEmpty()
+    }.getOrDefault("")
+
     /**
      * Pinned host identity, cached after first read. A missing, malformed or
      * hash-mismatched stored pin is treated as unpaired (cached as null).
@@ -678,10 +685,17 @@ class SettingsStore(private val app: Context) {
     }
 
     @Synchronized
-    fun saveToken(token: String) {
+    fun saveToken(token: String, deviceId: String? = null) {
         val id = if (token == loadToken()) pairingIdentity() else java.util.UUID.randomUUID().toString()
         val saved = runCatching {
-            securePrefs.edit().putString(KEY_TOKEN, token).putString(KEY_PAIRING_ID, id).commit()
+            val editor = securePrefs.edit()
+                .putString(KEY_TOKEN, token)
+                .putString(KEY_PAIRING_ID, id)
+            if (deviceId != null) {
+                if (deviceId.isBlank()) editor.remove(KEY_DEVICE_ID)
+                else editor.putString(KEY_DEVICE_ID, deviceId.trim())
+            }
+            editor.commit()
         }.getOrDefault(false)
         check(saved) { "Could not save pairing credentials" }
         bumpCredentialRevision()
@@ -702,6 +716,7 @@ class SettingsStore(private val app: Context) {
             securePrefs.edit()
                 .remove(KEY_TOKEN)
                 .remove(KEY_PAIRING_ID)
+                .remove(KEY_DEVICE_ID)
                 .remove(KEY_HOST_ID)
                 .remove(KEY_CERT_PEM)
                 .commit()
@@ -735,6 +750,7 @@ class SettingsStore(private val app: Context) {
         host: String,
         port: Int,
         deviceName: String,
+        deviceId: String,
         role: String,
         scopes: List<String>,
         token: String,
@@ -745,7 +761,7 @@ class SettingsStore(private val app: Context) {
         setPort(port)
         setDeviceName(deviceName)
         setPairingInfo(role, scopes)
-        saveToken(token)
+        saveToken(token, deviceId)
         saveHostPin(pin)
     }
 
@@ -769,7 +785,11 @@ class SettingsStore(private val app: Context) {
         }
         if (plan.clearCredentials) {
             runCatching {
-                securePrefs.edit().remove(KEY_TOKEN).remove(KEY_PAIRING_ID).commit()
+                securePrefs.edit()
+                    .remove(KEY_TOKEN)
+                    .remove(KEY_PAIRING_ID)
+                    .remove(KEY_DEVICE_ID)
+                    .commit()
             }
             app.prefsDataStore.edit { editable ->
                 editable.remove(Plain.PAIR_ROLE)

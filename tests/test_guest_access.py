@@ -195,23 +195,31 @@ def test_paired_device_cannot_write_another_devices_log(host):
     device_b, _headers_b = _pair(client, "Phone B")
 
     form = {
-        "device_id": device_b,
-        "device_name": "spoofed",
+        # Android <= vc9 sends a locally derived id instead of the paired one.
+        "device_id": "locally-derived-id",
+        "device_name": "Phone A",
         "level": "INFO",
         "message": "hello",
         "app_version": "1.0",
     }
-    rejected = client.post("/client/logs", data=form, headers=headers_a)
-    assert rejected.status_code == 400
-    assert not (tmp_path / "phone_clients" / f"{device_b}.jsonl").exists()
-
-    form["device_id"] = device_a
     accepted = client.post("/client/logs", data=form, headers=headers_a)
     assert accepted.status_code == 200
+    assert not (tmp_path / "phone_clients" / "locally-derived-id.jsonl").exists()
+    assert not (tmp_path / "phone_clients" / f"{device_b}.jsonl").exists()
+
     log_file = tmp_path / "phone_clients" / f"{device_a}.jsonl"
     assert log_file.exists()
     record = json.loads(log_file.read_text(encoding="utf-8").splitlines()[0])
     assert record["device_id"] == device_a
+
+    # Even a deliberate victim id cannot redirect a paired device's log.
+    form["device_id"] = device_b
+    spoofed = client.post("/client/logs", data=form, headers=headers_a)
+    assert spoofed.status_code == 200
+    assert not (tmp_path / "phone_clients" / f"{device_b}.jsonl").exists()
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[1])["device_id"] == device_a
 
 
 def test_guest_quality_report_omits_text_preview(host):

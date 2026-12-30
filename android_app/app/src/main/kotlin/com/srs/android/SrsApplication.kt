@@ -587,7 +587,12 @@ class SrsApplication : Application() {
             api = api,
             settings = settings,
             debugLog = debugLog,
-            deviceId = { settings.loadToken().takeIf { it.isNotBlank() }?.let { it.hashCode().toString(16) } ?: "unpaired" },
+            deviceId = {
+                settings.loadPairedDeviceId().takeIf { it.isNotBlank() }
+                    ?: settings.loadToken().takeIf { it.isNotBlank() }
+                        ?.let { it.hashCode().toString(16) }
+                    ?: "unpaired"
+            },
             deviceName = { settings.deviceName.value.ifBlank { "android" } },
             appVersion = { BuildConfigWrapper.appVersion },
             token = { settings.loadToken() },

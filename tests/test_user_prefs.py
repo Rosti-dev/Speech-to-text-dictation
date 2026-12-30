@@ -63,6 +63,8 @@ def test_save_and_reload_roundtrip(tmp_prefs_dir):
             asked_at="2026-06-25T12:34:56Z",
             last_check_at="2026-06-25T12:35:01Z",
             last_update_at="2026-06-25T12:35:03Z",
+            last_applied_at="2026-06-25T12:40:00Z",
+            last_applied_build="git:" + "a" * 40,
         ),
         ui=UIPrefs(show_level_meter=False, tray_icon_theme="dark"),
         audio=AudioPrefs(preferred_mic_device_id=7),
@@ -75,6 +77,8 @@ def test_save_and_reload_roundtrip(tmp_prefs_dir):
     assert loaded.autoupdate_asked_at == "2026-06-25T12:34:56Z"
     assert loaded.autoupdate_last_check_at == "2026-06-25T12:35:01Z"
     assert loaded.autoupdate_last_update_at == "2026-06-25T12:35:03Z"
+    assert loaded.autoupdate_last_applied_at == "2026-06-25T12:40:00Z"
+    assert loaded.autoupdate_last_applied_build == "git:" + "a" * 40
     assert loaded.show_level_meter is False
     assert loaded.preferred_mic_device_id == 7
     assert loaded.tray_icon_theme == "dark"

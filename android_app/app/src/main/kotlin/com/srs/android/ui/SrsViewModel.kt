@@ -440,6 +440,7 @@ class SrsViewModel(
                         host = p.host,
                         port = p.port,
                         deviceName = meResp.name.ifBlank { p.deviceName },
+                        deviceId = meResp.device_id,
                         role = meResp.role,
                         scopes = meResp.scopes,
                         token = token,

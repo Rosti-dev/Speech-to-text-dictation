@@ -4363,10 +4363,12 @@ async def client_logs(
     :data:`CLIENT_LOGS_RATE_LIMIT` calls per minute.
 
     For a paired device, the log filename comes from the authenticated
-    principal (``device:<id>``) and a mismatching ``device_id`` form field
-    is rejected with 400. API-key/loopback callers keep supplying their own
-    id. Non-owner (guest) quality reports never store ``text_preview`` or
-    other transcript-bearing fields; numeric/string fields are validated.
+    principal (``device:<id>``); a mismatching ``device_id`` form field is
+    ignored (older Android clients derived a local id from the token hash)
+    and the entry is still written only to the authenticated device's file.
+    API-key/loopback callers keep supplying their own id. Non-owner (guest)
+    quality reports never store ``text_preview`` or other transcript-bearing
+    fields; numeric/string fields are validated.
 
     Returns ``{"status": "ok", "lines": N}`` where ``N`` is the number of
     JSON lines written (1 for a normal log, 2 when a quality metrics block
@@ -4390,13 +4392,10 @@ async def client_logs(
         raise HTTPException(status_code=400, detail="device_id is required")
     supplied_device_id = device_id.strip()
     if principal.startswith("device:"):
-        auth_device_id = principal.split(":", 1)[1]
-        if supplied_device_id != auth_device_id:
-            raise HTTPException(
-                status_code=400,
-                detail="device_id does not match the authenticated device",
-            )
-        effective_device_id = auth_device_id
+        # The authenticated token owns the log file. Older clients (Android
+        # <= vc9) send a locally derived id here; ignore it rather than
+        # rejecting every log line, and never write to another device's file.
+        effective_device_id = principal.split(":", 1)[1]
     else:
         effective_device_id = supplied_device_id
     if not message or not message.strip():

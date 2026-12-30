@@ -267,6 +267,7 @@ class SystemTray:
         on_toggle_autoupdate: Optional[Callable[[], None]] = None,
         get_autoupdate_last_check: Optional[Callable[[], Optional[str]]] = None,
         get_autoupdate_last_update: Optional[Callable[[], Optional[str]]] = None,
+        get_autoupdate_last_applied: Optional[Callable[[], Optional[str]]] = None,
         on_check_for_updates_now: Optional[Callable[[], None]] = None,
         on_toggle_load_on_startup: Optional[Callable[[], None]] = None,
         get_load_model_on_startup: Optional[Callable[[], bool]] = None,
@@ -333,6 +334,7 @@ class SystemTray:
         self._on_toggle_autoupdate = on_toggle_autoupdate
         self._get_autoupdate_last_check = get_autoupdate_last_check
         self._get_autoupdate_last_update = get_autoupdate_last_update
+        self._get_autoupdate_last_applied = get_autoupdate_last_applied
         self._on_check_for_updates_now = on_check_for_updates_now
         self._on_toggle_load_on_startup = on_toggle_load_on_startup
         self._get_load_model_on_startup = get_load_model_on_startup
@@ -438,6 +440,9 @@ class SystemTray:
                 tooltip = f"VoxNote - {label}"
                 if state in ("client_connecting", "client_disconnected") and self._state_error:
                     tooltip += f"\n{self._state_error}"
+                applied = self._update_applied_label_now()
+                if applied:
+                    tooltip += f"\nLast update applied: {applied}"
                 self._icon.title = tooltip
             except OSError as e:
                 # WinError 1402 (invalid cursor handle) occurs when pystray's
@@ -1347,6 +1352,16 @@ class SystemTray:
         except Exception:
             return False
 
+    def _update_applied_label_now(self) -> Optional[str]:
+        cb = getattr(self, "_get_autoupdate_last_applied", None)
+        if cb is None:
+            return None
+        try:
+            value = cb()
+        except Exception:
+            return None
+        return str(value) if value else None
+
     def _level_meter_enabled_now(self) -> bool:
         if not self._get_show_level_meter:
             return False
@@ -1589,7 +1604,16 @@ class SystemTray:
                     enabled=False,
                 )
             )
-        if self._get_autoupdate_last_update:
+        applied_label = self._update_applied_label_now()
+        if getattr(self, "_get_autoupdate_last_applied", None):
+            settings_items.append(
+                pystray.MenuItem(
+                    f"Last update applied: {applied_label or 'never'}",
+                    None,
+                    enabled=False,
+                )
+            )
+        elif self._get_autoupdate_last_update:
             try:
                 last_update = self._get_autoupdate_last_update()
             except Exception:

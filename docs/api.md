@@ -390,7 +390,7 @@ Fields:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| device_id | string | Yes | Paired device id, used as the jsonl filename stem (sanitized to `[A-Za-z0-9-]`). For a paired-device bearer it must equal the authenticated device id (mismatch is rejected with 400); API-key/loopback callers keep supplying their own id. |
+| device_id | string | Yes | Used as the jsonl filename stem (sanitized to `[A-Za-z0-9-]`). For a paired-device bearer the server ignores this field and files the entry under the authenticated device id (older Android clients derived a local id from the token hash); API-key/loopback callers keep supplying their own id. |
 | device_name | string | Yes | Cosmetic label. |
 | level | string | Yes | One of `INFO`, `WARN`, `ERROR`, `ASR`, `COPY`, `HEALTH`, `PAIR`, `REC`, `APP`. |
 | message | string | Yes | Short message. |
@@ -605,7 +605,7 @@ Requires a paired-device bearer token (API_KEY/loopback callers get `403 {"detai
 
 After pairing, the desktop client stores `.selected_api_endpoint_token` (bearer token), `.selected_api_endpoint_cert` (host certificate PEM) and `.selected_api_endpoint_host_id` (64-hex `host_id`), plus URL/port/fallbacks, under the project root; all are gitignored `.selected_*` files. Every request and health probe uses an SSLContext trusting only the pinned certificate (`check_hostname=False`, no system CA trust). Missing/invalid pin, certificate/id mismatch or any persisted `http://` URL fails closed with a "Forget host and re-pair" error; Disconnect from Host clears all three files together.
 
-**Client fallback order:** the desktop client probes the entered primary first, then user alternates in order, then learned Tailscale routes. `/health` `addresses` only contribute Tailscale `100.64.0.0/10` IPv4 routes, stored in separate scoped keys (`.selected_api_endpoint_learned_*`) and valid only for the primary `host:port` they were learned on; removing a learned route in the UI marks it suppressed for that scope, and re-pairing or changing host/port clears old learned/suppressed state. Invalid fallbacks (`localhost`, loopback/link-local/multicast/unspecified/`172.16.0.0/12`, shorthand numeric IPs, `http://`) are dropped with a warning and persisted junk is rewritten; a failed scan reports the entered primary.
+**Client fallback order:** the desktop client probes the entered primary first, then user alternates in order, then learned Tailscale routes. `/health` `addresses` only contribute Tailscale `100.64.0.0/10` IPv4 routes, stored in separate scoped keys (`.selected_api_endpoint_learned_*`) and valid only for the primary `host:port` they were learned on; removing a learned route in the UI marks it suppressed for that scope, and re-pairing or changing host/port clears old learned/suppressed state. Invalid fallbacks (`localhost`, loopback/link-local/multicast/unspecified/`172.16.0.0/12`, shorthand numeric IPs, `http://`) are dropped with a warning and persisted junk is rewritten; on first read of a pre-migration list, non-Tailscale same-/24-as-primary LAN alternates (stale addresses advertised by old hosts) are also dropped once. A failed scan reports the entered primary.
 
 ## Admin surface endpoints (loopback only)
 

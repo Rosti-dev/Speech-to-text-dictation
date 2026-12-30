@@ -712,6 +712,7 @@ class Application:
             on_toggle_autoupdate=self._toggle_autoupdate,
             get_autoupdate_last_check=self._get_autoupdate_last_check,
             get_autoupdate_last_update=self._get_autoupdate_last_update,
+            get_autoupdate_last_applied=self._get_autoupdate_last_applied_label,
             on_toggle_load_on_startup=self._toggle_load_model_on_startup,
             get_load_model_on_startup=self._is_load_model_on_startup_enabled,
             on_check_for_updates_now=self._check_for_updates_now,
@@ -6538,6 +6539,57 @@ class Application:
         cleaned_base = api_endpoint.sanitize_fallback_urls(
             base_tokens, port, primary_url
         )
+        # Pre-74df556 clients merged host-advertised addresses straight into
+        # the user alternate list. Older hosts could advertise stale LAN
+        # addresses from gethostbyname_ex() (same /24 as the primary but not
+        # the host); drop those once when reading such a legacy list. A list
+        # written by current code has the learned-* keys and is never touched.
+        if persisted_raw and primary_host:
+            sentinel = "\x00voxnote-missing\x00"
+            learned_keys_missing = all(
+                self._load_persisted(
+                    f"api_endpoint_learned_{suffix}", sentinel
+                )
+                == sentinel
+                for suffix in ("host", "urls", "suppressed", "suppressed_scope")
+            )
+            if learned_keys_missing:
+                import ipaddress
+
+                try:
+                    primary_ip = ipaddress.ip_address(primary_host)
+                except ValueError:
+                    primary_ip = None
+                if isinstance(primary_ip, ipaddress.IPv4Address):
+                    same_lan = ipaddress.ip_network(
+                        f"{primary_ip}/24", strict=False
+                    )
+                    stale: list[str] = []
+                    for candidate in cleaned_base:
+                        host = _endpoint_host_of(candidate)
+                        try:
+                            ip = ipaddress.ip_address(host)
+                        except ValueError:
+                            continue
+                        if (
+                            isinstance(ip, ipaddress.IPv4Address)
+                            and ip != primary_ip
+                            and ip in same_lan
+                            and not api_endpoint._is_tailscale_ip(host)
+                        ):
+                            stale.append(candidate)
+                    if stale:
+                        cleaned_base = [
+                            candidate
+                            for candidate in cleaned_base
+                            if candidate not in stale
+                        ]
+                        self.logger.info(
+                            "Dropped %d stale legacy LAN alternate route(s) "
+                            "on the primary's /24: %s",
+                            len(stale),
+                            ", ".join(stale),
+                        )
         if persisted_raw and (
             not stored_valid
             or json.dumps(cleaned_base) != json.dumps(stored_list)
@@ -7258,6 +7310,64 @@ class Application:
         except Exception:
             return None
         return prefs.autoupdate_last_update_at
+
+    def _record_update_applied(self) -> None:
+        """Record when the currently running build first started.
+
+        ``autoupdate_last_update_at`` marks a pull, not when the new code
+        actually took effect. Each launch compares the running build
+        identity with the last recorded one; a change (autoupdate restart,
+        git pull, installer update) stamps ``last_applied_at`` with now.
+        """
+        try:
+            from src.autoupdate import current_build_identity
+
+            identity, _label = current_build_identity()
+            prefs = load_user_prefs()
+            if (
+                prefs.autoupdate_last_applied_at
+                and prefs.autoupdate_last_applied_build == identity
+            ):
+                return
+            now_iso = datetime.datetime.now(datetime.timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            update_user_pref(
+                autoupdate_last_applied_at=now_iso,
+                autoupdate_last_applied_build=identity,
+            )
+            self.logger.info(
+                "Update applied: running %s since %s", identity, now_iso
+            )
+        except Exception:
+            self.logger.debug(
+                "Could not record applied update timestamp", exc_info=True
+            )
+
+    def _get_autoupdate_last_applied_label(self) -> Optional[str]:
+        """Human label for the tray/Settings: local time plus build label."""
+        try:
+            prefs = load_user_prefs()
+        except Exception:
+            return None
+        at = prefs.autoupdate_last_applied_at
+        if not at:
+            return None
+        try:
+            dt = datetime.datetime.fromisoformat(
+                str(at).replace("Z", "+00:00")
+            ).astimezone()
+            when = dt.strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            when = str(at)
+        build = str(prefs.autoupdate_last_applied_build or "")
+        label = ""
+        if build.startswith("git:"):
+            label = build.split(":", 1)[1][:8]
+        elif build.startswith("install:"):
+            parts = build.split(":")
+            label = f"v{parts[1]}" if len(parts) > 1 else "installed"
+        return f"{when} ({label})" if label else when
 
     def _get_restart_update_label(self) -> Optional[str]:
         """Short SHA shown in the tray while a pulled update awaits restart."""
@@ -8313,6 +8423,41 @@ class Application:
         except Exception:
             self.logger.exception(
                 "Failed to add the Recording Archive settings section"
+            )
+        try:
+            from src import __version__ as app_version
+            from src.settings_dialog import SettingsSection
+
+            def _about_version() -> str:
+                return str(app_version)
+
+            def _about_last_applied() -> str:
+                return self._get_autoupdate_last_applied_label() or "never"
+
+            sections.append(
+                SettingsSection(
+                    title="About VoxNote",
+                    description=(
+                        "Installed version and when the running build was "
+                        "first started after the last update."
+                    ),
+                    controls=[
+                        {
+                            "kind": "label",
+                            "label": "Version:",
+                            "get_value": _about_version,
+                        },
+                        {
+                            "kind": "label",
+                            "label": "Last update applied:",
+                            "get_value": _about_last_applied,
+                        },
+                    ],
+                )
+            )
+        except Exception:
+            self.logger.exception(
+                "Failed to add the About VoxNote settings section"
             )
 
         # on_apply: refresh the tray menu so labels (e.g. autoupdate
@@ -9626,6 +9771,9 @@ class Application:
 
     def run(self) -> None:
         self.logger.info("VoxNote starting...")
+        # Record this build's first launch before the tray menu is built so
+        # the "Last update applied" label reflects the running code.
+        self._record_update_applied()
         self.logger.info("Model: %s", self.config.model.active)
         self.logger.info("Hotkey: %s", self.config.hotkey.combo)
         self.logger.info("Silence threshold: %.1fs", self.config.vad.silence_threshold)

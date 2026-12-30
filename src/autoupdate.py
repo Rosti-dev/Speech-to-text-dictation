@@ -135,6 +135,46 @@ def current_head_short(length: int = 8) -> str:
     return head[:length] if head else ""
 
 
+def current_build_identity() -> tuple[str, str]:
+    """Return ``(stable_identity, short_label)`` for the running code.
+
+    ``stable_identity`` changes whenever the running code changes, so the
+    app can record the moment an update actually became active (first launch
+    of the new build). Git checkouts use the full HEAD hash; installed builds
+    without ``.git`` use the app version plus the source mtime. Never raises.
+    """
+    try:
+        head = _get_local_head()
+    except Exception:
+        head = None
+    if head:
+        return f"git:{head}", head[:8]
+    try:
+        from src import __version__ as version
+    except Exception:
+        version = "unknown"
+    newest = 0.0
+    try:
+        candidates = list((PROJECT_ROOT / "src").rglob("*.py"))
+        candidates += [
+            PROJECT_ROOT / "launch.pyw",
+            PROJECT_ROOT / "run.py",
+        ]
+        for candidate in candidates:
+            try:
+                newest = max(newest, candidate.stat().st_mtime)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    if newest <= 0:
+        try:
+            newest = Path(sys.executable).stat().st_mtime
+        except OSError:
+            newest = 0.0
+    return f"install:{version}:{int(newest)}", f"v{version}"
+
+
 def check_and_update(enabled: bool, force_check: bool = False) -> UpdateResult:
     """Check GitHub and pull latest if autoupdate is enabled.
 
