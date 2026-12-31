@@ -82,15 +82,24 @@ class PendingStore(
      * its own folder before the pending file is deleted on completion.
      */
     private val retainCallAudio: (suspend (AudioJob, java.io.File) -> Unit)? = null,
+    /**
+     * Fired after a retryable job is parked or an upload ends in a retryable
+     * Retained outcome. Never invoked while the store lock is held and never
+     * allowed to throw; callers use it to re-arm live sweeps and the
+     * background retry job.
+     */
+    private val onRetryablePending: (() -> Unit)? = null,
 ) {
     constructor(
         app: Context,
         retainCallAudio: (suspend (AudioJob, java.io.File) -> Unit)? = null,
+        onRetryablePending: (() -> Unit)? = null,
     ) : this(
         File(app.filesDir, "pending"),
         File(app.cacheDir, "pending"),
         2L * 1024 * 1024 * 1024,
         retainCallAudio,
+        onRetryablePending,
     )
 
     data class PendingItem(val file: File, val job: AudioJob) {
@@ -418,36 +427,82 @@ class PendingStore(
      * This only rewrites the sidecar; the authoritative PC-output gate is
      * [process], which refuses to upload "host" jobs until allowed.
      */
-    @Synchronized
     fun retarget(id: String, destination: String): Boolean {
-        val item = get(id) ?: return false
-        val job = item.job
-        if (job.state == "recording" || job.state == "complete" || job.state == "discarded") return false
-        if (job.response != null) return false
-        val normalized = when (destination) {
-            "host" -> "host"
-            "notes" -> "notes"
-            else -> "phone"
+        val changed = synchronized(this) {
+            val item = get(id) ?: return false
+            val job = item.job
+            if (job.state == "recording" || job.state == "complete" || job.state == "discarded") return false
+            if (job.response != null) return false
+            val normalized = when (destination) {
+                "host" -> "host"
+                "notes" -> "notes"
+                else -> "phone"
+            }
+            if (job.target.destination == normalized) return true
+            write(job.copy(
+                target = job.target.copy(destination = normalized),
+                automaticRetry = true,
+                nextAttemptAtMs = 0,
+                error = null,
+            ))
+            true
         }
-        if (job.target.destination == normalized) return true
-        write(job.copy(
-            target = job.target.copy(destination = normalized),
-            automaticRetry = true,
-            nextAttemptAtMs = 0,
-            error = null,
-        ))
-        return true
+        // Callback runs AFTER the store monitor is released.
+        if (changed) notifyRetryablePending()
+        return changed
     }
 
     /** Retarget a parked job to phone output. */
     fun retargetToPhone(id: String): Boolean = retarget(id, "phone")
 
-    @Synchronized
-    fun park(id: String, message: String? = null) {
-        val item = get(id) ?: return
-        if (item.job.state != "complete" && item.job.state != "discarded" && item.job.response == null)
-            write(item.job.copy(state = "pending", error = message ?: item.job.error))
+    /**
+     * Write the parked sidecar. With [notify] false the retry callback is
+     * skipped so a caller can emit its own events before waking the sweep
+     * worker or background job (and then call park(id) again to notify).
+     */
+    fun park(id: String, message: String? = null, notify: Boolean = true) {
+        // Callback runs AFTER the store monitor is released so a listener that
+        // touches the store (or schedules work) can never deadlock here.
+        val retryable = synchronized(this) {
+            val item = get(id) ?: return
+            if (item.job.state != "complete" && item.job.state != "discarded" && item.job.response == null) {
+                write(item.job.copy(state = "pending", error = message ?: item.job.error))
+                item.job.automaticRetry
+            } else {
+                false
+            }
+        }
+        if (retryable && notify) notifyRetryablePending()
     }
+
+    private fun notifyRetryablePending() {
+        runCatching { onRetryablePending?.invoke() }
+    }
+
+    /** True when at least one saved job is still waiting for automatic retry. */
+    @Synchronized
+    fun hasAnyRetryable(): Boolean = runCatching {
+        list().any { it.job.response == null && it.job.automaticRetry }
+    }.getOrDefault(false)
+
+    /**
+     * True when any saved job still needs work: a stored response waiting for
+     * local persistence, or a retryable upload. Used to decide whether the
+     * background retry job should be armed at all.
+     */
+    @Synchronized
+    fun hasAnyPendingWork(): Boolean = runCatching {
+        list().any { it.job.response != null || it.job.automaticRetry }
+    }.getOrDefault(false)
+
+    /** True when a retryable saved job belongs to [hostIdentity]. */
+    @Synchronized
+    fun hasRetryableForHost(hostIdentity: String): Boolean = runCatching {
+        list().any {
+            it.job.response == null && it.job.automaticRetry &&
+                it.job.target.hostIdentity == hostIdentity
+        }
+    }.getOrDefault(false)
 
     /** Explicit user deletion only, serialized against every upload owner. */
     /** Call group ids of unfinished call jobs, for note clear/delete cleanup. */
@@ -558,8 +613,10 @@ class PendingStore(
                         // Conditional write: an abort/delete while the upload
                         // was in flight must not be overwritten by a retry.
                         if (!writeIfNotTombstoned(job)) return Outcome.AlreadyCompleted
-                        if (!retryable || attempt == AsrRetryPolicy.MAX_ATTEMPTS || pause > AsrRetryPolicy.MAX_FOREGROUND_WAIT_MS)
+                        if (!retryable || attempt == AsrRetryPolicy.MAX_ATTEMPTS || pause > AsrRetryPolicy.MAX_FOREGROUND_WAIT_MS) {
+                            if (retryable) notifyRetryablePending()
                             return Outcome.Retained(message, next)
+                        }
                         onRetry(attempt, message)
                         wait(pause)
                     }

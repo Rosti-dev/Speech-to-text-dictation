@@ -56,6 +56,14 @@ object UpdatePolicy {
     const val AUTO_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
 
     /**
+     * Minimum spacing between on-open (foreground) checks. The daily job still
+     * runs at [AUTO_CHECK_INTERVAL_MS]; this only lets an app launch re-check
+     * the Releases ETag more often so a freshly replaced release asset is
+     * noticed on the next open instead of up to a day later.
+     */
+    const val ON_OPEN_CHECK_INTERVAL_MS = 15L * 60 * 1000
+
+    /**
      * True when the daily check window allows a check: the backoff/rate-limit
      * gate passed and either no check ran yet or [minIntervalMs] elapsed.
      */

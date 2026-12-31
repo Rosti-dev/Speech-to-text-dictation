@@ -882,6 +882,7 @@ class AsrReliabilityTest {
             val recorder = MockRecorder()
             val pipeline = RecordingPipeline(recorder, AudioChunker(temp.newFolder()), api(), { "token" }, { "auto" },
                 store, { host.target }, hostOutputAllowed = { true },
+                recoverPending = false,
                 persistTranscript = { _, _ -> fail("Canceled recording must not reach History") })
             try {
                 pipeline.start(RecordingPipeline.Mode.BATCH)

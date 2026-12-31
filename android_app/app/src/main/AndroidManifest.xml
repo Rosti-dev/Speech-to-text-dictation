@@ -141,6 +141,12 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- One-off background retry for parked dictations (no live owner). -->
+        <service
+            android:name=".audio.PendingRetryJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Records the update notice after VoxNote replaces itself. -->
         <receiver
             android:name=".update.UpdatePackageReplacedReceiver"

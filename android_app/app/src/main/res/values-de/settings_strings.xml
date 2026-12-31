@@ -100,6 +100,8 @@
     <string name="settings_updates_checking">Suche nach Updates...</string>
     <string name="settings_updates_up_to_date">Aktuell</string>
     <string name="settings_updates_available">Update verfügbar: %1$s</string>
+    <string name="settings_updates_available_build">Update verfügbar: Build %1$d (Release %2$s)</string>
+    <string name="settings_updates_up_to_date_detail">Release %1$s, installiert ist %2$s</string>
     <string name="settings_updates_size">%1$s, %2$s</string>
     <string name="settings_updates_download_install">Herunterladen und installieren</string>
     <string name="settings_updates_downloading">Wird heruntergeladen... %1$s von %2$s</string>

@@ -5,13 +5,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -66,7 +67,9 @@ class HealthMonitor(
     private val supervisor = SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.IO + supervisor)
     private var job: Job? = null
-    private var boosted = false
+    @Volatile private var boosted = false
+    /** Wakes a sleeping probe loop early (boost turned on). */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /** Serializes probes so a manual [checkNow] never races the poll loop. */
     private val probeLock = Mutex()
@@ -81,10 +84,14 @@ class HealthMonitor(
             while (true) {
                 val s = runProbe()
                 failures = if (s is Status.Ok) 0 else failures + 1
-                // Exponential backoff capped at 30s; faster when boosted.
+                // Exponential backoff; while boosted (keyboard open) failures
+                // stay capped at 3s so a returning host is noticed quickly.
+                // A conflated wake signal cuts the wait short when boost()
+                // turns on, so a sleeping loop does not miss a recovery.
                 val base = if (boosted) 3_000L else 10_000L
                 val backoff = if (failures == 0) base else (base shl failures.coerceAtMost(3))
-                delay(minOf(backoff, 30_000L))
+                val cap = if (boosted) 3_000L else 30_000L
+                withTimeoutOrNull(minOf(backoff, cap)) { wake.receive() }
             }
         }
     }
@@ -112,8 +119,14 @@ class HealthMonitor(
         s
     }
 
-    /** Speed up polling while the user is actively recording. */
-    fun boost(enabled: Boolean) { boosted = enabled }
+    /**
+     * Speed up polling while the user is actively recording. Turning the
+     * boost on also wakes a sleeping probe loop so the next probe runs now.
+     */
+    fun boost(enabled: Boolean) {
+        boosted = enabled
+        if (enabled) wake.trySend(Unit)
+    }
 
     fun stop() {
         job?.cancel(); job = null

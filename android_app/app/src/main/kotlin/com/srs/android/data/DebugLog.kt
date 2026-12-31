@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Lightweight in-memory ring buffer of debug events surfaced in the
@@ -34,17 +35,25 @@ class DebugLog {
     }
 
     data class Entry(
+        /**
+         * Monotonic id (never reused, never reset by [clear]). Consumers that
+         * tail the ring buffer (LogShipper) must compare sequence numbers, not
+         * list indices: once the buffer is full, old entries roll off and an
+         * index-based cursor stops seeing new entries forever.
+         */
+        val seq: Long = 0L,
         val timestampMs: Long,
         val tag: Tag,
         val message: String,
         val detail: String? = null,
     )
 
+    private val nextSeq = AtomicLong(0L)
     private val _events = MutableStateFlow<List<Entry>>(emptyList())
     val events: StateFlow<List<Entry>> = _events.asStateFlow()
 
     fun log(tag: Tag, message: String, detail: String? = null) {
-        val entry = Entry(System.currentTimeMillis(), tag, message, detail)
+        val entry = Entry(nextSeq.incrementAndGet(), System.currentTimeMillis(), tag, message, detail)
         _events.update { (it + entry).takeLast(CAP) }
     }
 

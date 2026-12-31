@@ -1189,6 +1189,18 @@ class UpdatePolicyTest {
     // --- Updater v2 pure helpers -------------------------------------------
 
     @Test
+    fun onOpenCheckUsesShortIntervalButStillHonorsBackoff() {
+        val short = UpdatePolicy.ON_OPEN_CHECK_INTERVAL_MS
+        assertTrue(short in 1..UpdatePolicy.AUTO_CHECK_INTERVAL_MS)
+        assertFalse(UpdatePolicy.autoCheckDue(1_000L, 0L, 1_000L + short - 1, minIntervalMs = short))
+        assertTrue(UpdatePolicy.autoCheckDue(1_000L, 0L, 1_000L + short, minIntervalMs = short))
+        // A network backoff / Retry-After still blocks an earlier on-open check.
+        val blockedUntil = 1_000L + 20L * 60 * 1000
+        assertFalse(UpdatePolicy.autoCheckDue(1_000L, blockedUntil, 1_000L + short, minIntervalMs = short))
+        assertTrue(UpdatePolicy.autoCheckDue(1_000L, blockedUntil, blockedUntil, minIntervalMs = short))
+    }
+
+    @Test
     fun autoCheckDueHonorsIntervalAndBackoff() {
         val interval = UpdatePolicy.AUTO_CHECK_INTERVAL_MS
         assertTrue(UpdatePolicy.autoCheckDue(0L, 0L, 1L))

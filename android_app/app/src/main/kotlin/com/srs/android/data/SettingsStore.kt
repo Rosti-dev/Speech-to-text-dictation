@@ -170,6 +170,15 @@ class SettingsStore(private val app: Context) {
     }
 
     /**
+     * Cold-start read straight from disk: fail closed (false) on any error.
+     * The StateFlow above starts false until DataStore's first emission, so
+     * background jobs must read the persisted grant instead of the flow.
+     */
+    suspend fun loadRemoteOutputGranted(): Boolean = runCatching {
+        app.prefsDataStore.data.first()[Plain.REMOTE_OUTPUT_GRANTED] ?: false
+    }.getOrDefault(false)
+
+    /**
      * A remembered PC grant belongs to the current pairing/host; a new pairing
      * or unpair must never inherit the old permission.
      */

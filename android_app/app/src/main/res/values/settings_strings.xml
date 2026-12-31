@@ -100,6 +100,8 @@
     <string name="settings_updates_checking">Checking for updates...</string>
     <string name="settings_updates_up_to_date">Up to date</string>
     <string name="settings_updates_available">Update available: %1$s</string>
+    <string name="settings_updates_available_build">Update available: build %1$d (release %2$s)</string>
+    <string name="settings_updates_up_to_date_detail">Release %1$s, you are on %2$s</string>
     <string name="settings_updates_size">%1$s, %2$s</string>
     <string name="settings_updates_download_install">Download and install</string>
     <string name="settings_updates_downloading">Downloading... %1$s of %2$s</string>

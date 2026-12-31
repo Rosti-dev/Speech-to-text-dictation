@@ -35,6 +35,16 @@ settings wording (Android vc8 wording applied to the four
 - [ ] Transcript cards: text area scrolls inside a capped height (Android
       vc6); check the SwiftUI equivalent does not clip long transcripts.
 
+### Dictation recovery (Android vc11)
+
+- [ ] Parked dictations retry automatically (fast `/health` probe while a
+      recording is visible, short retry loop, `Retry-After` respected), the
+      transcript is inserted into the same field if it is still open,
+      otherwise saved to History with a "Dictation ready" notification, and a
+      background job retries short recordings after the app/IME is gone.
+- [ ] Diagnostics: log tailing must not use a list index into a capped ring
+      buffer (Android vc11 switched to monotonic sequence numbers).
+
 ### Updater (Android vc3, vc5, vc7, vc8)
 
 Android side-loads APKs and updates itself from GitHub Releases. iOS

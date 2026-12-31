@@ -2,11 +2,12 @@
 
 Native iOS client for the same self-hosted host the Android app talks to.
 
-**Status: source complete, awaiting the first macOS/Xcode build (pre-release).**
+**Status: source complete, awaiting the first macOS/Xcode build (not yet built).**
 This project was written on a Windows machine where no Swift toolchain
-exists, so nothing here has been through `swiftc` yet. The VoxNote 1.0 iOS
-release is held as a pre-release until the first build on a Mac produces a
-signed IPA; treat that first build as a review step, not a formality. The
+exists, so nothing here has been through `swiftc` yet. The iOS app is not
+part of a published release yet; it will be added once the first build on a
+Mac produces a signed IPA. Treat that first build as a review step, not a
+formality. The
 design, the protocol and the reliability rules are the same ones the Android
 client already runs, and the Android implementation is the reference for
 behaviour.
@@ -89,7 +90,8 @@ Requirements: macOS with Xcode 15 or later, and
    ```
 
 Until the archive and export steps above have run on a Mac and produced a
-signed IPA, the VoxNote 1.0 iOS release stays a pre-release.
+signed IPA, the iOS client stays out of the published release (the rolling
+`v1.0` release carries the Android APK).
 
 ### Static checks
 

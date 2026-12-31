@@ -9,6 +9,41 @@ iOS is intentionally not rebuilt for every Android change (see
 `ios/PORT_BACKLOG.md`): Android is the reference implementation and the iOS
 source catches up separately.
 
+## 11 (2026-12-31)
+
+- **Automatic recovery of parked dictations**: a recording that could not be
+  uploaded because the host was briefly unreachable is now retried
+  automatically instead of waiting for a lost one-shot reconnect. While the
+  keyboard is open the health probe stays at 3 s even after failures, the
+  pipeline sweep worker retries every 2 s (1 s while the final upload still
+  holds the queue lock) and respects saved `Retry-After` values. When the
+  retry succeeds and the same field (same `InputConnection`, same session)
+  is still open, the transcript is inserted into that field; otherwise it is
+  saved to History and a "Dictation ready" notification shows the text (tap
+  opens History). A debounced JobScheduler job retries short recordings in
+  the background when neither the keyboard nor the app is live, so leaving
+  the keyboard or the app no longer strands the audio.
+- **Diagnostics log shipping fixed**: `LogShipper` tracked a list index into
+  the 200-entry `DebugLog` ring buffer; once the buffer wrapped at 200
+  entries it stopped shipping for the rest of the process, which is why no
+  phone logs reached the host after Dec 30 16:29. Entries now carry a
+  monotonic sequence number (the shipper follows the sequence, not the
+  index), the unsent queue is capped at 1000, and an HTTP 429 waits for the
+  host's `Retry-After`.
+- **Update notifications name the build and install in one tap**: with the
+  rolling `v1.0` release the tag never changes, so ready notifications and
+  the Ready row now show the build label ("1.0 (11)") instead of "v1.0".
+  The notification has an Install action that opens the app and starts the
+  system installer confirmation, and Settings > Updates shows "Update
+  available: build 11 (release v1.0)" and "Release v1.0, you are on
+  1.0 (10)". On-open checks now run at most every 15 minutes (conditional
+  ETag request; the daily job stays at 24 h), so a freshly replaced release
+  asset is noticed the next time the app is opened.
+- Docs: README and `ios/README.md` now describe the rolling `v1.0` release
+  (not a pre-release) and the `VoxNote-1.0-vc<N>.apk` asset name; the stale
+  local release script that would have moved the tag and marked the release
+  prerelease is retired.
+
 ## 10 (2026-12-30)
 
 - **Log shipping under pairing v3**: `POST /client/logs` now sends the

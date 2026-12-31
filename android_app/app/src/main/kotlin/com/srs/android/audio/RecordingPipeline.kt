@@ -7,6 +7,7 @@ import com.srs.android.data.DebugLog
 import com.srs.android.data.DestinationGate
 import com.srs.android.data.JobTarget
 import com.srs.android.data.PendingStore
+import com.srs.android.data.PendingSweepPolicy
 import com.srs.android.data.SrsApi
 import com.srs.android.data.TranscriptText
 import java.util.UUID
@@ -19,12 +20,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Continuous recording with disposable previews and one durable final job. */
 class RecordingPipeline(
@@ -50,6 +55,10 @@ class RecordingPipeline(
      * enabled bubble does no wakeups while idle.
      */
     private val recoverPending: Boolean = true,
+    /** True while the user is actively waiting (keyboard visible) for a retry. */
+    private val retryPriority: () -> Boolean = { true },
+    /** Wakes the recovery worker when another path parks/schedules a job. */
+    private val retryTick: Flow<Unit> = emptyFlow(),
     /** Session-level "pause media while recording" focus, optional for tests. */
     private val mediaFocus: MediaFocusController? = null,
     private val persistTranscript: suspend (AudioJob, String) -> Unit,
@@ -57,6 +66,19 @@ class RecordingPipeline(
     companion object {
         const val DEFAULT_CHUNK_MILLIS = 4_000L
         const val AUDIO_BITRATE_BPS = 32_000L
+        /** Pipelines with the live recovery worker currently registered. */
+        private val activeRecoveryPipelines = AtomicInteger(0)
+        fun activeRecoveryCount(): Int = activeRecoveryPipelines.get()
+
+        private const val HOST_WAIT_FAST_MS = 2_000L
+        private const val HOST_WAIT_SLOW_START_MS = 10_000L
+        private const val HOST_WAIT_SLOW_MAX_MS = 60_000L
+        private const val BUSY_RETRY_MS = 1_000L
+        private const val RETRY_WAIT_MIN_MS = 1_000L
+        private const val RETRY_WAIT_MAX_MS = 60_000L
+        private const val SWEEP_ERROR_WAIT_MS = 5_000L
+        private const val LOCAL_BACKOFF_START_MS = 5_000L
+        private const val LOCAL_BACKOFF_MAX_MS = 60_000L
     }
 
     enum class Mode { BATCH, PREVIEW, STREAM }
@@ -69,6 +91,12 @@ class RecordingPipeline(
         data class Recovered(val text: String, val destination: String, val sessionId: String? = null) : Event
         data class Retrying(val attempt: Int, val maxAttempts: Int, val message: String, val sessionId: String? = null) : Event
         data class Error(val message: String, val sessionId: String? = null) : Event
+        /**
+         * The current session ended with its audio parked for retry (or held
+         * for a denied PC target). [retryable] tells the keyboard whether it
+         * may re-insert recovered text into the original field.
+         */
+        data class Parked(val sessionId: String, val destination: String, val retryable: Boolean) : Event
         data class Uploaded(val response: AsrResponse, val latencyMs: Long, val chunkIndex: Int) : Event
         data class QualityReport(val audioDurationMs: Long, val transcribeMs: Long, val chunkIndex: Int,
             val language: String, val model: String, val textLength: Int, val textPreview: String) : Event
@@ -90,6 +118,8 @@ class RecordingPipeline(
     private val _events = MutableSharedFlow<Event>(extraBufferCapacity = 32)
     val events = _events.asSharedFlow()
     private val generation = AtomicInteger()
+    private val sweepSignal = Channel<Unit>(Channel.CONFLATED)
+    private val recoveryCounted = java.util.concurrent.atomic.AtomicBoolean(false)
     private var loop: Job? = null
     private var finalizeJob: Job? = null
     @Volatile private var stopping = false
@@ -106,15 +136,16 @@ class RecordingPipeline(
     val sessionId: String? get() = current?.requestId
 
     init {
-        // Also recover while only the keyboard is alive. The dispatcher guard,
-        // not this timer, owns each POST/history completion sequence.
         if (recoverPending) {
-            scope.launch {
-                while (true) {
-                    delay(60_000L)
-                    flushPending()
-                }
-            }
+            if (recoveryCounted.compareAndSet(false, true)) activeRecoveryPipelines.incrementAndGet()
+            // Single lifecycle worker: the process-wide sweepLock guard (not
+            // this worker) owns each POST/history completion sequence.
+            scope.launch { runRecoveryWorker() }
+            // External triggers: a job parked by any path (PendingStore
+            // callback via SrsApplication.pendingRetryTicks) re-evaluates now.
+            scope.launch { retryTick.collect { sweepSignal.trySend(Unit) } }
+            sweepSignal.trySend(Unit)
+            debugLog?.log(DebugLog.Tag.APP, "pending sweep worker armed", "count=${activeRecoveryPipelines.get()}")
         }
     }
 
@@ -290,6 +321,7 @@ class RecordingPipeline(
             } catch (e: Exception) {
                 if (gen == generation.get()) {
                     runCatching { pendingStore.park(item.requestId, e.message) }
+                    clearCurrentIf(item.requestId)
                     _events.tryEmit(Event.Error("Audio retained: ${e.message}", item.requestId))
                     _state.value = State.ERROR
                 }
@@ -352,6 +384,7 @@ class RecordingPipeline(
         startedAtMillis = 0
         _liveText.value = ""
         _state.value = State.IDLE
+        if (recoverPending) flushPending()
     }
 
     private suspend fun tickSnapshot(item: PendingStore.PendingItem, gen: Int) {
@@ -415,6 +448,7 @@ class RecordingPipeline(
         if (gen != generation.get()) return
         if (!item.file.exists() || item.file.length() == 0L) {
             pendingStore.park(item.requestId, "No usable audio captured - retained for review")
+            clearCurrentIf(item.requestId)
             _events.tryEmit(Event.Error("No usable audio captured - recording retained for review", item.requestId))
             return
         }
@@ -431,8 +465,16 @@ class RecordingPipeline(
         )
         runCatching { pendingStore.notePeakAmplitude(item.requestId, peak) }
         if (!hostReady()) {
-            pendingStore.park(item.requestId)
+            // Park without notifying first so the Parked event is enqueued
+            // before the sweep worker / JobService can fire (ordering race:
+            // the IME must arm its field target before Recovered arrives).
+            pendingStore.park(item.requestId, notify = false)
+            val destination = destinationOf(item)
+            clearCurrentIf(item.requestId)
             _events.tryEmit(Event.Error("Saved for retry - host is not ready", item.requestId))
+            _events.tryEmit(Event.Parked(item.requestId, destination, retryable = true))
+            pendingStore.park(item.requestId)
+            flushPending()
             return
         }
         val started = System.currentTimeMillis()
@@ -469,22 +511,58 @@ class RecordingPipeline(
                 }
                 _events.tryEmit(Event.QualityReport((audioBytes * 8_000L) / AUDIO_BITRATE_BPS,
                     System.currentTimeMillis() - started, 1, language(), outcome.response.model ?: "unknown", text.length, text.take(80)))
+                if (text.isBlank()) clearCurrentIf(item.requestId)
             }
             is PendingStore.Outcome.Retained -> {
-                pendingStore.park(item.requestId, outcome.message)
+                pendingStore.park(item.requestId, outcome.message, notify = false)
+                val retryable = runCatching {
+                    pendingStore.get(item.requestId)?.job?.automaticRetry == true
+                }.getOrDefault(false)
+                val destination = destinationOf(item)
+                clearCurrentIf(item.requestId)
                 _events.tryEmit(Event.Error(outcome.message, item.requestId))
+                _events.tryEmit(Event.Parked(item.requestId, destination, retryable))
+                pendingStore.park(item.requestId)
+                flushPending()
             }
             PendingStore.Outcome.HostNotAllowed -> {
                 val message = PendingStore.Outcome.HostNotAllowed.message
-                pendingStore.park(item.requestId, message)
+                pendingStore.park(item.requestId, message, notify = false)
+                val destination = destinationOf(item)
+                clearCurrentIf(item.requestId)
                 _events.tryEmit(Event.Error(message, item.requestId))
+                _events.tryEmit(Event.Parked(item.requestId, destination, retryable = false))
+                pendingStore.park(item.requestId)
+                flushPending()
             }
             PendingStore.Outcome.Busy -> {
-                pendingStore.park(item.requestId)
+                pendingStore.park(item.requestId, notify = false)
+                val destination = destinationOf(item)
+                clearCurrentIf(item.requestId)
                 _events.tryEmit(Event.Error("Saved for retry - another audio job is processing", item.requestId))
+                _events.tryEmit(Event.Parked(item.requestId, destination, retryable = true))
+                pendingStore.park(item.requestId)
+                flushPending()
             }
-            PendingStore.Outcome.AlreadyCompleted -> Unit
+            PendingStore.Outcome.AlreadyCompleted -> clearCurrentIf(item.requestId)
         }
+    }
+
+    /** Latest saved destination for [item], falling back to the snapshot. */
+    private fun destinationOf(item: PendingStore.PendingItem): String =
+        runCatching { pendingStore.get(item.requestId)?.job?.target?.destination }.getOrNull()
+            ?: item.destination
+
+    /**
+     * A parked/errored session is finished as a live capture: clearing
+     * [current] makes [sessionId] null while idle so background recovery can
+     * safely insert into the keyboard field once the host is back. The
+     * successful-transcript path keeps it until the Transcribed event has
+     * been delivered (the IME verifies session equality against it).
+     */
+    @Synchronized
+    private fun clearCurrentIf(id: String) {
+        if (current?.requestId == id) current = null
     }
 
     private suspend fun process(item: PendingStore.PendingItem) = pendingStore.process(item, api, token(), jobTarget(),
@@ -494,6 +572,14 @@ class RecordingPipeline(
         })
 
     fun flushPending() {
+        if (recoverPending) {
+            // Immediate; CONFLATED keeps a single pending wake while the
+            // worker is mid-sweep, so ready-transition triggers are never lost.
+            sweepSignal.trySend(Unit)
+            return
+        }
+        // One-shot path for pipelines that do not own the recovery worker
+        // (tests, notes, floating bubble).
         if (!hostReady()) return
         scope.launch {
             try {
@@ -522,9 +608,212 @@ class RecordingPipeline(
         }
     }
 
+    /**
+     * Single lifecycle loop for parked-job recovery. Purely event/timer
+     * driven (never exits while the pipeline is alive), waits on the
+     * conflated [sweepSignal] so external triggers wake it early, and always
+     * re-evaluates host readiness, pairing and due times on every pass.
+     *
+     * Stored-response jobs only need local persistence: they are finalized
+     * before (and independent of) pairing, host readiness and PC output
+     * gates. Upload work (response == null) respects those gates. A Retained
+     * outcome with no server delay backs off locally per job instead of
+     * blocking the jobs queued behind it.
+     */
+    private suspend fun runRecoveryWorker() {
+        // Legacy sidecars (pending_*.ogg) are migrated once per pipeline life.
+        runCatching { pendingStore.migrateIfNeeded(jobTarget()) }
+        var slowHostDelay = HOST_WAIT_SLOW_START_MS
+        var localBackoffMs = LOCAL_BACKOFF_START_MS
+        val localBackoffUntil = mutableMapOf<String, Long>()
+        while (true) {
+            var waitMs: Long? = null
+            var processed = 0
+            var sleepOnSignal = false
+            try {
+                val route = jobTarget()
+                val allowHost = hostOutputAllowed()
+                val paired = PendingSweepPolicy.isPaired(token(), route)
+                val items = pendingStore.list()
+                val ids = items.map { it.requestId }.toSet()
+                localBackoffUntil.keys.retainAll(ids)
+                if (localBackoffUntil.isEmpty()) localBackoffMs = LOCAL_BACKOFF_START_MS
+
+                // 1. Stored responses: local persistence only, never gated.
+                val stored = items.filter {
+                    it.job.response != null && it.job.state != "complete" && it.job.state != "discarded"
+                }
+                var storedBusy = false
+                for (item in stored) {
+                    val freshNow = System.currentTimeMillis()
+                    if (localBackoffUntil[item.requestId]?.let { it > freshNow } == true) continue
+                    val outcome = process(item)
+                    processed++
+                    when (outcome) {
+                        is PendingStore.Outcome.Completed -> {
+                            localBackoffUntil.remove(item.requestId)
+                            debugLog?.log(DebugLog.Tag.ASR, "pending sweep stored response recovered",
+                                "id=${item.requestId} dest=${item.destination} len=${outcome.response.text.length}")
+                            _events.tryEmit(Event.Recovered(outcome.response.text, item.destination, item.requestId))
+                        }
+                        PendingStore.Outcome.AlreadyCompleted -> continue
+                        PendingStore.Outcome.HostNotAllowed -> continue
+                        PendingStore.Outcome.Busy -> {
+                            storedBusy = true
+                            break
+                        }
+                        is PendingStore.Outcome.Retained -> {
+                            if (outcome.retryAtMs > freshNow) {
+                                waitMs = (outcome.retryAtMs - freshNow)
+                                    .coerceIn(RETRY_WAIT_MIN_MS, RETRY_WAIT_MAX_MS)
+                                debugLog?.log(DebugLog.Tag.APP, "pending sweep stored retained",
+                                    "id=${item.requestId} wait_ms=$waitMs retry_at=${outcome.retryAtMs}")
+                                break
+                            }
+                            localBackoffUntil[item.requestId] = freshNow + localBackoffMs
+                            localBackoffMs = (localBackoffMs * 2).coerceAtMost(LOCAL_BACKOFF_MAX_MS)
+                            debugLog?.log(DebugLog.Tag.APP, "pending sweep stored retained locally",
+                                "id=${item.requestId} backoff_ms=$localBackoffMs")
+                        }
+                    }
+                }
+
+                if (storedBusy) {
+                    debugLog?.log(DebugLog.Tag.APP, "pending sweep busy on stored response; retrying",
+                        "wait_ms=$BUSY_RETRY_MS")
+                    waitMs = BUSY_RETRY_MS
+                } else if (waitMs == null) {
+                    // 2. Upload work (response == null): pairing/health/PC gate.
+                    val eligible = items.filter {
+                        it.job.response == null &&
+                            PendingSweepPolicy.isEligible(it.job, route, allowHost, includeLong = true)
+                    }
+                    if (eligible.isEmpty()) {
+                        if (processed == 0) sleepOnSignal = true
+                        debugLog?.log(DebugLog.Tag.APP, "pending sweep idle", "items=${items.size}")
+                    } else if (!paired) {
+                        // Pairing changes re-arm via new recording/flush/health triggers.
+                        sleepOnSignal = true
+                        debugLog?.log(DebugLog.Tag.APP, "pending sweep waiting for pairing",
+                            "eligible=${eligible.size} identity=${route.hostIdentity.take(8)}")
+                    } else if (!hostReady()) {
+                        val priority = retryPriority()
+                        val wait = if (priority) HOST_WAIT_FAST_MS else slowHostDelay
+                        debugLog?.log(DebugLog.Tag.APP, "pending sweep waiting for host",
+                            "wait_ms=$wait priority=$priority eligible=${eligible.size}")
+                        waitMs = wait
+                        if (!priority) {
+                            slowHostDelay = (slowHostDelay * 2).coerceAtMost(HOST_WAIT_SLOW_MAX_MS)
+                        }
+                    } else {
+                        slowHostDelay = HOST_WAIT_SLOW_START_MS
+                        val now = System.currentTimeMillis()
+                        val due = eligible.filter {
+                            localBackoffUntil[it.requestId]?.let { until -> until > now } != true &&
+                                PendingSweepPolicy.shouldAttempt(it.job, route, allowHost, paired = true,
+                                    includeLong = true, now = now)
+                        }
+                        if (due.isEmpty()) {
+                            val nextDue = PendingSweepPolicy.nextDueAt(
+                                items.map { it.job }, route, allowHost, includeLong = true, now = now
+                            )
+                            waitMs = nextDue?.let {
+                                (it - now).coerceIn(RETRY_WAIT_MIN_MS, RETRY_WAIT_MAX_MS)
+                            }
+                            debugLog?.log(DebugLog.Tag.APP, "pending sweep waiting for retry",
+                                "wait_ms=$waitMs next_in_ms=${nextDue?.let { it - now }} eligible=${eligible.size}")
+                        } else {
+                            for (item in due) {
+                                val freshNow = System.currentTimeMillis()
+                                // Guard: a candidate that stopped matching mid-sweep must
+                                // not spin the loop.
+                                if (localBackoffUntil[item.requestId]?.let { it > freshNow } == true) continue
+                                if (!PendingSweepPolicy.shouldAttempt(item.job, route, allowHost, paired = true,
+                                        includeLong = true, now = freshNow)) continue
+                                val outcome = process(item)
+                                processed++
+                                when (outcome) {
+                                    is PendingStore.Outcome.Completed -> {
+                                        slowHostDelay = HOST_WAIT_SLOW_START_MS
+                                        localBackoffUntil.remove(item.requestId)
+                                        debugLog?.log(DebugLog.Tag.ASR, "pending sweep recovered",
+                                            "id=${item.requestId} dest=${item.destination} len=${outcome.response.text.length}")
+                                        _events.tryEmit(Event.Recovered(outcome.response.text, item.destination, item.requestId))
+                                    }
+                                    PendingStore.Outcome.AlreadyCompleted -> continue
+                                    PendingStore.Outcome.HostNotAllowed -> continue
+                                    PendingStore.Outcome.Busy -> {
+                                        debugLog?.log(DebugLog.Tag.APP, "pending sweep busy; retrying",
+                                            "id=${item.requestId} wait_ms=$BUSY_RETRY_MS")
+                                        waitMs = BUSY_RETRY_MS
+                                        break
+                                    }
+                                    is PendingStore.Outcome.Retained -> {
+                                        if (outcome.retryAtMs > freshNow) {
+                                            // Host asked to wait: do not hammer, do not
+                                            // let later jobs jump the Retry-After.
+                                            val wait = (outcome.retryAtMs - freshNow)
+                                                .coerceIn(RETRY_WAIT_MIN_MS, RETRY_WAIT_MAX_MS)
+                                            debugLog?.log(DebugLog.Tag.APP, "pending sweep retained",
+                                                "id=${item.requestId} wait_ms=$wait retry_at=${outcome.retryAtMs}")
+                                            waitMs = wait
+                                            break
+                                        }
+                                        // No server delay (local persist failure, incomplete
+                                        // import): back off just this job and keep going.
+                                        localBackoffUntil[item.requestId] = freshNow + localBackoffMs
+                                        localBackoffMs = (localBackoffMs * 2).coerceAtMost(LOCAL_BACKOFF_MAX_MS)
+                                        debugLog?.log(DebugLog.Tag.APP, "pending sweep retained locally",
+                                            "id=${item.requestId} backoff_ms=$localBackoffMs")
+                                        continue
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (waitMs == null && processed > 0) {
+                    // More work may be due: re-evaluate immediately. The next
+                    // pass either finds it or falls through to a timer/signal.
+                    continue
+                }
+                // Any locally backed-off job keeps the worker waking for its
+                // own retry (clamped 1..60 s).
+                val upcoming = localBackoffUntil.values.minOrNull()?.let {
+                    (it - System.currentTimeMillis()).coerceIn(RETRY_WAIT_MIN_MS, RETRY_WAIT_MAX_MS)
+                }
+                if (waitMs == null && !sleepOnSignal && upcoming == null) {
+                    // All candidates were skipped by re-evaluation: never spin.
+                    waitMs = RETRY_WAIT_MIN_MS
+                }
+                if (upcoming != null) {
+                    waitMs = if (waitMs == null) upcoming else minOf(waitMs, upcoming)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debugLog?.logError("pending sweep failed; audio retained", e)
+                waitMs = SWEEP_ERROR_WAIT_MS
+            }
+            val wait = waitMs
+            if (wait != null) waitSweepSignal(wait) else awaitSweepSignal()
+        }
+    }
+
+    private suspend fun awaitSweepSignal() {
+        sweepSignal.receive()
+    }
+
+    private suspend fun waitSweepSignal(ms: Long) {
+        withTimeoutOrNull(ms.coerceAtLeast(1L)) { sweepSignal.receive() }
+    }
+
     fun shutdown() {
         cancel()
         scope.cancel()
+        if (recoverPending && recoveryCounted.compareAndSet(true, false)) {
+            activeRecoveryPipelines.decrementAndGet()
+        }
     }
 }
 

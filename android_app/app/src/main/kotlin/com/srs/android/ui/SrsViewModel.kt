@@ -47,6 +47,7 @@ import com.srs.android.data.UpdateStatePolicy
 import com.srs.android.data.UpdateStatePolicy.UpdateStartupEffect
 import com.srs.android.data.GitHubRelease
 import com.srs.android.data.JobTarget
+import com.srs.android.update.InstallGate
 import com.srs.android.update.UpdateManager
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -1450,7 +1451,7 @@ class SrsViewModel(
                         .getOrDefault(false)
                     _updateUiState.value = UpdateUiState.Ready(
                         ready.targetVersionCode,
-                        ready.targetName,
+                        UpdateStatePolicy.readyLabel(ready.targetName, ready.tag, ready.targetVersionCode),
                         blockedByRecording = busy,
                         cancelled = ready.state == "cancelled",
                     )
@@ -1519,6 +1520,7 @@ class SrsViewModel(
             val sizeBytes: Long,
             val repo: String,
             val token: String,
+            val versionCode: Long? = null,
         ) : UpdateUiState
         data class Downloading(val doneBytes: Long, val totalBytes: Long) : UpdateUiState
         data class Ready(
@@ -1577,7 +1579,13 @@ class SrsViewModel(
     private var pendingRepo: String? = null
     private var pendingToken: String? = null
     private var lastReleaseHtmlUrl: String? = null
+    /** Download / install flow. Never used by the periodic release check. */
     private var updateJob: Job? = null
+    /**
+     * Release check only. Kept separate from [updateJob] so an on-open check
+     * cannot make installReadyFromNotification() drop a notification tap.
+     */
+    private var checkJob: Job? = null
     private var pendingUpdatedNotice: String? = null
 
     /** One-time "Updated to version ..." notice for the main screen snackbar. */
@@ -1640,6 +1648,8 @@ class SrsViewModel(
 
         updateJob?.cancel()
         updateJob = null
+        checkJob?.cancel()
+        checkJob = null
         clearPendingUpdate()
         _updateUiState.value = UpdateUiState.Idle
 
@@ -1688,7 +1698,7 @@ class SrsViewModel(
                 .getOrDefault(false)
             _updateUiState.value = UpdateUiState.Ready(
                 ready.targetVersionCode,
-                ready.targetName,
+                UpdateStatePolicy.readyLabel(ready.targetName, ready.tag, ready.targetVersionCode),
                 blockedByRecording = busy,
                 cancelled = ready.state == "cancelled",
             )
@@ -1704,6 +1714,7 @@ class SrsViewModel(
                 selected.asset.size,
                 repo,
                 token,
+                UpdatePolicy.assetVersionCodeHint(selected.asset),
             )
         } else {
             UpdateUiState.Idle
@@ -1712,8 +1723,8 @@ class SrsViewModel(
 
     /** Manual or throttled (once a day, auto-check on) GitHub Releases check. */
     fun checkForUpdates(manual: Boolean) {
-        if (updateJob?.isActive == true) return
-        updateJob = viewModelScope.launch(Dispatchers.IO) {
+        if (checkJob?.isActive == true) return
+        checkJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 if (!manual) {
                     val auto = runCatching { settings.loadUpdateAutoCheck() }.getOrDefault(true)
@@ -1721,7 +1732,12 @@ class SrsViewModel(
                     val st = runCatching { settings.loadUpdateCheckState() }.getOrNull()
                     val now = System.currentTimeMillis()
                     if (st != null &&
-                        !UpdatePolicy.autoCheckDue(st.lastCheckAtMs, st.nextAllowedAtMs, now)
+                        !UpdatePolicy.autoCheckDue(
+                            st.lastCheckAtMs,
+                            st.nextAllowedAtMs,
+                            now,
+                            minIntervalMs = UpdatePolicy.ON_OPEN_CHECK_INTERVAL_MS,
+                        )
                     ) {
                         return@launch
                     }
@@ -1756,6 +1772,7 @@ class SrsViewModel(
                             outcome.selected.asset.size,
                             outcome.repo,
                             outcome.token,
+                            UpdatePolicy.assetVersionCodeHint(outcome.selected.asset),
                         )
                         updates.persistOutcome(outcome)
                         _updateInfo.value = UpdateInfo(
@@ -1873,6 +1890,58 @@ class SrsViewModel(
         }
         updateJob = viewModelScope.launch(Dispatchers.IO) {
             installReadyInternal(userInitiated = true)
+        }
+    }
+
+    /**
+     * Install a downloaded, verified update when the user taps the update-ready
+     * notification (content or Install action). MainActivity routes to Settings
+     * first, so the app is visible and commitReady shows the system installer.
+     */
+    fun installReadyFromNotification() {
+        // Only a download/install job blocks this path now; an on-open check
+        // runs under checkJob and is cancelled below instead.
+        if (updateJob?.isActive == true) return
+        checkJob?.cancel()
+        checkJob = null
+        updateJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Handles an awaiting-user session first (relaunch while visible).
+                runCatching { SrsApplication.instance.updates.onAppForegrounded() }
+                if (SrsApplication.instance.updates.pendingState() == "committed" ||
+                    InstallGate.isCommitted
+                ) {
+                    // Already committed (dismissed installer / repeated tap):
+                    // never start a second commit; show the installing state.
+                    _updateUiState.value = UpdateUiState.Installing
+                    return@launch
+                }
+                val ready = SrsApplication.instance.updates.readyForUi()
+                if (ready == null) {
+                    // Nothing installable (already installed, invalid or cleared):
+                    // refresh from persisted state like the visible path does.
+                    if (_updateUiState.value is UpdateUiState.NeedPermission) {
+                        refreshInstallPermissionState()
+                    } else {
+                        _updateUiState.value = restoreUpdateUiState()
+                    }
+                    return@launch
+                }
+                val busy = runCatching { SrsApplication.instance.isCaptureBusyForUpdate() }
+                    .getOrDefault(true)
+                _updateUiState.value = UpdateUiState.Ready(
+                    ready.targetVersionCode,
+                    UpdateStatePolicy.readyLabel(ready.targetName, ready.tag, ready.targetVersionCode),
+                    blockedByRecording = busy,
+                    cancelled = ready.state == "cancelled",
+                )
+                if (busy) return@launch
+                installReadyInternal(userInitiated = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _updateUiState.value = UpdateUiState.Error(e.message ?: "Update failed")
+            }
         }
     }
 
@@ -1999,7 +2068,7 @@ class SrsViewModel(
                         if (ready != null) {
                             UpdateUiState.Ready(
                                 ready.targetVersionCode,
-                                ready.targetName,
+                                UpdateStatePolicy.readyLabel(ready.targetName, ready.tag, ready.targetVersionCode),
                                 blockedByRecording = busy,
                                 cancelled = ready.state == "cancelled",
                             )
@@ -2051,7 +2120,7 @@ class SrsViewModel(
                 .getOrDefault(false)
             return UpdateUiState.Ready(
                 ready.targetVersionCode,
-                ready.targetName,
+                UpdateStatePolicy.readyLabel(ready.targetName, ready.tag, ready.targetVersionCode),
                 blockedByRecording = busy,
                 cancelled = ready.state == "cancelled",
             )
@@ -2094,6 +2163,7 @@ class SrsViewModel(
                         asset.size,
                         repo,
                         token,
+                        UpdatePolicy.assetVersionCodeHint(selected.asset),
                     )
                 }
             }
@@ -2112,6 +2182,8 @@ class SrsViewModel(
         stopPendingRetryLoop()
         updateJob?.cancel()
         updateJob = null
+        checkJob?.cancel()
+        checkJob = null
         health.shutdown()
     }
 }

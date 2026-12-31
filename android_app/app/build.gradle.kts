@@ -29,7 +29,7 @@ android {
         targetSdk = 34
         // First public release: VoxNote 1.0.
         // versionCode increases with every published build (sideload update).
-        versionCode = 10
+        versionCode = 11
         versionName = "1.0"
         vectorDrawables { useSupportLibrary = true }
     }

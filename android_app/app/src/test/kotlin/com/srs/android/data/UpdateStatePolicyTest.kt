@@ -509,4 +509,11 @@ class UpdateStatePolicyTest {
         assertTrue(result.effects.isEmpty())
         assertEquals(6L, result.record.baselineVersionCode)
     }
+
+    @Test
+    fun readyLabelFallsBackForBlankOrTagNames() {
+        assertEquals(UpdateStatePolicy.versionLabel(12L), UpdateStatePolicy.readyLabel("", "v1.3", 12L))
+        assertEquals(UpdateStatePolicy.versionLabel(12L), UpdateStatePolicy.readyLabel("v1.3", "v1.3", 12L))
+        assertEquals("1.3 (12)", UpdateStatePolicy.readyLabel("1.3 (12)", "v1.3", 12L))
+    }
 }

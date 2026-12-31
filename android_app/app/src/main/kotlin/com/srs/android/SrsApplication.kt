@@ -26,6 +26,7 @@ import com.srs.android.data.ImeMemory
 import com.srs.android.data.LocaleHelper
 import com.srs.android.data.LogShipper
 import com.srs.android.data.NotesStore
+import com.srs.android.data.PendingRetryScheduler
 import com.srs.android.data.PendingStore
 import com.srs.android.data.SrsApi
 import com.srs.android.data.SettingsStore
@@ -39,6 +40,8 @@ import com.srs.android.update.UpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -76,6 +79,12 @@ class SrsApplication : Application() {
     /** Durable queue of recordings whose upload failed (History retry UI). */
     lateinit var pending: PendingStore
         private set
+
+    /** Wake tick for live recovery workers when a retryable job is parked. */
+    val pendingRetryTicks = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
 
     /**
      * Long-form meeting recorder. It is owned by the Application, not by a
@@ -212,6 +221,15 @@ class SrsApplication : Application() {
         pending = PendingStore(
             this,
             retainCallAudio = { job, file -> callSessions.onCallSegmentRetained(job, file) },
+            onRetryablePending = {
+                // Guarded so an early park can never crash the capture path.
+                runCatching {
+                    pendingRetryTicks.tryEmit(Unit)
+                    // Never replace a scheduled or running retry job; its own
+                    // reschedule after jobFinished picks up new work.
+                    PendingRetryScheduler.scheduleIfIdle(this@SrsApplication)
+                }
+            },
         )
         chunkDir = File(cacheDir, "audio_chunks").apply { mkdirs() }
         recorder = AudioRecorder(this)
@@ -318,6 +336,11 @@ class SrsApplication : Application() {
         maybeStartLogShipper()
         trackLastInputMethod()
         pruneMetadataOnStartup()
+        appScope.launch {
+            if (runCatching { pending.hasAnyPendingWork() }.getOrDefault(false)) {
+                PendingRetryScheduler.scheduleIfIdle(this@SrsApplication)
+            }
+        }
     }
 
     /**

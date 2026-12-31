@@ -110,11 +110,15 @@ fun MainScreen(
             hostReady = {
                 when (val s = vm.health.status.value) {
                     is HealthMonitor.Status.Ok -> s.ready
-                    HealthMonitor.Status.Idle -> true
+                    // Idle means the monitor is stopped (hidden app): never
+                    // blind-retry uploads until health is actually observed.
+                    HealthMonitor.Status.Idle -> false
                     else -> false
                 }
             },
             previewAllowed = { (vm.health.status.value as? HealthMonitor.Status.Ok)?.let { it.ready && !it.busy } == true },
+            retryPriority = { SrsApplication.instance.hasVisibleActivity },
+            retryTick = SrsApplication.instance.pendingRetryTicks,
             mediaFocus = SrsApplication.instance.mediaFocus,
             // The pipeline is the single writer of user-visible history; this
             // dedupes the in-app path against the IME path.
@@ -199,6 +203,14 @@ fun MainScreen(
                         DebugLog.Tag.COPY,
                         "recovered transcript",
                         "len=${ev.text.length}",
+                    )
+                    vm.refreshPending()
+                }
+                is RecordingPipeline.Event.Parked -> {
+                    vm.debugLog.log(
+                        DebugLog.Tag.APP,
+                        "audio parked for retry",
+                        "id=${ev.sessionId} dest=${ev.destination} retryable=${ev.retryable}",
                     )
                 }
                 is RecordingPipeline.Event.Retrying -> {

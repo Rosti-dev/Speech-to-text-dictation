@@ -42,6 +42,13 @@ object UpdateStatePolicy {
     fun versionLabel(versionCode: Long): String =
         "${BuildConfig.VERSION_NAME} ($versionCode)"
 
+    /**
+     * Human build label for a ReadyRecord. Old records stored the release tag
+     * (or nothing) in targetName; fall back to the version label then.
+     */
+    fun readyLabel(targetName: String, tag: String, versionCode: Long): String =
+        if (targetName.isBlank() || targetName == tag) versionLabel(versionCode) else targetName
+
     /** A committed install still absent after 2 h is treated as not installed. */
     const val PENDING_STALE_MS = 2L * 60 * 60 * 1000
     /** An awaiting-user confirmation expires after 7 days. */

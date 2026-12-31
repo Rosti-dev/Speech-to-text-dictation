@@ -290,6 +290,10 @@ class UpdateManager(
         return ready
     }
 
+    /** Human build label for a persisted ReadyRecord (old records stored the tag). */
+    private fun readyLabel(ready: UpdateStore.ReadyRecord): String =
+        UpdateStatePolicy.readyLabel(ready.targetName, ready.tag, ready.targetVersionCode)
+
     fun installedShaOrNull(): String? = runCatching { installedApkSha256() }.getOrNull()
 
     fun pendingState(): String = store.readStartupRecord().pendingState
@@ -677,7 +681,7 @@ class UpdateManager(
                 runCatching {
                     settings.setUpdateSeen(fingerprint, archive.versionCode)
                 }
-                val targetName = selected.release.tag_name
+                val targetName = UpdateStatePolicy.versionLabel(archive.versionCode)
                 val previousReady = store.readReady()
                 if (previousReady != null) {
                     store.clearReady()
@@ -690,7 +694,7 @@ class UpdateManager(
                     UpdateStore.ReadyRecord(
                         targetVersionCode = archive.versionCode,
                         targetName = targetName,
-                        tag = targetName,
+                        tag = selected.release.tag_name,
                         assetName = asset.name,
                         repo = repo,
                         apkPath = apk.absolutePath,
@@ -764,7 +768,7 @@ class UpdateManager(
                 store.readStartupRecord().pendingState == "awaiting_user"
             ) {
                 // The user is confirming that exact session; do not abandon it.
-                return@withContext InstallOutcome.Ready(targetVc, ready.targetName)
+                return@withContext InstallOutcome.Ready(targetVc, readyLabel(ready))
             }
             if (!canRequestInstalls()) return@withContext InstallOutcome.NeedPermission
             val blocked = targetVc <= store.blockedVersion
@@ -778,7 +782,7 @@ class UpdateManager(
                     appVisible = SrsApplication.instance.hasVisibleActivity,
                 )
                 if (action != AutoInstallAction.INSTALL) {
-                    return@withContext InstallOutcome.Ready(targetVc, ready.targetName)
+                    return@withContext InstallOutcome.Ready(targetVc, readyLabel(ready))
                 }
             } else if (userInitiated) {
                 if (store.blockedVersion == targetVc) store.blockedVersion = 0L
@@ -788,7 +792,7 @@ class UpdateManager(
                 return@withContext if (userInitiated) {
                     InstallOutcome.Error("Finish the recording first.")
                 } else {
-                    InstallOutcome.Ready(targetVc, ready.targetName)
+                    InstallOutcome.Ready(targetVc, readyLabel(ready))
                 }
             }
             try {
@@ -1315,7 +1319,7 @@ class UpdateManager(
             if (!autoInstall &&
                 UpdatePolicy.shouldNotifyReady(ready.targetVersionCode, store.notifiedVersion)
             ) {
-                UpdateNotifier.showUpdateReady(context, ready.targetName)
+                UpdateNotifier.showUpdateReady(context, readyLabel(ready))
                 store.notifiedVersion = ready.targetVersionCode
             }
             return
@@ -1355,7 +1359,7 @@ class UpdateManager(
             AutoInstallAction.NONE -> {
                 cancelWake()
                 if (UpdatePolicy.shouldNotifyReady(ready.targetVersionCode, store.notifiedVersion)) {
-                    UpdateNotifier.showUpdateReady(context, ready.targetName)
+                    UpdateNotifier.showUpdateReady(context, readyLabel(ready))
                     store.notifiedVersion = ready.targetVersionCode
                 }
             }
@@ -1499,7 +1503,10 @@ class UpdateManager(
                 if (!canRequestInstalls()) {
                     val targetVc = UpdatePolicy.assetVersionCodeHint(outcome.selected.asset) ?: 1L
                     if (UpdatePolicy.shouldNotifyReady(targetVc, store.notifiedVersion)) {
-                        UpdateNotifier.showUpdateReady(context, outcome.selected.tag)
+                        UpdateNotifier.showUpdateReady(
+                            context,
+                            UpdateStatePolicy.versionLabel(targetVc),
+                        )
                         store.notifiedVersion = targetVc
                     }
                     return

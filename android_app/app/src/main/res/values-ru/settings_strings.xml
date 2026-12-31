@@ -100,6 +100,8 @@
     <string name="settings_updates_checking">Проверка обновлений...</string>
     <string name="settings_updates_up_to_date">Актуальная версия</string>
     <string name="settings_updates_available">Доступно обновление: %1$s</string>
+    <string name="settings_updates_available_build">Доступно обновление: сборка %1$d (релиз %2$s)</string>
+    <string name="settings_updates_up_to_date_detail">Релиз %1$s, установлено: %2$s</string>
     <string name="settings_updates_size">%1$s, %2$s</string>
     <string name="settings_updates_download_install">Скачать и установить</string>
     <string name="settings_updates_downloading">Загрузка... %1$s из %2$s</string>

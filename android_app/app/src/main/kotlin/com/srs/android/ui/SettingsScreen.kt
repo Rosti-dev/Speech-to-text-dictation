@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.srs.android.BuildConfig
 import com.srs.android.R
 import com.srs.android.SrsApplication
 import com.srs.android.audio.CallAppCatalog
@@ -50,6 +51,7 @@ import com.srs.android.data.LocaleHelper
 import com.srs.android.data.NotesExporter
 import com.srs.android.data.SettingsStore
 import com.srs.android.data.UpdatePolicy
+import com.srs.android.data.UpdateStatePolicy
 import com.srs.android.ui.SrsViewModel.SaveUpdateResult
 import com.srs.android.ui.SrsViewModel.UpdateUiState
 import kotlinx.coroutines.Dispatchers
@@ -1297,7 +1299,13 @@ fun SettingsScreen(
                         Text(stringResource(R.string.settings_updates_up_to_date))
                         if (st.tag.isNotBlank()) {
                             Text(
-                                st.tag,
+                                stringResource(
+                                    R.string.settings_updates_up_to_date_detail,
+                                    st.tag,
+                                    UpdateStatePolicy.versionLabel(
+                                        BuildConfig.VERSION_CODE.toLong()
+                                    ),
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                             )
@@ -1309,7 +1317,18 @@ fun SettingsScreen(
                         }
                     }
                     is UpdateUiState.Available -> {
-                        Text(stringResource(R.string.settings_updates_available, st.tag))
+                        val versionCode = st.versionCode
+                        Text(
+                            if (versionCode != null) {
+                                stringResource(
+                                    R.string.settings_updates_available_build,
+                                    versionCode,
+                                    st.tag,
+                                )
+                            } else {
+                                stringResource(R.string.settings_updates_available, st.tag)
+                            }
+                        )
                         Text(
                             stringResource(
                                 R.string.settings_updates_size,

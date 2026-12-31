@@ -100,6 +100,8 @@
     <string name="settings_updates_checking">Перевірка оновлень...</string>
     <string name="settings_updates_up_to_date">Актуальна версія</string>
     <string name="settings_updates_available">Доступне оновлення: %1$s</string>
+    <string name="settings_updates_available_build">Доступне оновлення: збірка %1$d (реліз %2$s)</string>
+    <string name="settings_updates_up_to_date_detail">Реліз %1$s, встановлено: %2$s</string>
     <string name="settings_updates_size">%1$s, %2$s</string>
     <string name="settings_updates_download_install">Завантажити й установити</string>
     <string name="settings_updates_downloading">Завантаження... %1$s з %2$s</string>

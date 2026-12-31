@@ -59,6 +59,8 @@ class MainActivity : ComponentActivity() {
         /** Intent extra used by the IME's history button to deep-link a screen. */
         const val EXTRA_OPEN_SCREEN = "open_screen"
         const val SCREEN_HISTORY = "history"
+        /** Intent extra set by the update-ready notification to start installing. */
+        const val EXTRA_INSTALL_UPDATE = "install_update"
     }
 
     /**
@@ -66,6 +68,12 @@ class MainActivity : ComponentActivity() {
      * Consumed by the composition once, so it never fights user navigation.
      */
     private val requestedScreen = mutableStateOf<String?>(null)
+
+    /**
+     * Update install requested by the update-ready notification (content tap
+     * or Install action). Consumed once like [requestedScreen].
+     */
+    private val requestedInstallUpdate = mutableStateOf(false)
 
     /**
      * Apply the user's app language. On Android 13+ the platform recreates the
@@ -79,6 +87,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedScreen.value = intent?.getStringExtra(EXTRA_OPEN_SCREEN)
+        requestedInstallUpdate.value =
+            intent?.getBooleanExtra(EXTRA_INSTALL_UPDATE, false) == true
 
         // --- Runtime permissions ---------------------------------------
         val required = mutableListOf(Manifest.permission.RECORD_AUDIO)
@@ -131,6 +141,10 @@ class MainActivity : ComponentActivity() {
                         VoxNoteContent(
                             app = app,
                             requestedScreen = requestedScreen,
+                            requestedInstallUpdate = requestedInstallUpdate,
+                            // Drop the deep-link extra once consumed so a
+                            // rotation / re-create cannot re-trigger the install.
+                            consumeInstallExtra = { intent?.removeExtra(EXTRA_INSTALL_UPDATE) },
                             copyToClipboard = { label, text ->
                                 // A huge clip can exceed the system clipboard's
                                 // transaction limit; never crash on copy.
@@ -176,6 +190,8 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         requestedScreen.value = intent.getStringExtra(EXTRA_OPEN_SCREEN)
+        requestedInstallUpdate.value =
+            intent.getBooleanExtra(EXTRA_INSTALL_UPDATE, false)
     }
 }
 
@@ -218,6 +234,8 @@ private sealed interface Screen {
 private fun VoxNoteContent(
     app: SrsApplication,
     requestedScreen: MutableState<String?>,
+    requestedInstallUpdate: MutableState<Boolean>,
+    consumeInstallExtra: () -> Unit,
     copyToClipboard: (String, String) -> Unit,
 ) {
     val vm: SrsViewModel = viewModel(
@@ -255,6 +273,18 @@ private fun VoxNoteContent(
             MainActivity.SCREEN_HISTORY -> screenKey = Screen.History.key
         }
         if (requested != null) requestedScreen.value = null
+    }
+
+    // Tap on the update-ready notification (content or Install action):
+    // open Settings, start the verified install flow, then consume.
+    val installRequested by requestedInstallUpdate
+    LaunchedEffect(installRequested) {
+        if (installRequested) {
+            screenKey = Screen.Settings.key
+            vm.installReadyFromNotification()
+            requestedInstallUpdate.value = false
+            consumeInstallExtra()
+        }
     }
 
     // System back: from Settings/History return to Main instead

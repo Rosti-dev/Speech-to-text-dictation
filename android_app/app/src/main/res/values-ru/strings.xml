@@ -200,4 +200,8 @@
     <string name="update_notif_confirm_open_text">Нажмите, чтобы открыть VoxNote и завершить установку.</string>
     <string name="update_notif_updated_title">VoxNote обновлён</string>
     <string name="update_notif_updated_text">Теперь установлена версия VoxNote %1$s.</string>
+    <string name="update_notif_action_install">Установить</string>
+    <string name="transcript_notif_channel">Восстановленные расшифровки</string>
+    <string name="transcript_notif_title">Диктовка готова</string>
+    <string name="transcript_notif_text">Сохранено в историю: %1$s</string>
 </resources>

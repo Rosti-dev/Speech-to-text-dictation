@@ -200,4 +200,8 @@
     <string name="update_notif_confirm_open_text">Tap to open VoxNote and finish the installation.</string>
     <string name="update_notif_updated_title">VoxNote updated</string>
     <string name="update_notif_updated_text">VoxNote is now version %1$s.</string>
+    <string name="update_notif_action_install">Install</string>
+    <string name="transcript_notif_channel">Recovered transcripts</string>
+    <string name="transcript_notif_title">Dictation ready</string>
+    <string name="transcript_notif_text">Saved to History: %1$s</string>
 </resources>

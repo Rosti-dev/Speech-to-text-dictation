@@ -16,6 +16,8 @@ object UpdateNotifier {
     const val NOTIF_INSTALL_CONFIRM = 0x5A20
     const val NOTIF_UPDATE_READY = 0x5A21
     const val NOTIF_UPDATED = 0x5A22
+    /** Dedicated request code: must not collide with any notification id. */
+    private const val REQ_INSTALL_ACTION = 0x5A31
 
     private fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -72,10 +74,20 @@ object UpdateNotifier {
             ensureChannel(context)
             val open = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MainActivity.EXTRA_INSTALL_UPDATE, true)
             val contentIntent = PendingIntent.getActivity(
                 context,
                 NOTIF_UPDATE_READY,
                 open,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val install = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MainActivity.EXTRA_INSTALL_UPDATE, true)
+            val installPendingIntent = PendingIntent.getActivity(
+                context,
+                REQ_INSTALL_ACTION,
+                install,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -83,6 +95,11 @@ object UpdateNotifier {
                 .setContentTitle(context.getString(R.string.update_notif_ready_title, targetName))
                 .setContentText(context.getString(R.string.update_notif_ready_text))
                 .setContentIntent(contentIntent)
+                .addAction(
+                    0,
+                    context.getString(R.string.update_notif_action_install),
+                    installPendingIntent,
+                )
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()

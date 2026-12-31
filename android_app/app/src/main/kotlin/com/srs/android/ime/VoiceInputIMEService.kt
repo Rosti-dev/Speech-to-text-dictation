@@ -35,6 +35,7 @@ import com.srs.android.audio.CallAudioRoute
 import com.srs.android.audio.CallMicAccess
 import com.srs.android.audio.RecordingPipeline
 import com.srs.android.audio.RecordingService
+import com.srs.android.audio.TranscriptNotifier
 import com.srs.android.data.DebugLog
 import com.srs.android.data.DestinationGate
 import com.srs.android.data.HealthMonitor
@@ -152,6 +153,18 @@ class VoiceInputIMEService : InputMethodService() {
     private var deliveryConnection: InputConnection? = null
     private var deliverySessionId: String? = null
 
+    /**
+     * Where a parked keyboard dictation may be re-inserted once the host is
+     * reachable again: only the same field (connection), the same session,
+     * while the input view is still visible and within the short window.
+     */
+    private data class RecoveryTarget(
+        val requestId: String,
+        val connection: InputConnection,
+        val armedAtMs: Long,
+    )
+    private var recoveryTarget: RecoveryTarget? = null
+
     // --- Keep-open bookkeeping ---------------------------------------------
     // A keyboard-started capture keeps the keyboard on screen even if the
     // system hides the input view (for example a transient focus/post/keyboard
@@ -178,6 +191,7 @@ class VoiceInputIMEService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        alive = true
         // The IME has its own pipeline instance but also needs /health to be
         // polled for the candidate-view status, independently of the Activity's
         // ViewModel (which only exists while MainActivity is alive). We run a
@@ -220,6 +234,8 @@ class VoiceInputIMEService : InputMethodService() {
                 }
             },
             previewAllowed = { (healthMonitor?.status?.value as? HealthMonitor.Status.Ok)?.let { it.ready && !it.busy } == true },
+            retryPriority = { inputViewVisible },
+            retryTick = app.pendingRetryTicks,
             mediaFocus = app.mediaFocus,
             persistTranscript = { job, text -> app.persistJobTranscript(job, text) },
         )
@@ -290,24 +306,85 @@ class VoiceInputIMEService : InputMethodService() {
                     if (!ev.partial) statusText?.text = ev.text.take(120)
                 }
             }
+            is RecordingPipeline.Event.Parked -> {
+                // A retryable phone dictation just parked: remember the exact
+                // field it came from so recovery can re-insert into the same
+                // editor while the keyboard is still visible.
+                withContext(Dispatchers.Main) {
+                    val connection = deliveryConnection
+                    if (ev.sessionId == deliverySessionId && ev.retryable &&
+                        ev.destination == "phone" &&
+                        connection != null && connection === currentInputConnection
+                    ) {
+                        recoveryTarget = RecoveryTarget(
+                            ev.sessionId, connection, SystemClock.elapsedRealtime()
+                        )
+                    }
+                }
+                app.debugLog.log(
+                    DebugLog.Tag.APP,
+                    "IME parked session",
+                    "id=${ev.sessionId} dest=${ev.destination} retryable=${ev.retryable}",
+                )
+            }
             is RecordingPipeline.Event.Recovered -> {
-                // Never auto-type old audio into a potentially unrelated field.
-                // A background recovery must not overwrite the status of a live
-                // recording (that produced a false "no speech" message).
-                if (shouldShowStatus(ev.sessionId)) {
-                    withContext(Dispatchers.Main) {
+                var inserted = false
+                withContext(Dispatchers.Main) {
+                    val target = recoveryTarget
+                    val idleBetweenCaptures = pipeline?.sessionId == null &&
+                        (pipeline?.state?.value == RecordingPipeline.State.IDLE ||
+                            pipeline?.state?.value == RecordingPipeline.State.ERROR)
+                    val withinWindow = target != null &&
+                        SystemClock.elapsedRealtime() - target.armedAtMs <= RECOVERY_INSERT_WINDOW_MS
+                    if (target != null && ev.sessionId != null && target.requestId == ev.sessionId &&
+                        ev.destination == "phone" && ev.text.isNotBlank() && inputViewVisible &&
+                        target.connection === currentInputConnection && withinWindow && idleBetweenCaptures
+                    ) {
+                        val chunks = commitRecoveredText(target.connection, ev.text)
+                        if (chunks > 0) {
+                            recoveryTarget = null
+                            sessionAccum = ev.text
+                            previewText?.text = ev.text
+                            statusText?.text = ev.text.take(120)
+                            inserted = true
+                            app.debugLog.log(
+                                DebugLog.Tag.COPY,
+                                "IME recovered into field",
+                                "len=${ev.text.length} chunks=$chunks",
+                            )
+                            return@withContext
+                        }
+                    }
+                    // Not inserted: clear the target once its field is gone.
+                    if (recoveryTarget != null && recoveryTarget?.connection !== currentInputConnection) {
+                        recoveryTarget = null
+                    }
+                    // Never auto-type old audio into a potentially unrelated field.
+                    // A background recovery must not overwrite the status of a live
+                    // recording (that produced a false "no speech" message).
+                    if (shouldShowStatus(ev.sessionId)) {
                         statusText?.text = when {
                             ev.text.isBlank() -> "No speech detected in saved recording"
                             ev.destination == "host" -> "Sent a saved recording to PC"
                             else -> "Recovered recording saved to History"
                         }
                     }
+                    // Make the completion visible even when the keyboard is
+                    // hidden or the original field changed.
+                    if (ev.destination == "phone" && ev.text.isNotBlank()) {
+                        TranscriptNotifier.showTranscriptReady(applicationContext, ev.text)
+                    }
+                    // The queue may be empty now: let a hidden-keyboard poller
+                    // stop instead of polling the host forever.
+                    if (!inputViewVisible) stopHealthIfNoPending()
                 }
-                app.debugLog.log(
-                    DebugLog.Tag.ASR,
-                    "recovered saved recording",
-                    "len=${ev.text.length} shown=${shouldShowStatus(ev.sessionId)}",
-                )
+                if (!inserted) {
+                    app.debugLog.log(
+                        DebugLog.Tag.ASR,
+                        "recovered saved recording",
+                        "len=${ev.text.length} shown=${shouldShowStatus(ev.sessionId)}",
+                    )
+                }
             }
             is RecordingPipeline.Event.Retrying -> {
                 // Visible feedback while an upload (or a background pending
@@ -423,7 +500,7 @@ class VoiceInputIMEService : InputMethodService() {
                 teardownRecordingAnchor()
                 cancelKeepOpenAttempts()
                 DictationCoordinator.release(DictationCoordinator.Owner.IME)
-                if (!inputViewVisible) healthMonitor?.stop()
+                if (!inputViewVisible) stopHealthIfNoPending()
             }
             RecordingPipeline.State.ERROR -> {
                 if (stopRequested || !sawActiveState || !SrsApplication.instance.recorder.isActive()) {
@@ -431,9 +508,28 @@ class VoiceInputIMEService : InputMethodService() {
                 }
                 cancelKeepOpenAttempts()
                 DictationCoordinator.release(DictationCoordinator.Owner.IME)
-                if (!inputViewVisible) healthMonitor?.stop()
+                if (!inputViewVisible) stopHealthIfNoPending()
             }
             else -> Unit
+        }
+    }
+
+    /**
+     * Stop the health poller once the keyboard is hidden, unless a retryable
+     * saved job still needs the monitor to notice the host coming back.
+     * Sidecar scanning happens on IO, never on the main thread.
+     */
+    private fun stopHealthIfNoPending() {
+        scope.launch {
+            val app = SrsApplication.instance
+            val pending = runCatching {
+                app.pending.hasRetryableForHost(app.settings.jobTarget().hostIdentity)
+            }.getOrDefault(false)
+            if (!pending) {
+                withContext(Dispatchers.Main) {
+                    if (!inputViewVisible) healthMonitor?.stop()
+                }
+            }
         }
     }
 
@@ -496,6 +592,9 @@ class VoiceInputIMEService : InputMethodService() {
                     withContext(Dispatchers.IO) { pipeline?.flushPending() }
                 }
                 previous = st
+                // A hidden keyboard keeps polling only while retryable pending
+                // audio needs the monitor; stop it once no owner leaves any.
+                if (!inputViewVisible) stopHealthIfNoPending()
             }
         }
         scope.launch {
@@ -1008,6 +1107,31 @@ class VoiceInputIMEService : InputMethodService() {
     }
 
     /**
+     * Recovered keyboard dictation: chunked insert into the remembered field.
+     * Unlike [commitTranscribed] it is tied to the field connection and the
+     * idle-between-captures condition (sessionId == null), re-checked per
+     * chunk so a new capture aborts the insert cleanly.
+     */
+    private suspend fun commitRecoveredText(connection: InputConnection, text: String): Int {
+        if (text.isBlank()) return 0
+        val parts = withContext(Dispatchers.Default) { TranscriptText.chunks(text) }
+        var written = 0
+        for (part in parts) {
+            if (connection !== currentInputConnection || pipeline?.sessionId != null || !inputViewVisible) {
+                return written
+            }
+            if (!connection.commitText(part, 1)) return written
+            written++
+            delay(8)
+        }
+        if (connection === currentInputConnection && pipeline?.sessionId == null && inputViewVisible &&
+            text.last() in ".!?") {
+            connection.commitText(" ", 1)
+        }
+        return written
+    }
+
+    /**
      * True when the dictation target is the host PC. In this mode the virtual
      * keys (space/backspace/enter) are remote-control keys for the PC instead
      * of local edits.
@@ -1318,6 +1442,8 @@ class VoiceInputIMEService : InputMethodService() {
         inputViewVisible = true
         keyboardVisible = true
         selfHideRequested = false
+        // A different editor means the old field can never receive recovery.
+        if (recoveryTarget?.connection !== currentInputConnection) recoveryTarget = null
         cancelKeepOpenAttempts()
         // The keyboard is visible: poll /health faster AND probe once right
         // now, so the status dot answers "would dictation work?" immediately
@@ -1390,6 +1516,7 @@ class VoiceInputIMEService : InputMethodService() {
         cancelGraceFinalize()
         deliveryConnection = null
         deliverySessionId = null
+        recoveryTarget = null
         suppressAutoStartForPackage = currentInputEditorInfo?.packageName
         sessionAccum = ""
         setPreview("")
@@ -1428,6 +1555,8 @@ class VoiceInputIMEService : InputMethodService() {
     private fun startRecordingSession() {
         // Inspect pairing state synchronously; if no token, route to MainActivity.
         val app = SrsApplication.instance
+        // A fresh capture supersedes any older parked session's insert target.
+        recoveryTarget = null
         if (!app.settings.isPairedNow()) {
             launchAppForPairing()
             return
@@ -1618,6 +1747,7 @@ class VoiceInputIMEService : InputMethodService() {
         if (finishingInput) {
             deliveryConnection = null
             deliverySessionId = null
+            recoveryTarget = null
         }
         healthMonitor?.boost(false)
         // The keyboard is going away: re-arm one-shot auto-start for next time.
@@ -1650,10 +1780,10 @@ class VoiceInputIMEService : InputMethodService() {
             handler.postDelayed(runnable, GRACE_FINALIZE_MS)
         }
         // Stop health polling when the keyboard hides and nothing is being
-        // captured/uploaded. A running finalize keeps the monitor alive until
-        // handlePipelineState reaches IDLE/ERROR.
+        // captured/uploaded, unless retryable pending audio still needs the
+        // monitor alive. A running finalize keeps it alive until IDLE/ERROR.
         if (st == null || st == RecordingPipeline.State.IDLE || st == RecordingPipeline.State.ERROR) {
-            healthMonitor?.stop()
+            stopHealthIfNoPending()
         }
         super.onFinishInputView(finishingInput)
     }
@@ -1662,6 +1792,7 @@ class VoiceInputIMEService : InputMethodService() {
         cancelKeepOpenAttempts()
         deliveryConnection = null
         deliverySessionId = null
+        recoveryTarget = null
         super.onFinishInput()
     }
 
@@ -1756,7 +1887,10 @@ class VoiceInputIMEService : InputMethodService() {
         handler.removeCallbacksAndMessages(null)
         pipeline?.shutdown()
         DictationCoordinator.release(DictationCoordinator.Owner.IME)
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            alive = false
+        }
         // The scope (and with it the state collector) is about to die; tear
         // the foreground anchor down explicitly so it can never outlive the
         // IME as an orphan notification.
@@ -1772,6 +1906,12 @@ class VoiceInputIMEService : InputMethodService() {
     companion object {
         /** Live IME instance, used by the floating mic bubble to stop a capture. */
         @Volatile private var instance: VoiceInputIMEService? = null
+        /** True while any IME instance is created (background job yields to it). */
+        @Volatile private var alive = false
+        fun isAlive(): Boolean = alive
+
+        /** Window in which a recovered keyboard dictation may still be inserted. */
+        const val RECOVERY_INSERT_WINDOW_MS = 3 * 60 * 1000L
 
         /**
          * Stop a live keyboard dictation on behalf of the floating bubble.

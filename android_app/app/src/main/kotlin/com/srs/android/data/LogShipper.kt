@@ -60,8 +60,14 @@ class LogShipper(
 
     private val queue = ArrayDeque<DebugLog.Entry>()
     private val pendingMetrics = ArrayDeque<String>()
-    /** How many DebugLog entries we've already pulled into [queue]. */
-    private var consumedCount = 0
+    /**
+     * Highest DebugLog sequence number already pulled into [queue]. The
+     * DebugLog is a ring buffer capped at 200 entries: an index-based cursor
+     * (`entries.drop(consumedCount)`) goes blind as soon as the buffer wraps,
+     * because its size never grows past the cap. Sequence numbers keep
+     * working across roll-over (and across DebugLog.clear()).
+     */
+    private var lastPulledSeq = 0L
     private var flushJob: Job? = null
     private var settingsJob: Job? = null
     private var backoffMs = MIN_BACKOFF_MS
@@ -75,6 +81,25 @@ class LogShipper(
         private const val IDLE_INTERVAL_MS = 15_000L
         private const val MIN_BACKOFF_MS = 1_000L
         private const val MAX_BACKOFF_MS = 60_000L
+        /** Bound for entries waiting while the host is unreachable (oldest dropped first). */
+        private const val QUEUE_MAX = 1_000
+
+        /** Entries newer than [lastSeq] in emission order (pure; unit-tested). */
+        fun freshEntries(entries: List<DebugLog.Entry>, lastSeq: Long): List<DebugLog.Entry> =
+            entries.filter { it.seq > lastSeq }
+
+        /**
+         * Remove exactly the sent entry by sequence number (pure; unit-tested).
+         * The overflow trim may have dropped entries from the head of the
+         * queue while a request was in flight, so removeFirstOrNull() could
+         * delete a different unsent entry.
+         */
+        fun removeSent(queue: MutableList<DebugLog.Entry>, seq: Long): Boolean {
+            val index = queue.indexOfFirst { it.seq == seq }
+            if (index < 0) return false
+            queue.removeAt(index)
+            return true
+        }
     }
 
     /** Enqueue a quality-report metrics string (one JSON object per line). */
@@ -86,16 +111,19 @@ class LogShipper(
         if (running) return
         running = true
         // Watch the debug log for new entries. The StateFlow replays the whole
-        // list on each emission, so we track how many entries we've already
-        // pulled into the queue with `consumedCount` and only enqueue the
-        // tail. `queue` then holds only pending (unsent) entries.
+        // ring buffer on each emission; pull everything newer than the last
+        // sequence number we queued (an index cursor breaks once the ring
+        // wraps at its 200-entry cap). `queue` holds only pending entries.
         flushJob = debugLog.events
             .onEach { entries ->
                 synchronized(queue) {
-                    val fresh = entries.drop(consumedCount)
-                    fresh.forEach { queue.addLast(it) }
-                    consumedCount += fresh.size
-                    _status.value = _status.value.copy(queueDepth = queue.size)
+                    val fresh = freshEntries(entries, lastPulledSeq)
+                    if (fresh.isNotEmpty()) {
+                        fresh.forEach { queue.addLast(it) }
+                        lastPulledSeq = fresh.maxOf { it.seq }
+                        while (queue.size > QUEUE_MAX) queue.removeFirst()
+                        _status.value = _status.value.copy(queueDepth = queue.size)
+                    }
                 }
             }
             .launchIn(scope)
@@ -165,13 +193,21 @@ class LogShipper(
                             entry = logEntry,
                             metrics = metricsJson,
                         )
-                        synchronized(queue) { queue.removeFirstOrNull() }
+                        synchronized(queue) { removeSent(queue, entry.seq) }
                         sent++
                         backoffMs = MIN_BACKOFF_MS
                     } catch (e: SrsApi.HttpException) {
                         recordError("HTTP ${e.code}")
-                        delay(backoffMs)
-                        backoffMs = min(backoffMs * 2, MAX_BACKOFF_MS)
+                        // The host rate-limits /client/logs and answers 429 with
+                        // Retry-After; honor the server delay in full (no 60 s
+                        // clamp: the host may ask for more), only flooring it.
+                        val wait = if (e.code == 429) {
+                            (e.retryAfterMillis() ?: backoffMs).coerceAtLeast(MIN_BACKOFF_MS)
+                        } else {
+                            backoffMs
+                        }
+                        delay(wait)
+                        backoffMs = min(maxOf(backoffMs, wait) * 2, MAX_BACKOFF_MS)
                         break
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
