@@ -19,7 +19,7 @@ from src.host_pin import (
     MISSING_PIN_MESSAGE,
     HostPinError,
     compute_host_id_from_cert_pem,
-    load_host_pin,
+    resolve_host_pin_state,
 )
 from src.models.api_endpoint import (
     APIEndpointAdapter,
@@ -29,23 +29,28 @@ from src.models.api_endpoint import (
 )
 
 
+def _resolve_pin_root():
+    root = None
+    main_module = sys.modules.get("src.main")
+    if main_module is not None:
+        root = getattr(main_module, "PROJECT_ROOT", None)
+    return root
+
+
 def _resolve_endpoint_pin(endpoint: dict) -> tuple[str, str]:
     """Return validated ``(cert_pem, host_id)`` for pending-text delivery.
 
     Fails closed when the pin is missing, inconsistent or when the shared
     pin files cannot be read.  The token is never used before this returns.
+    Uses the shared resolver so the reported reason matches host pairing
+    (legacy token-only, incomplete, corrupt, mismatch, unreadable).
     """
     cert_pem = str(endpoint.get("pinned_cert_pem") or "").strip()
     host_id = str(endpoint.get("host_id") or "").strip().lower()
     if not cert_pem or not host_id:
-        root = None
-        main_module = sys.modules.get("src.main")
-        if main_module is not None:
-            root = getattr(main_module, "PROJECT_ROOT", None)
-        try:
-            pin = load_host_pin(root)
-        except HostPinError as exc:
-            raise APIEndpointError(str(exc)) from exc
+        pin, problem = resolve_host_pin_state(_resolve_pin_root())
+        if problem:
+            raise APIEndpointError(problem)
         cert_pem = cert_pem or pin.cert_pem
         host_id = host_id or pin.host_id
     if not cert_pem or not host_id:
@@ -92,14 +97,10 @@ def deliver_pending_text(path: Path, endpoint: dict) -> str:
     cert_pem, host_id = _resolve_endpoint_pin(endpoint)
     token = str(endpoint.get("token") or "")
     if not token:
-        root = None
-        main_module = sys.modules.get("src.main")
-        if main_module is not None:
-            root = getattr(main_module, "PROJECT_ROOT", None)
-        try:
-            token = load_host_pin(root).token
-        except HostPinError:
-            token = ""
+        pin, problem = resolve_host_pin_state(_resolve_pin_root())
+        if problem:
+            raise APIEndpointError(problem)
+        token = pin.token
     if not token:
         raise APIEndpointError(
             "Host bearer token missing; Forget host and re-pair."

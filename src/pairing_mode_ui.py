@@ -224,7 +224,7 @@ class PairingModeWindow:
         root = tk.Tk()
         self._root = root
         try:
-            root.title("Pair New Device - Pairing mode")
+            root.title("Pairing Mode - VoxNote")
         except Exception:
             pass
         try:

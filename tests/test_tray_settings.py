@@ -1,10 +1,8 @@
-"""Tests for the Settings tray submenu."""
+"""Tests for the single Settings tray entry and the narrowed tray menu."""
 
 from __future__ import annotations
 
 from unittest.mock import MagicMock
-
-import pytest
 
 from src.tray.tray import SystemTray
 from src.output.history import HistoryManager
@@ -22,6 +20,10 @@ def _make_tray(**overrides):
     )
     defaults.update(overrides)
     return SystemTray(**defaults)
+
+
+def _top_items(menu):
+    return list(getattr(menu, "items", []) or [])
 
 
 def _flatten_menu(menu):
@@ -65,141 +67,25 @@ def test_host_api_menu_exposes_manage_paired_devices():
     assert callable(manage._action)
 
 
-def test_settings_submenu_present_when_autoupdate_callback_wired():
-    tray = _make_tray(
-        on_toggle_autoupdate=lambda: None,
-        on_check_for_updates_now=lambda: None,
-        get_autoupdate_enabled=lambda: False,
-        get_autoupdate_last_check=lambda: None,
-        get_autoupdate_last_update=lambda: None,
-    )
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    assert settings is not None, "Settings submenu not in tray menu"
-    assert settings.submenu is not None
-
-
-def test_settings_submenu_absent_when_no_callbacks_wired():
-    tray = _make_tray()  # no settings callbacks
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    assert settings is None
-
-
-def test_settings_autoupdate_label_shows_check_when_enabled():
-    tray = _make_tray(
-        on_toggle_autoupdate=lambda: None,
-        get_autoupdate_enabled=lambda: True,
-    )
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    sub_items = _flatten_menu(settings.submenu)
-    toggle = _find_item(sub_items, lambda i: "Auto-update" in getattr(i, "text", ""))
-    assert toggle is not None
-    assert "On" in toggle.text
-    assert "✓" in toggle.text
-
-
-def test_settings_autoupdate_label_shows_no_check_when_disabled():
-    tray = _make_tray(
-        on_toggle_autoupdate=lambda: None,
-        get_autoupdate_enabled=lambda: False,
-    )
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    sub_items = _flatten_menu(settings.submenu)
-    toggle = _find_item(sub_items, lambda i: "Auto-update" in getattr(i, "text", ""))
-    assert "Off" in toggle.text
-    assert "✓" not in toggle.text
-
-
-def test_settings_submenu_includes_check_now_item():
-    tray = _make_tray(
-        on_check_for_updates_now=lambda: None,
-        on_toggle_autoupdate=lambda: None,
-    )
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    sub_items = _flatten_menu(settings.submenu)
-    check_now = _find_item(sub_items, lambda i: "Check for updates now" in getattr(i, "text", ""))
-    assert check_now is not None
-    # Even when autoupdate is off, "Check now" must be present (escape hatch).
-    assert check_now.submenu is None
-
-
-def test_settings_submenu_shows_last_checked_label():
-    tray = _make_tray(
-        on_toggle_autoupdate=lambda: None,
-        get_autoupdate_last_check=lambda: "2026-06-25T12:00:00Z",
-    )
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    sub_items = _flatten_menu(settings.submenu)
-    last_checked = _find_item(sub_items, lambda i: "Last checked" in getattr(i, "text", ""))
-    assert last_checked is not None
-
-
-def test_settings_submenu_shows_last_checked_never_when_no_callback():
-    tray = _make_tray(on_toggle_autoupdate=lambda: None)
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    sub_items = _flatten_menu(settings.submenu)
-    last_checked = _find_item(sub_items, lambda i: "Last checked" in getattr(i, "text", ""))
-    # Callback not wired -> label absent.
-    assert last_checked is None
-
-
-def test_settings_submenu_includes_level_meter():
-    tray = _make_tray(
-        on_toggle_level_meter=lambda: None,
-        get_show_level_meter=lambda: True,
-    )
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    sub_items = _flatten_menu(settings.submenu)
-    level = _find_item(sub_items, lambda i: "level meter" in getattr(i, "text", "").lower())
-    assert level is not None
-    assert "✓" in level.text
-
-
-def test_settings_submenu_never_contains_destructive_reset():
-    """Reset stays in the Settings window footer, never in the tray menu."""
-    tray = _make_tray(
-        on_reset_preferences=lambda: None,
-        on_toggle_autoupdate=lambda: None,
-        on_check_for_updates_now=lambda: None,
-    )
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    sub_items = _flatten_menu(settings.submenu)
-    reset = _find_item(sub_items, lambda i: "Reset" in getattr(i, "text", ""))
-    assert reset is None
-
-
-def test_settings_submenu_callback_invoked_when_clicked():
-    """Clicking the autoupdate item must call the toggle callback."""
-    called = {"n": 0}
-
-    def toggle():
-        called["n"] += 1
-
-    tray = _make_tray(
-        on_toggle_autoupdate=toggle,
-        get_autoupdate_enabled=lambda: False,
-    )
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    sub_items = _flatten_menu(settings.submenu)
-    toggle_item = _find_item(sub_items, lambda i: "Auto-update" in getattr(i, "text", ""))
-
-    # Invoke the callback pystray wires up. Use the documented action
-    # accessor (pystray.MenuItem stores it as ``_action``).
-    action = getattr(toggle_item, "_action", None) or getattr(
-        toggle_item, "action", None
-    )
-    assert action is not None, "MenuItem has no callable action"
-    action(tray._icon, toggle_item)
-    assert called["n"] == 1
+def test_exactly_one_top_level_settings_entry_and_no_settings_submenu():
+    tray = _make_tray(on_open_settings=lambda: None)
+    menu = tray._build_menu()
+    top = _top_items(menu)
+    settings_entries = [
+        i for i in top if getattr(i, "text", "") == "Settings..."
+    ]
+    assert len(settings_entries) == 1
+    assert settings_entries[0].submenu is None
+    assert callable(settings_entries[0]._action)
+    # No legacy "Settings" submenu anywhere in the tree.
+    items = _flatten_menu(menu)
+    assert _find_item(items, lambda i: getattr(i, "text", "") == "Settings") is None
+    assert not [
+        i
+        for i in items
+        if getattr(i, "submenu", None) is not None
+        and getattr(i, "text", "") == "Settings..."
+    ]
 
 
 def test_top_level_settings_item_present_and_invokes_callback():
@@ -210,7 +96,7 @@ def test_top_level_settings_item_present_and_invokes_callback():
 
     tray = _make_tray(on_open_settings=open_settings)
     menu = tray._build_menu()
-    top_items = list(getattr(menu, "items", []) or [])
+    top_items = _top_items(menu)
     top = _find_item(
         top_items, lambda i: getattr(i, "text", "") == "Settings..."
     )
@@ -227,26 +113,112 @@ def test_top_level_settings_item_present_and_invokes_callback():
 
 def test_top_level_settings_item_absent_without_callback():
     tray = _make_tray()
-    top_items = list(getattr(tray._build_menu(), "items", []) or [])
+    top_items = _top_items(tray._build_menu())
     assert _find_item(
         top_items, lambda i: getattr(i, "text", "") == "Settings..."
     ) is None
 
 
-def test_settings_open_dialog_callback_invoked():
-    called = {"n": 0}
+def test_tray_menu_has_no_removed_settings_submenu_items():
+    """The former Settings submenu items now live in the Settings dialog."""
+    tray = _make_tray(on_open_settings=lambda: None)
+    texts = [
+        getattr(i, "text", "") for i in _flatten_menu(tray._build_menu())
+    ]
+    for forbidden in (
+        "Open Settings",
+        "Floating control window",
+        "Load model on startup",
+        "Auto-update",
+        "Check for updates now",
+        "Last checked",
+        "Show level meter",
+        "Reset all preferences",
+    ):
+        assert not [t for t in texts if forbidden in t], forbidden
 
-    def open_settings():
-        called["n"] += 1
 
-    tray = _make_tray(on_open_settings=open_settings)
-    items = _flatten_menu(tray._build_menu())
-    settings = _find_item(items, lambda i: getattr(i, "text", "") == "Settings")
-    sub_items = _flatten_menu(settings.submenu)
-    open_item = _find_item(sub_items, lambda i: "Open Settings" in getattr(i, "text", ""))
-    assert open_item is not None
-    action = getattr(open_item, "_action", None) or getattr(
-        open_item, "action", None
+def test_host_api_submenu_contains_endpoint_and_copy_when_hosting_on():
+    tray = _make_tray(
+        on_toggle_api_hosting=lambda: None,
+        is_api_hosting_enabled=lambda: True,
+        get_api_endpoint=lambda: "https://192.168.1.20:9000",
+        on_pair_new_device=lambda: None,
     )
-    action(tray._icon, open_item)
-    assert called["n"] == 1
+    top = _top_items(tray._build_menu())
+    top_texts = [getattr(i, "text", "") for i in top]
+    assert not any(t.startswith("Endpoint:") for t in top_texts)
+    assert "Copy API Endpoint" not in top_texts
+    host = _find_item(top, lambda i: getattr(i, "text", "") == "Host API Server")
+    assert host is not None and host.submenu is not None
+    sub_texts = [
+        getattr(i, "text", "")
+        for i in _flatten_menu(host.submenu)
+    ]
+    assert "Endpoint: https://192.168.1.20:9000" in sub_texts
+    assert "Copy API Endpoint" in sub_texts
+
+
+def test_host_api_submenu_contains_starting_endpoint_when_hosting_on():
+    tray = _make_tray(
+        on_toggle_api_hosting=lambda: None,
+        is_api_hosting_enabled=lambda: True,
+        get_api_endpoint=lambda: "",
+        on_pair_new_device=lambda: None,
+    )
+    top = _top_items(tray._build_menu())
+    host = _find_item(top, lambda i: getattr(i, "text", "") == "Host API Server")
+    sub_texts = [
+        getattr(i, "text", "")
+        for i in _flatten_menu(host.submenu)
+    ]
+    assert "Endpoint: (starting...)" in sub_texts
+    assert not any(t.startswith("Endpoint:") for t in (getattr(i, "text", "") for i in top))
+
+
+def test_api_endpoint_is_submenu_with_current_and_set():
+    tray = _make_tray(
+        on_set_api_endpoint=lambda: None,
+        get_api_endpoint_target=lambda: "https://100.64.0.5:9000 (fallback)",
+    )
+    top = _top_items(tray._build_menu())
+    top_texts = [getattr(i, "text", "") for i in top]
+    assert not any(t.startswith("API Endpoint:") for t in top_texts)
+    assert "Set API Endpoint..." not in top_texts
+    parent = _find_item(top, lambda i: getattr(i, "text", "") == "API Endpoint")
+    assert parent is not None and parent.submenu is not None
+    sub_texts = [
+        getattr(i, "text", "")
+        for i in _flatten_menu(parent.submenu)
+    ]
+    assert "Current: https://100.64.0.5:9000 (fallback)" in sub_texts
+    assert "Set API Endpoint..." in sub_texts
+
+
+def test_api_endpoint_submenu_without_target_still_sensible():
+    tray = _make_tray(
+        on_set_api_endpoint=lambda: None,
+        get_api_endpoint_target=lambda: "",
+    )
+    top = _top_items(tray._build_menu())
+    parent = _find_item(top, lambda i: getattr(i, "text", "") == "API Endpoint")
+    assert parent is not None and parent.submenu is not None
+    sub = _flatten_menu(parent.submenu)
+    sub_texts = [getattr(i, "text", "") for i in sub]
+    assert "Current: (not set)" in sub_texts
+    assert "Set API Endpoint..." in sub_texts
+    current = _find_item(sub, lambda i: getattr(i, "text", "") == "Current: (not set)")
+    assert current is not None and current.enabled is False
+
+
+def test_api_endpoint_submenu_has_no_top_level_current_item():
+    tray = _make_tray(
+        on_set_api_endpoint=lambda: None,
+        get_api_endpoint_target=lambda: "https://192.0.2.9:9000",
+    )
+    top_texts = [
+        getattr(i, "text", "")
+        for i in _top_items(tray._build_menu())
+    ]
+    assert not any(t.startswith("Current:") for t in top_texts)
+    assert "API Endpoint" in top_texts

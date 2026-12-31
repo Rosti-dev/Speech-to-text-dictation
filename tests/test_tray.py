@@ -511,7 +511,6 @@ def _bare_menu_tray(**overrides):
         "_on_select_mic", "_on_select_model", "_on_quit",
         "_on_select_cohere_lang", "_get_cohere_lang",
         "_on_set_hf_token", "_has_hf_token", "_on_hotkey",
-        "_on_set_ptt_hotkey", "_get_ptt_hotkey",
         "_on_toggle_streaming", "_can_toggle_streaming",
         "_on_toggle_api_hosting", "_is_api_hosting_enabled",
         "_get_api_endpoint", "_on_set_api_endpoint",
@@ -521,11 +520,7 @@ def _bare_menu_tray(**overrides):
         "_remote_client_output_host_enabled_callback",
         "_get_api_host_bind_options", "_get_api_host_bind",
         "_on_select_api_host_bind", "_on_open_settings",
-        "_get_autoupdate_enabled", "_on_toggle_autoupdate",
-        "_get_autoupdate_last_check", "_get_autoupdate_last_update",
-        "_on_check_for_updates_now", "_get_show_level_meter",
-        "_on_toggle_level_meter", "_on_reset_preferences",
-        "_on_show_floating", "_is_floating_visible",
+        "_get_autoupdate_last_applied",
         "_on_transcribe_file",
         "_on_resend_pending", "_get_pending_count",
         "_on_restart_to_update", "_get_restart_update_label",
@@ -536,28 +531,32 @@ def _bare_menu_tray(**overrides):
     return tray
 
 
-def test_ptt_menu_item_shows_current_combo():
+def test_duplicate_ptt_menu_item_removed_hotkeys_entry_kept():
+    """Push-to-Talk lives in the unified Hotkeys dialog only."""
     tray = _bare_menu_tray(
+        _on_hotkey=MagicMock(),
         _on_set_ptt_hotkey=MagicMock(),
         _get_ptt_hotkey=lambda: "f9",
     )
     texts = _menu_texts(tray._build_menu())
-    assert "Set Push-to-Talk Hotkey (f9)..." in texts
-
-
-def test_ptt_menu_item_shows_off_when_unset():
-    tray = _bare_menu_tray(
-        _on_set_ptt_hotkey=MagicMock(),
-        _get_ptt_hotkey=lambda: "",
-    )
-    texts = _menu_texts(tray._build_menu())
-    assert "Set Push-to-Talk Hotkey (off)..." in texts
-
-
-def test_ptt_menu_item_hidden_without_callback():
-    tray = _bare_menu_tray(_on_set_ptt_hotkey=None)
-    texts = _menu_texts(tray._build_menu())
+    assert "Hotkeys..." in texts
     assert not [t for t in texts if "Push-to-Talk" in t]
+    assert not [t for t in texts if "Set Push-to-Talk Hotkey" in t]
+
+
+def test_copy_last_preview_is_capped_at_30_chars(tmp_path):
+    long_text = "abcdefghijklmnopqrstuvwxyz0123456789-tail"
+    tray = _make_history_tray(tmp_path, [long_text])
+    texts = _menu_texts(tray._build_menu())
+    assert f'Copy Last: "{long_text[:30]}..."' in texts
+
+
+def test_copy_last_fallback_preview_is_capped_at_30_chars(tmp_path):
+    long_text = "abcdefghijklmnopqrstuvwxyz0123456789-tail"
+    tray = _make_history_tray(tmp_path, [])
+    tray._last_text = long_text
+    texts = _menu_texts(tray._build_menu())
+    assert f'Copy Last: "{long_text[:30]}..."' in texts
 
 
 # ---------------------------------------------------------------------
@@ -602,7 +601,7 @@ def test_pending_dictation_count_survives_broken_callback():
 
 
 # ---------------------------------------------------------------------
-# Silent self-update: "Restart to apply update (<sha>)" menu entry
+# Silent self-update: "Restart to apply update" menu entry
 # ---------------------------------------------------------------------
 
 
@@ -612,7 +611,8 @@ def test_restart_update_menu_item_present_with_label():
         _get_restart_update_label=lambda: "abc1234",
     )
     texts = _menu_texts(tray._build_menu())
-    assert "Restart to apply update (abc1234)" in texts
+    assert "Restart to apply update" in texts
+    assert "Restart to apply update (abc1234)" not in texts
 
 
 def test_restart_update_menu_item_hidden_without_label():
@@ -783,34 +783,24 @@ def test_history_update_last_declines_when_superseded(tmp_path):
         "someone else",
     ]
 
-def test_floating_menu_item_checkmark_is_dynamic_not_baked_into_the_label():
-    """The label must not carry a stale "✓ " prefix.
-
-    pystray renders the checkmark from ``checked`` every time the menu is
-    shown.  A prefixed label stayed checked after the island was closed
-    from its own X button, so the menu claimed it was still enabled.
-    """
-    visible = {"on": True}
+def test_floating_toggle_lives_in_settings_dialog_not_tray_menu():
+    """The floating toggle moved into Settings > General; the old tray
+    Settings submenu item (with its baked/stale checkmark risk) is gone."""
     tray = _bare_menu_tray(
         _on_show_floating=MagicMock(),
-        _is_floating_visible=lambda: visible["on"],
+        _is_floating_visible=lambda: True,
     )
+    texts = _menu_texts(tray._build_menu())
+    assert not [t for t in texts if "Floating control window" in t]
 
-    def find(tray_menu):
-        queue = list(getattr(tray_menu, "items", []) or [])
-        while queue:
-            item = queue.pop(0)
-            text = item.text if isinstance(item.text, str) else str(item.text)
-            if "Floating control window" in text:
-                return item, text
-            sub = getattr(item, "submenu", None)
-            if sub is not None:
-                queue.extend(getattr(sub, "items", []) or [])
-        return None, None
+    from src.settings_dialog import build_default_sections
 
-    item, text = find(tray._build_menu())
-    assert item is not None
-    assert text == "Floating control window"          # no baked checkmark
-    assert item.checked is True
-    visible["on"] = False
-    assert item.checked is False                       # evaluated live
+    sections = build_default_sections()
+    general = next(s for s in sections if s.title == "General")
+    floating = [
+        c
+        for c in general.controls
+        if c.get("kind") == "checkbox" and "floating" in c["label"].lower()
+    ]
+    assert len(floating) == 1
+    assert not floating[0]["label"].startswith("✓")

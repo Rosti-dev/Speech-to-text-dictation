@@ -915,7 +915,11 @@ def build_default_sections() -> List[SettingsSection]:
         ),
         SettingsSection(
             title="Updates",
-            description="Auto-update from GitHub. You can also toggle this from the tray Settings submenu.",
+            description=(
+                "Auto-update from GitHub. Use Check for updates now to run "
+                "a check immediately; Last checked shows the most recent "
+                "check."
+            ),
             controls=[
                 {
                     "kind": "checkbox",

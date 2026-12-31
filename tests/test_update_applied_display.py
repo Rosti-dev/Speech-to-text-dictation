@@ -156,33 +156,82 @@ def _flatten_menu(menu):
     return found
 
 
-def test_tray_settings_shows_absolute_last_update_applied_label():
+def _capture_settings_sections(monkeypatch, app):
+    import src.settings_dialog as settings_module
+
+    captured = {}
+
+    def factory(*, sections, on_apply=None):
+        captured["sections"] = sections
+        dialog = MagicMock()
+        dialog.is_open = False
+        return dialog
+
+    monkeypatch.setattr(settings_module, "SettingsDialog", factory)
+    app._show_settings_dialog_impl()
+    return captured["sections"]
+
+
+def test_settings_about_shows_absolute_last_update_applied_label(monkeypatch):
+    app = _app_stub()
+    app.tray = MagicMock()
+    app._settings_dialog = None
+    monkeypatch.setattr(
+        main_module,
+        "load_user_prefs",
+        lambda: SimpleNamespace(
+            autoupdate_last_applied_at="2026-12-30T14:05:00Z",
+            autoupdate_last_applied_build="git:" + "e" * 40,
+            autoupdate_last_check_at=None,
+        ),
+    )
+    sections = _capture_settings_sections(monkeypatch, app)
+    about = next(s for s in sections if s.title == "About VoxNote")
+    applied = next(
+        c for c in about.controls if c.get("label") == "Last update applied:"
+    )
+    assert applied["kind"] == "label"
+    expected_time = (
+        datetime.fromisoformat("2026-12-30T14:05:00+00:00")
+        .astimezone()
+        .strftime("%Y-%m-%d %H:%M")
+    )
+    assert applied["get_value"]() == f"{expected_time} (eeeeeeee)"
+
+
+def test_settings_about_shows_last_update_applied_never_without_timestamp(
+    monkeypatch,
+):
+    app = _app_stub()
+    app.tray = MagicMock()
+    app._settings_dialog = None
+    monkeypatch.setattr(
+        main_module,
+        "load_user_prefs",
+        lambda: SimpleNamespace(
+            autoupdate_last_applied_at=None,
+            autoupdate_last_applied_build=None,
+            autoupdate_last_check_at=None,
+        ),
+    )
+    sections = _capture_settings_sections(monkeypatch, app)
+    about = next(s for s in sections if s.title == "About VoxNote")
+    applied = next(
+        c for c in about.controls if c.get("label") == "Last update applied:"
+    )
+    assert applied["get_value"]() == "never"
+
+
+def test_tray_menu_no_longer_contains_last_update_applied_label():
     tray = _make_tray(
-        on_toggle_autoupdate=lambda: None,
         get_autoupdate_last_applied=lambda: "2026-12-30 14:05 (e9ebb6f)",
     )
     items = _flatten_menu(tray._build_menu())
-    applied = [
-        it for it in items
+    assert not [
+        it
+        for it in items
         if "Last update applied" in getattr(it, "text", "")
     ]
-    assert len(applied) == 1
-    assert applied[0].text == "Last update applied: 2026-12-30 14:05 (e9ebb6f)"
-    assert applied[0].enabled is False
-
-
-def test_tray_settings_shows_last_update_applied_never_without_timestamp():
-    tray = _make_tray(
-        on_toggle_autoupdate=lambda: None,
-        get_autoupdate_last_applied=lambda: None,
-    )
-    items = _flatten_menu(tray._build_menu())
-    applied = [
-        it for it in items
-        if "Last update applied" in getattr(it, "text", "")
-    ]
-    assert len(applied) == 1
-    assert applied[0].text == "Last update applied: never"
 
 
 def test_tray_tooltip_includes_last_update_applied():

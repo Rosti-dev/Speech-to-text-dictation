@@ -3,7 +3,7 @@
 The launcher checks once at startup (and that pull is imported fresh);
 mid-session pulls run under the user's hands, so they only mark a
 "restart pending" state that the tray surfaces as
-``Restart to apply update (<sha>)``.
+``Restart to apply update``.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ class TestUpdateCycle:
         check.assert_not_called()
 
     def test_force_check_runs_while_disabled(self, monkeypatch):
-        """The manual tray action must work with Auto-update off."""
+        """The manual Settings action must work with Auto-update off."""
         app = _make_app()
         app._is_autoupdate_enabled = lambda: False
         monkeypatch.setattr("src.main.update_user_pref", MagicMock())

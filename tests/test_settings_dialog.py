@@ -81,6 +81,86 @@ class TestBuildDefaultSections:
         updates = next(s for s in sections if s.title == "Updates")
         assert updates.controls[0]["get_value"]() is True
 
+    def test_general_section_has_floating_startup_and_level_meter(
+        self, tmp_prefs_dir
+    ):
+        reset_user_prefs()
+        sections = build_default_sections()
+        general = next(s for s in sections if s.title == "General")
+        labels = [c["label"] for c in general.controls]
+        assert any("level meter" in label.lower() for label in labels)
+        assert any("floating control window" in label.lower() for label in labels)
+        assert any("load the model on startup" in label.lower() for label in labels)
+
+
+def test_desktop_settings_updates_section_has_check_now_and_last_checked(
+    tmp_prefs_dir, monkeypatch
+):
+    """Check for updates now / Last checked moved from the tray into the
+    Settings dialog's Updates section."""
+    import src.settings_dialog as module
+    from src.main import Application
+
+    reset_user_prefs()
+    captured = {}
+
+    def factory(*, sections, on_apply=None):
+        captured["sections"] = sections
+        dialog = MagicMock()
+        dialog.is_open = False
+        return dialog
+
+    monkeypatch.setattr(module, "SettingsDialog", factory)
+    app = Application.__new__(Application)
+    app.logger = MagicMock()
+    app.tray = MagicMock()
+    app._settings_dialog = None
+    app._check_for_updates_now = MagicMock()
+    app._get_autoupdate_last_check = lambda: None
+
+    app._show_settings_dialog_impl()
+
+    updates = next(
+        s for s in captured["sections"] if s.title == "Updates"
+    )
+    controls = updates.controls
+    assert controls[0]["kind"] == "checkbox"
+    assert controls[0]["label"] == "Automatically check for updates on launch"
+
+    check_now = next(
+        c for c in controls if c.get("label") == "Check for updates now"
+    )
+    assert check_now["kind"] == "button"
+    assert callable(check_now["on_change"])
+    check_now["on_change"]()
+    app._check_for_updates_now.assert_called_once_with()
+
+    last_checked = next(
+        c for c in controls if c.get("label") == "Last checked:"
+    )
+    assert last_checked["kind"] == "label"
+    assert last_checked["get_value"]() == "never"
+
+    app._get_autoupdate_last_check = lambda: "2026-06-25T12:00:00Z"
+    import datetime as _dt
+
+    expected = (
+        _dt.datetime.fromisoformat("2026-06-25T12:00:00+00:00")
+        .astimezone()
+        .strftime("%Y-%m-%d %H:%M")
+    )
+    assert last_checked["get_value"]() == expected
+
+    # About section still shows the last update applied label.
+    about = next(
+        s for s in captured["sections"] if s.title == "About VoxNote"
+    )
+    applied = next(
+        c for c in about.controls if c.get("label") == "Last update applied:"
+    )
+    assert applied["kind"] == "label"
+    assert applied["get_value"]() == "never"
+
 
 # ---------------------------------------------------------------------------
 # SettingsSection dataclass

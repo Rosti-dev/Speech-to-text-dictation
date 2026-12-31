@@ -12,6 +12,15 @@ import pytest
 
 from src.host_identity import generate_host_identity
 from src.host_pin import (
+    CERT_FILENAME,
+    HOST_ID_FILENAME,
+    INCOMPLETE_PIN_MESSAGE,
+    INVALID_PIN_MESSAGE,
+    LEGACY_PIN_MESSAGE,
+    MISMATCH_PIN_MESSAGE,
+    MISSING_PIN_MESSAGE,
+    TOKEN_FILENAME,
+    UNREADABLE_PIN_MESSAGE,
     HostPinError,
     build_pinned_ssl_context,
     cert_pem_from_der,
@@ -22,6 +31,7 @@ from src.host_pin import (
     load_host_pin,
     normalize_https_base_url,
     require_https_url,
+    resolve_host_pin_state,
     save_host_pin,
 )
 
@@ -215,3 +225,138 @@ def test_pinned_context_accepts_matching_cert_and_rejects_other() -> None:
         bad.close()
     finally:
         stop()
+
+
+# ---------------------------------------------------------------------------
+# Pin diagnosis (resolve_host_pin_state)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_host_pin_state_distinguishes_every_failure(tmp_path: Path) -> None:
+    identity = generate_host_identity()
+    other = generate_host_identity()
+
+    # No pairing files at all.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    pin, problem = resolve_host_pin_state(empty)
+    assert problem == MISSING_PIN_MESSAGE
+    assert pin.complete is False
+
+    # Empty legacy token file is treated as no pin (not a legacy pairing).
+    empty_token = tmp_path / "empty_token"
+    empty_token.mkdir()
+    (empty_token / TOKEN_FILENAME).write_text("   \n", encoding="utf-8")
+    _, problem = resolve_host_pin_state(empty_token)
+    assert problem == MISSING_PIN_MESSAGE
+
+    # Legacy token-only pairing (non-empty token, no cert/host id).
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / TOKEN_FILENAME).write_text("legacy-secret-token", encoding="utf-8")
+    pin, problem = resolve_host_pin_state(legacy)
+    assert problem == LEGACY_PIN_MESSAGE
+    assert "older" in problem.lower()
+    assert "re-pair" in problem.lower()
+    assert "legacy-secret-token" not in problem
+    assert pin.token == "legacy-secret-token"
+    assert pin.complete is False
+
+    # Incomplete: cert missing.
+    no_cert = tmp_path / "no_cert"
+    no_cert.mkdir()
+    (no_cert / TOKEN_FILENAME).write_text("tok", encoding="utf-8")
+    (no_cert / HOST_ID_FILENAME).write_text(identity.host_id, encoding="utf-8")
+    _, problem = resolve_host_pin_state(no_cert)
+    assert problem.startswith("Host pairing is incomplete")
+    assert "certificate pin" in problem.lower()
+
+    # Incomplete: host id missing.
+    no_host_id = tmp_path / "no_host_id"
+    no_host_id.mkdir()
+    (no_host_id / TOKEN_FILENAME).write_text("tok", encoding="utf-8")
+    (no_host_id / CERT_FILENAME).write_text(identity.cert_pem, encoding="utf-8")
+    _, problem = resolve_host_pin_state(no_host_id)
+    assert problem.startswith("Host pairing is incomplete")
+    assert "host id" in problem.lower()
+
+    # Incomplete: token missing.
+    no_token = tmp_path / "no_token"
+    no_token.mkdir()
+    (no_token / CERT_FILENAME).write_text(identity.cert_pem, encoding="utf-8")
+    (no_token / HOST_ID_FILENAME).write_text(identity.host_id, encoding="utf-8")
+    _, problem = resolve_host_pin_state(no_token)
+    assert problem.startswith("Host pairing is incomplete")
+    assert "bearer token" in problem.lower()
+
+    # Corrupt certificate PEM.
+    corrupt = tmp_path / "corrupt"
+    corrupt.mkdir()
+    (corrupt / TOKEN_FILENAME).write_text("tok", encoding="utf-8")
+    (corrupt / CERT_FILENAME).write_text(
+        "-----BEGIN CERTIFICATE-----\nnot-a-cert\n-----END CERTIFICATE-----",
+        encoding="utf-8",
+    )
+    (corrupt / HOST_ID_FILENAME).write_text(identity.host_id, encoding="utf-8")
+    _, problem = resolve_host_pin_state(corrupt)
+    assert problem == INVALID_PIN_MESSAGE
+    assert "invalid" in problem.lower() or "corrupt" in problem.lower()
+    assert "not-a-cert" not in problem
+
+    # Certificate / host id mismatch.
+    mismatch = tmp_path / "mismatch"
+    mismatch.mkdir()
+    (mismatch / TOKEN_FILENAME).write_text("tok", encoding="utf-8")
+    (mismatch / CERT_FILENAME).write_text(identity.cert_pem, encoding="utf-8")
+    (mismatch / HOST_ID_FILENAME).write_text(other.host_id, encoding="utf-8")
+    _, problem = resolve_host_pin_state(mismatch)
+    assert problem == MISMATCH_PIN_MESSAGE
+    assert "mismatch" in problem.lower()
+
+    # Unreadable pin file (a directory where a file is expected).
+    unreadable = tmp_path / "unreadable"
+    unreadable.mkdir()
+    (unreadable / TOKEN_FILENAME).write_text("tok", encoding="utf-8")
+    (unreadable / HOST_ID_FILENAME).write_text(identity.host_id, encoding="utf-8")
+    (unreadable / CERT_FILENAME).mkdir()
+    _, problem = resolve_host_pin_state(unreadable)
+    assert problem.startswith("Host pairing file could not be read")
+    assert "read" in problem.lower()
+    assert CERT_FILENAME in problem
+    assert "tok" not in problem.replace(CERT_FILENAME, "")
+
+    # Complete, matching pin.
+    good = tmp_path / "good"
+    good.mkdir()
+    save_host_pin(good, "good-token", identity.cert_pem, identity.host_id)
+    pin, problem = resolve_host_pin_state(good)
+    assert problem == ""
+    assert pin.complete is True
+    assert pin.token == "good-token"
+
+    # Every failure state has a distinct message.
+    messages = [
+        MISSING_PIN_MESSAGE,
+        LEGACY_PIN_MESSAGE,
+        INCOMPLETE_PIN_MESSAGE,
+        INVALID_PIN_MESSAGE,
+        MISMATCH_PIN_MESSAGE,
+        UNREADABLE_PIN_MESSAGE,
+    ]
+    assert len(set(messages)) == len(messages)
+
+
+def test_save_host_pin_writes_token_last(tmp_path: Path, monkeypatch) -> None:
+    import src.host_pin as host_pin
+
+    order: list[str] = []
+    real_write = host_pin._atomic_write
+
+    def recording_write(path, text):
+        order.append(path.name)
+        return real_write(path, text)
+
+    monkeypatch.setattr(host_pin, "_atomic_write", recording_write)
+    identity = generate_host_identity()
+    save_host_pin(tmp_path, "tok", identity.cert_pem, identity.host_id)
+    assert order == [CERT_FILENAME, HOST_ID_FILENAME, TOKEN_FILENAME]

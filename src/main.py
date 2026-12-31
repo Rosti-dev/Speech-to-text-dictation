@@ -45,6 +45,7 @@ from src.audio.capture import (
 )
 from src.audio.vad import VADManager
 from src.hotkey import HotkeyManager
+from src import hotkey_prefs
 from src.models.service import ModelLoadCancelled, TranscriptionService
 from src.models import parakeet, parakeet_speakers, granite, canary, qwen, moonshine, cohere, api_endpoint, parakeet_redux, ark_asr  # noqa: F401 - registers models
 from src.models.base import MODEL_REGISTRY
@@ -97,6 +98,7 @@ from src.pairing_mode_ui import (
     preset_for_ttl,
 )
 from src.host_pin import (
+    MISSING_PIN_MESSAGE,
     HostPin,
     HostPinError,
     clear_host_pin,
@@ -104,6 +106,7 @@ from src.host_pin import (
     load_host_pin,
     normalize_https_base_url,
     require_https_url,
+    resolve_host_pin_state,
     save_host_pin,
 )
 
@@ -474,6 +477,43 @@ def _endpoint_scope(host: str, port: int) -> str:
     return f"{host_text}:{port_value}"
 
 
+OWNER_PAIRING_DISALLOWED_HINT = (
+    "The host's pairing mode is on but is not accepting Owner (PC output) "
+    "devices. Choose Guest, or enable 'Allow Owner (PC output) requests' in "
+    "the host's Pairing Mode tray menu."
+)
+
+
+def _pairing_begin_failure_message(
+    candidates: list[str],
+    errors: list[str],
+    *,
+    requested_role: str = "guest",
+    owner_blocked: bool = False,
+) -> str:
+    """Build the client error shown when every ``/pair/begin`` attempt failed.
+
+    Server messages are preserved verbatim; when the Owner role was refused
+    with 403 (``pair_role_not_allowed``) an actionable hint is appended
+    instead of rewording the host error.
+    """
+    detail = "\n".join(errors) or "No host address responded."
+    message = (
+        "Could not pair with the host.\nTried:\n"
+        + "\n".join(candidates)
+        + "\n\n"
+        + detail
+    )
+    owner_role = str(requested_role or "").strip().lower() == "owner"
+    if (
+        owner_blocked
+        or "pair_role_not_allowed" in detail
+        or (owner_role and "HTTP 403" in detail)
+    ):
+        message += "\n\n" + OWNER_PAIRING_DISALLOWED_HINT
+    return message
+
+
 class Application:
     def __init__(self) -> None:
         self.config = load_config()
@@ -609,24 +649,20 @@ class Application:
             sensitivity=self.config.vad.sensitivity,
             frame_size=self.config.vad.frame_size,
         )
-        # Build hotkey combos list
-        self.config.hotkey.combo = (
-            self._load_persisted("hotkey1", self.config.hotkey.combo or "")
-            or "ctrl+alt+f9"
+        # Load hotkey entries (dynamic list with legacy migration).
+        from src import hotkey_prefs as _hotkey_prefs
+
+        hotkey_combos, hotkey_ptt = _hotkey_prefs.load_entries(
+            PROJECT_ROOT,
+            self.config.hotkey,
+            log=self.logger,
         )
-        self.config.hotkey.combo2 = self._load_persisted(
-            "hotkey2", self.config.hotkey.combo2 or ""
-        )
-        self.config.hotkey.combo3 = self._load_persisted("hotkey3", self.config.hotkey.combo3 or "")
-        self.config.hotkey.ptt_combo = self._load_persisted("hotkey_ptt", self.config.hotkey.ptt_combo or "") or None
-        hotkey_combos = [self.config.hotkey.combo]
-        if self.config.hotkey.combo2:
-            hotkey_combos.append(self.config.hotkey.combo2)
-        if self.config.hotkey.combo3:
-            hotkey_combos.append(self.config.hotkey.combo3)
+        self._hotkey_toggles = list(hotkey_combos)
+        self._hotkey_ptt = hotkey_ptt
+        self._sync_hotkey_config_mirrors(hotkey_combos, hotkey_ptt)
         self.hotkey = HotkeyManager(
-            combos=hotkey_combos,
-            ptt_combo=self.config.hotkey.ptt_combo,
+            combos=list(hotkey_combos),
+            ptt_combo=hotkey_ptt,
         )
         # Who started the current recording: "toggle", "ptt", or None.
         # PTT release must never stop a toggle-started session.
@@ -642,6 +678,17 @@ class Application:
             "remote_client_output_destination",
             "client",
         ).strip().lower() or "client"
+
+        # Repair legacy pairings that stored a Tailscale route as the
+        # primary: promote a valid LAN/config route before the endpoint
+        # kwargs are built for model load. Idempotent and cheap.
+        try:
+            self._promote_non_tailscale_primary()
+        except Exception:
+            self.logger.debug(
+                "Startup primary endpoint promotion check failed",
+                exc_info=True,
+            )
 
         load_kwargs = self._build_load_kwargs_for_model(
             self.config.model.active
@@ -699,8 +746,6 @@ class Application:
             on_set_hf_token=self._show_hf_token_dialog,
             has_hf_token=self._has_hf_token,
             on_set_hotkey=self._show_hotkey_dialog,
-            on_set_ptt_hotkey=self._show_ptt_hotkey_dialog,
-            get_ptt_hotkey=lambda: self.config.hotkey.ptt_combo or "",
             on_toggle_streaming=self._toggle_streaming_mode,
             can_toggle_streaming=self._can_toggle_streaming,
             on_toggle_api_hosting=self._toggle_api_hosting,
@@ -711,9 +756,7 @@ class Application:
             on_pair_new_device=self._show_pair_new_device_dialog,
             on_manage_paired_devices=self._show_paired_devices_dialog,
             get_pairing_mode=self._get_pairing_mode_for_tray,
-            on_enable_pairing_mode=lambda ttl: self._set_pairing_mode_enabled(
-                ttl, preset_for_ttl(ttl)
-            ),
+            on_enable_pairing_mode=self._on_tray_enable_pairing_mode,
             on_disable_pairing_mode=self._set_pairing_mode_disabled,
             on_set_pairing_allow_owner=self._set_pairing_allow_owner,
             on_pair_with_host=self._show_pair_with_host_dialog,
@@ -724,20 +767,9 @@ class Application:
             get_api_host_bind_options=self._get_api_host_bind_options,
             get_api_host_bind=self._get_api_host_bind,
             on_select_api_host_bind=self._select_api_host_bind,
-            # Settings submenu
+            # Settings dialog + tray tooltip timestamp
             on_open_settings=self._show_settings_dialog,
-            get_autoupdate_enabled=self._is_autoupdate_enabled,
-            on_toggle_autoupdate=self._toggle_autoupdate,
-            get_autoupdate_last_check=self._get_autoupdate_last_check,
-            get_autoupdate_last_update=self._get_autoupdate_last_update,
             get_autoupdate_last_applied=self._get_autoupdate_last_applied_label,
-            on_toggle_load_on_startup=self._toggle_load_model_on_startup,
-            get_load_model_on_startup=self._is_load_model_on_startup_enabled,
-            on_check_for_updates_now=self._check_for_updates_now,
-            get_show_level_meter=self._is_level_meter_enabled,
-            on_toggle_level_meter=self._toggle_level_meter,
-            on_show_floating=self._show_floating_window,
-            is_floating_visible=self._is_floating_visible,
             on_transcribe_file=self._show_transcribe_file_dialog,
             on_resend_pending=self._resend_pending_now,
             get_pending_count=self._pending_audio_count,
@@ -869,6 +901,9 @@ class Application:
         self._pairing_popup_seen: set[str] = set()
         self._pairing_mode_preset: Optional[str] = None
         self._pairing_ui_dirty: bool = False
+        # Set by a tray preset enable so an already-open Pairing Mode window
+        # stops turning the mode off when it is closed.
+        self._pairing_window_keep_on_close: bool = False
 
         # Streaming-mode (paste-as-we-go) state. Chunks are intentionally
         # large so the ASR sees full sentences (better punctuation/context)
@@ -3163,6 +3198,7 @@ class Application:
                     for prefix in (
                         "API endpoint request failed: ",
                         "API endpoint not reachable: ",
+                        "API endpoint is not reachable: ",
                         "RuntimeError: ",
                     ):
                         if err_msg.startswith(prefix):
@@ -3337,7 +3373,16 @@ class Application:
         if shutdown_event is not None and shutdown_event.is_set() is True:
             return
         self._client_is_connecting = True
-        self._last_client_connect_error = (str(exc).strip() or "unknown error")[:160]
+        err_msg = str(exc).strip() or "unknown error"
+        for prefix in (
+            "API endpoint request failed: ",
+            "API endpoint not reachable: ",
+            "API endpoint is not reachable: ",
+            "RuntimeError: ",
+        ):
+            if err_msg.startswith(prefix):
+                err_msg = err_msg[len(prefix):]
+        self._last_client_connect_error = err_msg[:160] or None
         self._model_is_loaded = False
         self._update_tray_state()
         try:
@@ -4394,12 +4439,16 @@ class Application:
         self._run_dialog_on_main(self._show_hotkeys_dialog_impl)
 
     def _show_hotkeys_dialog_impl(self) -> None:
-        """Unified hotkey settings: all toggle slots + push-to-talk.
+        """Unified dynamic hotkey settings: toggle list + push-to-talk.
 
-        Shows every slot with its CURRENT value (the reminder), and each
-        slot is set by pressing the keys (5 s capture window) -- nothing
-        is typed in. Empty clears an optional slot; Hotkey 1 is the
-        primary toggle and cannot be cleared.
+        The first toggle row is the primary binding (required); further
+        toggle rows are optional, can be added with "Add Hotkey" (up to
+        ``hotkey_prefs.MAX_TOGGLES``) and removed individually. Each row
+        is set by pressing the keys (5 s capture window). Validation runs
+        on the EDITED rows (so swapping values is allowed) and surfaces
+        layout/phantom errors, duplicate toggles, PTT bare-AltGr and PTT
+        collisions. Saving persists ``.selected_hotkeys`` via
+        ``hotkey_prefs.encode_entries`` and removes legacy slot files.
         """
         import threading as _threading
         import time as _time
@@ -4407,22 +4456,27 @@ class Application:
         from tkinter import ttk
 
         from src import hotkey as hotkey_mod
+        from src import hotkey_prefs
 
-        slots = [
-            # key, label, current value, allow_empty
-            ("hotkey1", "Hotkey 1 (toggle)", self.config.hotkey.combo or "", False),
-            ("hotkey2", "Hotkey 2 (toggle)", self.config.hotkey.combo2 or "", True),
-            ("hotkey3", "Hotkey 3 (toggle)", self.config.hotkey.combo3 or "", True),
-            ("hotkey_ptt", "Push-to-Talk (hold)", self.config.hotkey.ptt_combo or "", True),
+        entries_toggles, entries_ptt = hotkey_prefs.load_entries(
+            PROJECT_ROOT, self.config.hotkey, log=getattr(self, "logger", None)
+        )
+        initial_toggles = list(entries_toggles) or [
+            hotkey_prefs.DEFAULT_PRIMARY
         ]
-        values: dict[str, str] = {key: cur for key, _, cur, _ in slots}
-        allow_empty = {key: empty for key, _, _, empty in slots}
-        labels = {key: label for key, label, _, _ in slots}
+
+        def _dialog_height(row_count: int) -> int:
+            # Header/status/buttons + one row per toggle/PTT binding.
+            return max(360, min(760, 250 + 40 * max(1, row_count)))
 
         root = tk.Tk()
         root.title("Hotkeys")
-        root.geometry("460x360")
+        root.geometry(f"560x{_dialog_height(len(initial_toggles) + 1)}")
         root.attributes("-topmost", True)
+        try:
+            root.resizable(True, True)
+        except Exception:
+            pass
 
         frame = ttk.Frame(root, padding=20)
         frame.pack(fill=tk.BOTH, expand=True)
@@ -4430,62 +4484,191 @@ class Application:
         ttk.Label(
             frame,
             text="Press Capture, then press the keys within 5 seconds.\n"
-            "Esc cancels. Current bindings are shown on each row.",
+            "Esc cancels. Hotkey 1 is the required primary toggle.",
         ).pack(anchor=tk.W)
 
-        value_vars: dict[str, tk.StringVar] = {}
-        capture_btns: list = []
-
-        def _refresh_row(key: str) -> None:
-            var = value_vars.get(key)
-            if var is not None:
-                var.set(values[key] or "(not set)")
-
-        for key, label, _cur, _empty in slots:
-            row = ttk.Frame(frame)
-            row.pack(fill=tk.X, pady=(10, 0))
-            ttk.Label(row, text=label, width=20).pack(side=tk.LEFT)
-            var = tk.StringVar(master=root, value=values[key] or "(not set)")
-            value_vars[key] = var
-            ttk.Label(row, textvariable=var, width=24).pack(side=tk.LEFT)
-
-            def _make_capture(k: str = key):
-                return lambda: _start_capture(k)
-
-            def _make_clear(k: str = key):
-                return lambda: (_set_value(k, ""))
-
-            def _set_value(k: str, v: str) -> None:
-                values[k] = v
-                _refresh_row(k)
-                error_var.set("")
-
-            btn = ttk.Button(row, text="Capture", command=_make_capture(), width=9)
-            btn.pack(side=tk.RIGHT, padx=(4, 0))
-            capture_btns.append(btn)
-            ttk.Button(row, text="Clear", command=_make_clear(), width=7).pack(
-                side=tk.RIGHT
-            )
+        rows_frame = ttk.Frame(frame)
+        rows_frame.pack(fill=tk.X)
+        ptt_frame = ttk.Frame(frame)
+        ptt_frame.pack(fill=tk.X, pady=(12, 0))
 
         status_var = tk.StringVar(master=root, value="")
-        ttk.Label(frame, textvariable=status_var).pack(anchor=tk.W, pady=(10, 0))
         error_var = tk.StringVar(master=root, value="")
-        ttk.Label(frame, textvariable=error_var, foreground="red").pack(
-            anchor=tk.W, pady=(4, 0)
-        )
-
-        result: dict[str, bool] = {"save": False}
+        result: dict = {"save": False, "toggles": [], "ptt": None}
         capture_state: dict = {"active": False}
+
+        toggle_rows: list[dict] = []
+
+        def _refresh_row(row: dict) -> None:
+            try:
+                row["var"].set(row["value"] or "(not set)")
+            except Exception:
+                pass
+
+        def _set_row_value(row: dict, value: str) -> None:
+            row["value"] = (value or "").strip()
+            _refresh_row(row)
+            error_var.set("")
+
+        def _all_action_buttons() -> list:
+            buttons = []
+            for r in toggle_rows:
+                for name in ("capture_btn", "remove_btn"):
+                    btn = r.get(name)
+                    if btn is not None:
+                        buttons.append(btn)
+            for name in ("capture_btn",):
+                btn = ptt_row.get(name)
+                if btn is not None:
+                    buttons.append(btn)
+            if add_btn is not None:
+                buttons.append(add_btn)
+            return buttons
 
         def _set_capturing(active: bool) -> None:
             capture_state["active"] = active
-            for b in capture_btns:
+            for b in _all_action_buttons():
                 try:
                     b.config(state=(tk.DISABLED if active else tk.NORMAL))
                 except Exception:
                     pass
 
-        def _start_capture(key: str) -> None:
+        def _build_row(
+            parent,
+            value: str,
+            label_text: str,
+            *,
+            is_ptt: bool = False,
+            removable: bool = False,
+        ) -> dict:
+            row_frame = ttk.Frame(parent)
+            row_frame.pack(fill=tk.X, pady=(8, 0))
+            label = ttk.Label(row_frame, text=label_text, width=22)
+            label.pack(side=tk.LEFT)
+            var = tk.StringVar(master=root, value=value or "(not set)")
+            ttk.Label(row_frame, textvariable=var, width=24).pack(side=tk.LEFT)
+            row: dict = {
+                "frame": row_frame,
+                "label": label,
+                "var": var,
+                "value": value or "",
+                "is_ptt": is_ptt,
+                "capture_btn": None,
+                "clear_btn": None,
+                "remove_btn": None,
+            }
+            remove_btn = None
+            if not is_ptt and removable:
+                remove_btn = ttk.Button(
+                    row_frame,
+                    text="Remove",
+                    command=lambda r=row: _remove_row(r),
+                    width=8,
+                )
+                remove_btn.pack(side=tk.RIGHT, padx=(4, 0))
+            row["remove_btn"] = remove_btn
+            ttk.Button(
+                row_frame,
+                text="Clear",
+                command=lambda r=row: _set_row_value(r, ""),
+                width=7,
+            ).pack(side=tk.RIGHT)
+            capture_btn = ttk.Button(
+                row_frame,
+                text="Capture",
+                command=lambda r=row: _start_capture(r),
+                width=9,
+            )
+            capture_btn.pack(side=tk.RIGHT, padx=(4, 0))
+            row["capture_btn"] = capture_btn
+            return row
+
+        def _relabel_toggles() -> None:
+            for index, row in enumerate(toggle_rows):
+                try:
+                    row["label"].config(text=f"Hotkey {index + 1} (toggle)")
+                except Exception:
+                    pass
+
+        add_btn = None
+
+        def _create_toggle_row(value: str) -> dict:
+            # Only optional rows (everything after the required primary)
+            # get a Remove button.
+            row = _build_row(
+                rows_frame,
+                value,
+                "Hotkey",
+                is_ptt=False,
+                removable=bool(toggle_rows),
+            )
+            toggle_rows.append(row)
+            _relabel_toggles()
+            return row
+
+        def _add_row() -> None:
+            added, _ = hotkey_prefs.add_toggle(
+                [r["value"] for r in toggle_rows], ""
+            )
+            if not added:
+                error_var.set(
+                    f"Maximum of {hotkey_prefs.MAX_TOGGLES} hotkeys reached."
+                )
+                return
+            _create_toggle_row("")
+            try:
+                root.geometry(
+                    f"560x{_dialog_height(len(toggle_rows) + 1)}"
+                )
+            except Exception:
+                pass
+            error_var.set("")
+            status_var.set("Added hotkey row; press Capture to set it.")
+
+        def _remove_row(row: dict) -> None:
+            if row.get("is_ptt"):
+                return
+            if row not in toggle_rows:
+                return
+            removed, _ = hotkey_prefs.remove_toggle(
+                [r["value"] for r in toggle_rows], toggle_rows.index(row)
+            )
+            if not removed:
+                error_var.set(
+                    "Hotkey 1 is the primary toggle and cannot be removed."
+                )
+                return
+            toggle_rows.remove(row)
+            try:
+                row["frame"].destroy()
+            except Exception:
+                pass
+            _relabel_toggles()
+            error_var.set("")
+            status_var.set("")
+
+        for value in initial_toggles:
+            _create_toggle_row(value)
+        ptt_row = _build_row(
+            ptt_frame,
+            entries_ptt or "",
+            "Push-to-Talk (hold)",
+            is_ptt=True,
+        )
+
+        add_frame = ttk.Frame(frame)
+        add_frame.pack(fill=tk.X, pady=(8, 0))
+        add_btn = ttk.Button(
+            add_frame, text="Add Hotkey", command=_add_row, width=12
+        )
+        add_btn.pack(side=tk.LEFT)
+
+        ttk.Label(frame, textvariable=status_var).pack(anchor=tk.W, pady=(10, 0))
+        ttk.Label(frame, textvariable=error_var, foreground="red").pack(
+            anchor=tk.W, pady=(4, 0)
+        )
+
+        def _start_capture(row: dict) -> None:
             if capture_state["active"]:
                 return
             _set_capturing(True)
@@ -4511,18 +4694,19 @@ class Application:
                     _set_capturing(False)
                     combo = captured["combo"]
                     if combo:
-                        err = self._validate_hotkey_combo(
-                            combo,
-                            allow_empty=True,
-                            exclude=(values.get(key) or "",),
-                        )
-                        if err is not None and key != "hotkey_ptt":
+                        err = hotkey_mod.validate_hotkey_combo(combo)
+                        if err is None and row.get("is_ptt") and hotkey_prefs.is_bare_altgr(combo):
+                            err = "Push-to-Talk cannot be bare AltGr; pick a chord instead."
+                        if err is not None:
                             error_var.set(err)
                             status_var.set("")
                         else:
-                            values[key] = combo
-                            _refresh_row(key)
-                            status_var.set(f"Captured: {combo}")
+                            _set_row_value(row, combo)
+                            warning = hotkey_mod.hotkey_combo_warning(combo)
+                            status_var.set(
+                                f"Captured: {combo}"
+                                + (f"  {warning}" if warning else "")
+                            )
                     else:
                         status_var.set("No keys detected (timed out or Esc).")
                     return
@@ -4540,48 +4724,19 @@ class Application:
 
             _poll()
 
-        def _norm(v: str) -> str:
-            return "+".join(
-                hotkey_mod._normalize_token(p)
-                for p in str(v or "").split("+")
-                if p.strip()
-            )
-
         def on_ok() -> None:
-            # Usability per slot (resolves on this layout).
-            for key in ("hotkey1", "hotkey2", "hotkey3"):
-                v = (values.get(key) or "").strip()
-                if not v:
-                    if not allow_empty.get(key, True):
-                        error_var.set("Hotkey 1 is the primary toggle and cannot be empty.")
-                        return
-                    continue
-                if not hotkey_mod._combo_candidates(v) or not any(
-                    c.strip() for c in hotkey_mod._combo_candidates(v)
-                ):
-                    error_var.set(f"'{v}' is not a usable hotkey on this layout.")
-                    return
-            ptt = (values.get("hotkey_ptt") or "").strip()
-            if ptt and (
-                not hotkey_mod._combo_candidates(ptt)
-                or not any(c.strip() for c in hotkey_mod._combo_candidates(ptt))
-            ):
-                error_var.set(f"'{ptt}' is not a usable hotkey on this layout.")
+            toggles = [(row["value"] or "").strip() for row in toggle_rows]
+            ptt = (ptt_row["value"] or "").strip()
+            # Validate the EDITED rows, not the persisted config: swapping
+            # two values in one session therefore produces no false errors.
+            err = hotkey_prefs.validate_bindings(toggles, ptt or None)
+            if err is not None:
+                error_var.set(err)
                 return
-            # Toggles must not collide with each other (compare the NEW
-            # values, so swapping two slots in one session is allowed).
-            seen: dict[str, str] = {}
-            for key in ("hotkey1", "hotkey2", "hotkey3"):
-                v = (values.get(key) or "").strip()
-                if not v:
-                    continue
-                n = _norm(v)
-                if n in seen:
-                    error_var.set(
-                        f"'{v}' duplicates {labels[seen[n]]}."
-                    )
-                    return
-                seen[n] = key
+            result["toggles"] = [
+                value for index, value in enumerate(toggles) if index == 0 or value
+            ]
+            result["ptt"] = ptt or None
             result["save"] = True
             root.destroy()
 
@@ -4602,22 +4757,15 @@ class Application:
         if not result["save"]:
             return
 
-        self.config.hotkey.combo = (values["hotkey1"] or "").strip() or "ctrl+alt+f9"
-        self.config.hotkey.combo2 = (values["hotkey2"] or "").strip()
-        self.config.hotkey.combo3 = (values["hotkey3"] or "").strip()
-        self.config.hotkey.ptt_combo = (values["hotkey_ptt"] or "").strip() or None
-        self._persist("hotkey1", self.config.hotkey.combo)
-        self._persist("hotkey2", self.config.hotkey.combo2)
-        self._persist("hotkey3", self.config.hotkey.combo3)
-        self._persist("hotkey_ptt", self.config.hotkey.ptt_combo or "")
+        toggles = list(result["toggles"])
+        ptt = result["ptt"]
+        self._persist_hotkey_entries(toggles, ptt)
         self._reregister_hotkeys()
         self.tray.update_menu()
         self.logger.info(
-            "Hotkeys updated: 1=%s 2=%s 3=%s ptt=%s",
-            self.config.hotkey.combo,
-            self.config.hotkey.combo2 or "(not set)",
-            self.config.hotkey.combo3 or "(not set)",
-            self.config.hotkey.ptt_combo or "(off)",
+            "Hotkeys updated: toggles=%s ptt=%s",
+            toggles,
+            ptt or "(off)",
         )
 
     def _validate_hotkey_combo(
@@ -4638,9 +4786,11 @@ class Application:
         text = (combo or "").strip()
         if not text:
             return None if allow_empty else "Enter a combination like ctrl+alt+f9."
-        candidates = hotkey_mod._combo_candidates(text)
-        if not candidates or not any(c.strip() for c in candidates):
-            return f"'{text}' is not a usable hotkey on this layout."
+        # Layout-aware validation: rejects phantom-only combos such as
+        # ctrl+shift+> on a German layout (see hotkey.validate_hotkey_combo).
+        layout_error = hotkey_mod.validate_hotkey_combo(text)
+        if layout_error is not None:
+            return layout_error
         exclude_norms = {
             "+".join(
                 hotkey_mod._normalize_token(p)
@@ -4733,14 +4883,63 @@ class Application:
         root.mainloop()
         return result["hotkey"]
 
+    def _sync_hotkey_config_mirrors(
+        self, toggles: list, ptt: Optional[str]
+    ) -> None:
+        """Keep the legacy ``config.hotkey`` fields in sync for compatibility.
+
+        The dynamic list in ``.selected_hotkeys`` (and
+        ``self._hotkey_toggles``) is the source of truth; the first three
+        toggles and PTT are mirrored into ``config.hotkey`` for tray labels
+        and older code paths.
+        """
+        self.config.hotkey.combo = (
+            toggles[0] if toggles else "ctrl+alt+f9"
+        )
+        self.config.hotkey.combo2 = toggles[1] if len(toggles) > 1 else ""
+        self.config.hotkey.combo3 = toggles[2] if len(toggles) > 2 else ""
+        self.config.hotkey.ptt_combo = ptt
+
+    def _persist_hotkey_entries(
+        self, toggles: list, ptt: Optional[str]
+    ) -> bool:
+        """Persist hotkey entries to ``.selected_hotkeys`` and drop legacy files.
+
+        Writes through ``_persist`` (atomic tmp + os.replace). Legacy
+        ``.selected_hotkey*`` files are removed only after the new file is
+        verified on disk, so they can never resurrect stale bindings.
+        """
+        from src import hotkey_prefs as hotkey_prefs
+
+        payload = hotkey_prefs.encode_entries(toggles, ptt)
+        self._persist("hotkeys", payload)
+        written = False
+        try:
+            path = PROJECT_ROOT / hotkey_prefs.NEW_FILENAME
+            written = path.read_text(encoding="utf-8") == payload
+        except Exception:
+            written = False
+        if written:
+            hotkey_prefs.delete_legacy_files(PROJECT_ROOT, log=self.logger)
+        else:
+            self.logger.warning(
+                "Hotkey preferences were not written; keeping legacy hotkey files"
+            )
+        return written
+
     def _reregister_hotkeys(self) -> None:
-        """Re-register toggles and PTT after a hotkey preference change."""
-        self.hotkey.combos = [
-            self.config.hotkey.combo,
-            self.config.hotkey.combo2,
-            self.config.hotkey.combo3,
-        ]
-        self.hotkey.ptt_combo = self.config.hotkey.ptt_combo
+        """Re-register toggles and PTT from the saved hotkey entries."""
+        from src import hotkey_prefs as hotkey_prefs
+
+        toggles, ptt = hotkey_prefs.load_entries(
+            PROJECT_ROOT, self.config.hotkey, log=self.logger
+        )
+        self._hotkey_toggles = list(toggles)
+        self._hotkey_ptt = ptt
+        self._sync_hotkey_config_mirrors(toggles, ptt)
+        # Locked setter: never mutate manager attributes while the health
+        # monitor or a recovery worker may be reading them.
+        self.hotkey.set_combos(list(toggles), ptt)
         self.hotkey.unregister()
         self.hotkey.register(
             self._on_hotkey,
@@ -4749,45 +4948,16 @@ class Application:
         )
 
     def _show_hotkey_dialog_impl(self) -> None:
-        typed = self._prompt_hotkey_dialog(
-            "Set Hotkey",
-            self.config.hotkey.combo3 or "",
-            "Enter hotkey combination:",
-        )
-        if typed is None:
-            return
-        if typed:
-            self.config.hotkey.combo3 = typed
-            self._persist("hotkey3", typed)
-            self._reregister_hotkeys()
-            self.logger.info("Hotkey 3 changed to: %s", typed)
-        # Empty input clears hotkey 3 (validation already passed).
-        elif self.config.hotkey.combo3:
-            self.config.hotkey.combo3 = ""
-            self._persist("hotkey3", "")
-            self._reregister_hotkeys()
-            self.logger.info("Hotkey 3 cleared")
+        """Legacy single-slot entry point; opens the unified dynamic dialog."""
+        self._show_hotkeys_dialog_impl()
 
     def _show_ptt_hotkey_dialog(self, icon=None, item=None) -> None:
         """Open the unified hotkeys dialog (includes push-to-talk)."""
         self._run_dialog_on_main(self._show_hotkeys_dialog_impl)
 
     def _show_ptt_hotkey_dialog_impl(self) -> None:
-        typed = self._prompt_hotkey_dialog(
-            "Set Push-to-Talk Hotkey",
-            self.config.hotkey.ptt_combo or "",
-            "Hold this combo to record, release to stop.\n"
-            "Empty clears it. Avoid bare alt gr (tap-detected).",
-        )
-        if typed is None:
-            return
-        self.config.hotkey.ptt_combo = typed or None
-        self._persist("hotkey_ptt", typed)
-        self._reregister_hotkeys()
-        if typed:
-            self.logger.info("Push-to-talk hotkey set to: %s", typed)
-        else:
-            self.logger.info("Push-to-talk hotkey cleared")
+        """Legacy PTT entry point; opens the unified dynamic dialog."""
+        self._show_hotkeys_dialog_impl()
 
     def _has_hf_token(self) -> bool:
         return has_token()
@@ -5265,8 +5435,8 @@ class Application:
                 ),
             )
 
-    def _show_pair_new_device_dialog(self, icon=None, item=None) -> None:
-        """Request the modeless Pairing Mode window from the tray.
+    def _request_pairing_window(self) -> None:
+        """Ask the main loop to open or raise the Pairing Mode window.
 
         pystray callbacks run on a background thread, so this only sets a
         thread-safe event and returns immediately; the main loop opens or
@@ -5278,6 +5448,13 @@ class Application:
             self._pairing_window_requested = event
         event.set()
         self.logger.debug("Pairing mode window requested from tray")
+
+    def _show_pair_new_device_dialog(self, icon=None, item=None) -> None:
+        """Request the modeless Pairing Mode window from the tray."""
+        # Pair New Device keeps its own turn_off_on_close semantics
+        # (enables 15m when was off, then turns mode off on close).
+        self._pairing_window_keep_on_close = False
+        self._request_pairing_window()
 
     def _ensure_hosting_for_pairing(self) -> bool:
         try:
@@ -5334,6 +5511,20 @@ class Application:
             pass
         return True
 
+    def _on_tray_enable_pairing_mode(self, ttl_seconds: Optional[int]) -> None:
+        """Tray preset: enable pairing mode, then open the Pairing Mode hub.
+
+        Only opens the window when enabling succeeded. The mode was turned
+        on explicitly from the tray, so closing the window must keep it on
+        (the window is opened with turn_off_on_close=False).
+        """
+        if not self._set_pairing_mode_enabled(
+            ttl_seconds, preset_for_ttl(ttl_seconds)
+        ):
+            return
+        self._pairing_window_keep_on_close = True
+        self._request_pairing_window()
+
     def _set_pairing_mode_disabled(self) -> None:
         try:
             pairing_ui.set_pairing_mode_local(False)
@@ -5376,12 +5567,38 @@ class Application:
         if not isinstance(status, dict):
             status = {"enabled": False}
         result = dict(status)
-        result["preset"] = (
-            getattr(self, "_pairing_mode_preset", None)
-            if result.get("enabled")
-            else None
-        )
+        if result.get("enabled"):
+            preset = getattr(self, "_pairing_mode_preset", None)
+            if preset is None:
+                preset = self._derive_pairing_preset(result)
+            result["preset"] = preset
+        else:
+            result["preset"] = None
         return result
+
+    @staticmethod
+    def _derive_pairing_preset(status: dict) -> Optional[str]:
+        """Map a pairing-mode status to a tray preset when none is stored.
+
+        Admin-API enables do not touch ``_pairing_mode_preset``; derive the
+        checked radio from the remaining TTL only when it matches one of the
+        real tray presets. Unknown TTLs return None (no radio checked, the
+        status line still shows the countdown).
+        """
+        if not isinstance(status, dict) or not status.get("enabled"):
+            return None
+        if status.get("indefinite") or status.get("expires_in") is None:
+            return "indefinite"
+        try:
+            remaining = int(status.get("expires_in") or 0)
+        except (TypeError, ValueError):
+            return None
+        # expires_in counts down from the chosen TTL; allow the first minute
+        # of drift so an admin-enabled preset keeps its check mark.
+        for preset, ttl in (("5m", 300), ("15m", 900), ("60m", 3600)):
+            if ttl - 60 < remaining <= ttl:
+                return preset
+        return None
 
     def _get_pairing_endpoints(self) -> list:
         try:
@@ -5408,10 +5625,19 @@ class Application:
             self._pairing_ui_dirty = True
 
     def _open_pairing_mode_window_on_main(self) -> None:
+        keep_on_close = bool(
+            getattr(self, "_pairing_window_keep_on_close", False)
+        )
+        self._pairing_window_keep_on_close = False
         existing = getattr(self, "_pairing_mode_window", None)
         if existing is not None:
             try:
                 if existing.is_open:
+                    if keep_on_close:
+                        try:
+                            existing._turn_off_on_close = False
+                        except Exception:
+                            pass
                     existing.focus()
                     return
             except Exception:
@@ -5455,6 +5681,11 @@ class Application:
                     self.tray.update_menu()
                 except Exception:
                     pass
+
+        if keep_on_close:
+            # Enabled explicitly from the tray (or requested by a tray
+            # preset): closing the window must not turn mode off.
+            turn_off_on_close = False
 
         try:
             window = PairingModeWindow(
@@ -5776,11 +6007,21 @@ class Application:
         from tkinter import ttk
 
         endpoint = self.config.model.api_endpoint
-        default_url = self._load_persisted("api_endpoint_url", endpoint.url).strip()
-        default_port = self._load_persisted("api_endpoint_port", str(endpoint.port))
+        default_url, default_port_value = (
+            self._pairing_default_primary_endpoint()
+        )
+        if not str(default_url or "").strip():
+            default_url = str(endpoint.url or "").strip()
+        default_port = str(default_port_value)
         default_device = socket.gethostname() or "LAN device"
+        # Prefill alternates from user-configured routes only (persisted
+        # list or config seed), sanitized; never include learned/auto
+        # Tailscale routes or trigger _all_api_endpoint_fallback_urls's
+        # rewrite side effects.
         default_alternates = ", ".join(
-            self._all_api_endpoint_fallback_urls()
+            self._load_persisted_user_endpoint_urls(
+                str(default_url or ""), default_port_value
+            )
         )
 
         result: dict[str, object] = {
@@ -5814,8 +6055,8 @@ class Application:
         ttk.Label(
             form_frame,
             text=(
-                "Enter the host endpoint shown by the host's "
-                "'Pair New Device' dialog."
+                "Enter the host endpoint shown in the host's Pairing Mode "
+                "window (open 'Pair New Device...' in the host's tray)."
             ),
             font=("", 10),
         ).pack(anchor=tk.W)
@@ -6064,6 +6305,7 @@ class Application:
 
             def worker():
                 errors: list[str] = []
+                owner_blocked = False
                 for candidate in candidates:
                     try:
                         return begin_remote_pairing(
@@ -6079,16 +6321,21 @@ class Application:
                             candidate,
                             exc,
                         )
+                        if exc.code == "pair_role_not_allowed" or (
+                            exc.status == 403 and requested_role == "owner"
+                        ):
+                            owner_blocked = True
                         if exc.status is not None:
                             break
                     except Exception as exc:
                         errors.append(f"{candidate}: {exc}")
-                detail = "\n".join(errors) or "No host address responded."
                 raise PairingClientError(
-                    "Could not pair with the host.\nTried:\n"
-                    + "\n".join(candidates)
-                    + "\n\n"
-                    + detail
+                    _pairing_begin_failure_message(
+                        candidates,
+                        errors,
+                        requested_role=requested_role,
+                        owner_blocked=owner_blocked,
+                    )
                 )
 
             def done(value, error) -> None:
@@ -6225,8 +6472,19 @@ class Application:
         except (TypeError, ValueError):
             port_value = int(candidate.port)
         try:
-            used_host = normalize_https_base_url(
-                str(candidate.base_url or ""), port_value
+            # The entered Host URL is the configured primary; a pairing
+            # that succeeded over another route (e.g. Tailscale) must not
+            # silently become the stored primary. The winning route (if
+            # different) becomes the first alternate.
+            (
+                primary_host,
+                used_host,
+                alternates_value,
+            ) = self._resolve_paired_route_values(
+                str(form.get("host") or ""),
+                str(candidate.base_url or ""),
+                form.get("alternates") or [],
+                port_value,
             )
         except HostPinError as exc:
             self._show_pairing_error_dialog(
@@ -6235,24 +6493,6 @@ class Application:
                 body=str(exc),
             )
             return
-
-        raw_alternates = form.get("alternates") or []
-        alternates_value: list[str] = []
-        if isinstance(raw_alternates, list):
-            for alternate in raw_alternates:
-                if not isinstance(alternate, str) or not alternate.strip():
-                    continue
-                try:
-                    normalized_alt = normalize_https_base_url(
-                        alternate.strip(), port_value
-                    )
-                except HostPinError:
-                    continue
-                if (
-                    normalized_alt != used_host
-                    and normalized_alt not in alternates_value
-                ):
-                    alternates_value.append(normalized_alt)
 
         if not token or not cert_pem or not host_id:
             self._show_pairing_error_dialog(
@@ -6276,15 +6516,27 @@ class Application:
             return
 
         self._persist_paired_endpoint(
-            used_host, port_value, alternates_value, token
+            primary_host, port_value, alternates_value, token
         )
-        self.logger.info(
-            "Paired with host %s as '%s' (role=%s); %d alternate route(s) stored.",
-            used_host,
-            device_name,
-            role,
-            len(alternates_value),
-        )
+        if used_host != primary_host:
+            self.logger.info(
+                "Paired with host %s (route used during pairing: %s) "
+                "as '%s' (role=%s); %d alternate route(s) stored.",
+                primary_host,
+                used_host,
+                device_name,
+                role,
+                len(alternates_value),
+            )
+        else:
+            self.logger.info(
+                "Paired with host %s as '%s' (role=%s); %d alternate "
+                "route(s) stored.",
+                primary_host,
+                device_name,
+                role,
+                len(alternates_value),
+            )
 
         previous_active = self.config.model.active
         if previous_active != "api_endpoint":
@@ -6302,13 +6554,19 @@ class Application:
             if alternates_value
             else ""
         )
+        used_line = (
+            f"Connected via: {used_host}\n"
+            if used_host != primary_host
+            else ""
+        )
         self._show_pairing_error_dialog(
             title="Connect to Host",
             heading="Connected",
             body=(
                 f"Paired as '{device_name}' ({role_text}).\n"
                 f"Switched to the API Endpoint model.\n"
-                f"Endpoint: {used_host}\n"
+                f"Endpoint: {primary_host}\n"
+                f"{used_line}"
                 f"{alt_line}"
             ),
         )
@@ -6476,12 +6734,219 @@ class Application:
                 port = 9000
         return _endpoint_host_of(str(url or "")), port
 
+    def _load_persisted_user_endpoint_urls(
+        self, primary_url: str, port: int
+    ) -> list[str]:
+        """Sanitized user alternates only (no learned routes, no writes).
+
+        A persisted ``api_endpoint_urls`` list is authoritative (corrupt
+        JSON yields no routes, mirroring ``_all_api_endpoint_fallback_urls``
+        without its rewrite side effect). When no list was ever persisted
+        the config ``fallback_urls`` seed is used.
+        """
+        import json
+
+        cfg = getattr(
+            getattr(getattr(self, "config", None), "model", None),
+            "api_endpoint",
+            None,
+        )
+        raw = self._load_persisted("api_endpoint_urls", "").strip()
+        if raw:
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                parsed = None
+            if isinstance(parsed, list):
+                tokens = [
+                    str(item).strip()
+                    for item in parsed
+                    if isinstance(item, str) and str(item).strip()
+                ]
+            else:
+                tokens = []
+        else:
+            tokens = [
+                str(url).strip()
+                for url in (getattr(cfg, "fallback_urls", None) or [])
+                if str(url).strip()
+            ]
+        return api_endpoint.sanitize_fallback_urls(tokens, port, primary_url)
+
+    def _select_non_tailscale_primary_candidate(
+        self, primary_url: str, port: int
+    ) -> str:
+        """Pick a valid HTTPS non-Tailscale route to replace a Tailscale primary.
+
+        Preference: persisted user alternates (raw ``api_endpoint_urls``
+        entries, in order), then the config ``model.api_endpoint.url``.
+        Returns "" when none is safe/usable.
+        """
+        cfg = getattr(
+            getattr(getattr(self, "config", None), "model", None),
+            "api_endpoint",
+            None,
+        )
+        candidates: list[str] = []
+        try:
+            candidates.extend(self._load_api_endpoint_fallback_urls())
+        except Exception:
+            pass
+        cfg_url = str(getattr(cfg, "url", "") or "").strip()
+        if cfg_url:
+            candidates.append(cfg_url)
+        try:
+            primary_norm = (
+                normalize_https_base_url(primary_url, port)
+                if str(primary_url or "").strip()
+                else ""
+            )
+        except HostPinError:
+            primary_norm = str(primary_url or "").strip()
+        for raw in candidates:
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            try:
+                normalized = normalize_https_base_url(raw.strip(), port)
+            except HostPinError:
+                continue
+            host = _endpoint_host_of(normalized)
+            if not host or api_endpoint._is_tailscale_ip(host):
+                continue
+            if not api_endpoint.is_valid_fallback_url(normalized):
+                continue
+            if primary_norm and normalized == primary_norm:
+                continue
+            return normalized
+        return ""
+
+    def _pairing_default_primary_endpoint(self) -> tuple[str, int]:
+        """Default Host URL/port for the pairing dialog.
+
+        If the persisted primary is a Tailscale CGNAT address and a valid
+        non-Tailscale candidate exists, show that candidate instead (same
+        preference as ``_promote_non_tailscale_primary``) without writing.
+        """
+        cfg = getattr(
+            getattr(getattr(self, "config", None), "model", None),
+            "api_endpoint",
+            None,
+        )
+        cfg_url = str(getattr(cfg, "url", "") or "")
+        cfg_port = getattr(cfg, "port", 9000)
+        try:
+            raw_url = self._load_persisted("api_endpoint_url", cfg_url).strip()
+        except Exception:
+            raw_url = cfg_url.strip()
+        try:
+            port_text = self._load_persisted("api_endpoint_port", str(cfg_port))
+            port = int(port_text)
+        except Exception:
+            try:
+                port = int(cfg_port)
+            except Exception:
+                port = 9000
+        primary_host = _endpoint_host_of(raw_url)
+        if primary_host and api_endpoint._is_tailscale_ip(primary_host):
+            candidate = self._select_non_tailscale_primary_candidate(
+                raw_url, port
+            )
+            if candidate:
+                return candidate, port
+        return raw_url, port
+
+    @_persist_locked
+    def _promote_non_tailscale_primary(self) -> bool:
+        """Repair a Tailscale-stored primary by promoting a LAN route.
+
+        Older pairings stored the route that won pairing (often Tailscale)
+        as ``.selected_api_endpoint_url``. If a valid HTTPS non-Tailscale
+        route exists (user alternate, else config URL), promote it to
+        primary, demote the old Tailscale primary into user alternates
+        (deduped) and persist. Idempotent and cheap: no-op unless the
+        persisted primary host is Tailscale CGNAT.
+        """
+        import json
+
+        try:
+            cfg = getattr(
+                getattr(getattr(self, "config", None), "model", None),
+                "api_endpoint",
+                None,
+            )
+            cfg_url = str(getattr(cfg, "url", "") or "")
+            cfg_port = getattr(cfg, "port", 9000)
+            try:
+                raw_primary = (
+                    self._load_persisted("api_endpoint_url", cfg_url).strip()
+                    or cfg_url
+                )
+            except Exception:
+                raw_primary = cfg_url.strip()
+            try:
+                port_text = self._load_persisted(
+                    "api_endpoint_port", str(cfg_port)
+                )
+                port = int(port_text)
+            except Exception:
+                try:
+                    port = int(cfg_port)
+                except Exception:
+                    port = 9000
+            primary_host = _endpoint_host_of(raw_primary)
+            if not (
+                primary_host
+                and api_endpoint._is_tailscale_ip(primary_host)
+            ):
+                return False
+            candidate = self._select_non_tailscale_primary_candidate(
+                raw_primary, port
+            )
+            if not candidate:
+                return False
+            try:
+                old_primary_normalized = normalize_https_base_url(
+                    raw_primary, port
+                )
+            except HostPinError:
+                old_primary_normalized = raw_primary
+            existing_user = self._load_persisted_user_endpoint_urls(
+                candidate, port
+            )
+            new_alternates = api_endpoint.sanitize_fallback_urls(
+                [old_primary_normalized, *existing_user], port, candidate
+            )
+            self._persist("api_endpoint_url", candidate)
+            self._persist("api_endpoint_port", str(port))
+            self._persist("api_endpoint_urls", json.dumps(new_alternates))
+            if cfg is not None:
+                try:
+                    cfg.url = candidate
+                    cfg.port = port
+                except Exception:
+                    pass
+            self.logger.info(
+                "Promoted non-Tailscale primary %s (was Tailscale %s); "
+                "old primary kept as alternate route",
+                candidate,
+                raw_primary,
+            )
+            return True
+        except Exception:
+            self.logger.debug(
+                "Failed to promote non-Tailscale primary endpoint",
+                exc_info=True,
+            )
+            return False
+
     @_persist_locked
     def _update_learned_endpoint_scope(
         self,
         new_primary_url: str,
         new_user_urls: list[str],
         new_port: int | None = None,
+        *,
+        suppress_removed: bool = True,
     ) -> None:
         """Invalidate/learn-suppress old-scope learned routes on primary edits.
 
@@ -6491,6 +6956,11 @@ class Application:
         suppressed so a later /health probe cannot silently re-add it.
         Changing host or port clears learned + suppression because they
         belonged to a different endpoint.
+
+        ``suppress_removed`` is only True for explicit settings edits.
+        Fresh pairing passes False: it resets learned routes and same-scope
+        suppressions so the new pairing can re-learn whatever the host
+        advertises (including after a same-host re-pair).
         """
         import json
 
@@ -6539,7 +7009,7 @@ class Application:
                         if host:
                             old_suppressed.append(host)
 
-            if new_scope == old_scope:
+            if new_scope == old_scope and suppress_removed:
                 new_user_hosts = {
                     _endpoint_host_of(u)
                     for u in (new_user_urls or [])
@@ -6568,6 +7038,49 @@ class Application:
                 "Failed to update learned endpoint scope", exc_info=True
             )
 
+    @staticmethod
+    def _resolve_paired_route_values(
+        form_host: str,
+        candidate_base_url: str,
+        raw_alternates: object,
+        port_value: int,
+    ) -> tuple[str, str, list[str]]:
+        """Return ``(primary_host, used_host, alternates_value)``.
+
+        The configured primary is always the Host URL the user entered in
+        the pairing form (normalized with the port), never the route that
+        happened to win ``begin_remote_pairing``. If pairing succeeded over
+        a different route (e.g. an alternate/Tailscale address), that route
+        is kept as the first alternate so failover tries it immediately
+        after the primary. User alternates are preserved (normalized,
+        deduped, primary excluded).
+        """
+        primary_host = normalize_https_base_url(
+            str(form_host or candidate_base_url or ""), port_value
+        )
+        used_host = normalize_https_base_url(
+            str(candidate_base_url or ""), port_value
+        )
+        alternates_value: list[str] = []
+        if used_host != primary_host:
+            alternates_value.append(used_host)
+        if isinstance(raw_alternates, list):
+            for alternate in raw_alternates:
+                if not isinstance(alternate, str) or not alternate.strip():
+                    continue
+                try:
+                    normalized_alt = normalize_https_base_url(
+                        alternate.strip(), port_value
+                    )
+                except HostPinError:
+                    continue
+                if (
+                    normalized_alt != primary_host
+                    and normalized_alt not in alternates_value
+                ):
+                    alternates_value.append(normalized_alt)
+        return primary_host, used_host, alternates_value
+
     @_persist_locked
     def _persist_paired_endpoint(
         self,
@@ -6576,11 +7089,19 @@ class Application:
         alternates_value: list[str],
         token: str,
     ) -> None:
-        """Persist a newly paired host (clearing stale learned routes)."""
+        """Persist a newly paired host (clearing stale learned routes).
+
+        Fresh pairing deliberately does NOT suppress same-scope learned
+        routes: the pairing is a new trust relationship, so whatever the
+        host later advertises via /health may be re-learned.
+        """
         import json
 
         self._update_learned_endpoint_scope(
-            used_host, alternates_value, port_value
+            used_host,
+            alternates_value,
+            port_value,
+            suppress_removed=False,
         )
         self._persist("api_endpoint_url", used_host)
         self._persist("api_endpoint_port", str(port_value))
@@ -6857,16 +7378,18 @@ class Application:
         100.64.0.0/10 routes are learned). Routes the user removed in the
         settings UI stay suppressed for the same primary scope, and the
         primary host itself is never learned as a fallback.
+
+        Stale stored learned routes are cleared only when the adapter's
+        latest successful /health explicitly carried an ``addresses`` list
+        (even an empty or LAN-only one). A payload without that key (older
+        host) or a failed probe keeps the stored routes. When clearing, a
+        learned route that is currently serving requests is retained so
+        liveness updates do not delete the only working route mid-session.
         """
         import json
 
         try:
             adapter = getattr(self.transcription, "_adapter", None)
-            advertised = list(
-                getattr(adapter, "advertised_base_urls", None) or []
-            )
-            if not advertised:
-                return
             primary_host, primary_port = self._effective_primary_endpoint()
             scope = _endpoint_scope(primary_host, primary_port)
             raw_adapter_base = getattr(adapter, "_base_url", "")
@@ -6889,6 +7412,16 @@ class Application:
                         scope,
                     )
                     return
+
+            # Only act when the adapter's latest successful /health
+            # payload explicitly carried an ``addresses`` list.
+            if not bool(
+                getattr(adapter, "advertised_addresses_present", False)
+            ):
+                return
+            advertised = list(
+                getattr(adapter, "advertised_base_urls", None) or []
+            )
 
             suppressed_hosts: set[str] = set()
             suppressed_scope = self._load_persisted(
@@ -6938,17 +7471,76 @@ class Application:
                 seen_hosts.add(host)
                 learned.append(normalized)
 
-            if not learned:
+            if learned:
+                self._persist(
+                    "api_endpoint_learned_urls", json.dumps(learned)
+                )
+                self._persist("api_endpoint_learned_host", scope)
+                self.logger.info(
+                    "Learned %d Tailscale host route(s): %s",
+                    len(learned),
+                    ", ".join(learned),
+                )
                 return
-            self._persist(
-                "api_endpoint_learned_urls", json.dumps(learned)
-            )
-            self._persist("api_endpoint_learned_host", scope)
-            self.logger.info(
-                "Learned %d Tailscale host route(s): %s",
-                len(learned),
-                ", ".join(learned),
-            )
+
+            # Host no longer advertises any learnable route: clear stale
+            # stored learned routes for this scope, but retain the learned
+            # route currently serving requests (if any) so liveness
+            # bookkeeping never deletes the only working route.
+            retained: list[str] = []
+            try:
+                stored_scope = self._load_persisted(
+                    "api_endpoint_learned_host", ""
+                ).strip()
+                if stored_scope == scope and adapter_base:
+                    try:
+                        adapter_base_norm = normalize_https_base_url(
+                            adapter_base, primary_port
+                        )
+                    except HostPinError:
+                        adapter_base_norm = adapter_base.strip()
+                    raw_stored = self._load_persisted(
+                        "api_endpoint_learned_urls", ""
+                    )
+                    try:
+                        stored_parsed = (
+                            json.loads(raw_stored) if raw_stored else []
+                        )
+                    except Exception:
+                        stored_parsed = []
+                    if isinstance(stored_parsed, list):
+                        for item in stored_parsed:
+                            if not isinstance(item, str) or not item.strip():
+                                continue
+                            try:
+                                stored_norm = normalize_https_base_url(
+                                    item.strip(), primary_port
+                                )
+                            except HostPinError:
+                                stored_norm = item.strip()
+                            if stored_norm == adapter_base_norm:
+                                retained = [stored_norm]
+                                break
+            except Exception:
+                retained = []
+            if retained:
+                self._persist(
+                    "api_endpoint_learned_urls", json.dumps(retained)
+                )
+                self._persist("api_endpoint_learned_host", scope)
+                self.logger.info(
+                    "Keeping active learned Tailscale route %s while the "
+                    "host advertises no learned routes",
+                    retained[0],
+                )
+            else:
+                self._persist("api_endpoint_learned_urls", "[]")
+                self._persist("api_endpoint_learned_host", "")
+                self.logger.info(
+                    "Clearing stale learned Tailscale routes for %s "
+                    "(host advertises none)",
+                    scope,
+                )
         except Exception:
             self.logger.debug(
                 "Failed to persist learned endpoint URLs", exc_info=True
@@ -6976,27 +7568,34 @@ class Application:
         # Config fallbacks (permanent/headless) plus addresses persisted by
         # the pairing/Set API Endpoint dialogs or learned from /health.
         fallback_urls = self._all_api_endpoint_fallback_urls()
+        pin_error = ""
         try:
-            pin = load_host_pin(PROJECT_ROOT)
-        except HostPinError:
-            pin = HostPin()
-        if pin.complete:
+            pin, pin_problem = resolve_host_pin_state(PROJECT_ROOT)
+        except Exception:
+            pin, pin_problem = HostPin(), MISSING_PIN_MESSAGE
+        if pin.complete and not pin_problem:
             token = pin.token
             pinned_cert_pem = pin.cert_pem
             host_id = pin.host_id
+            pin_error = ""
         else:
             # Fail closed: without a complete pinned identity (token +
             # certificate + matching host_id) treat the client as unpaired:
-            # pass no pin/token so the adapter refuses to send requests.
+            # pass no pin/token so the adapter refuses to send requests, and
+            # carry the specific resolver diagnosis (legacy token-only,
+            # incomplete, corrupt, mismatch, unreadable) so the adapter can
+            # report it instead of a generic missing-pin message.
             token = ""
             pinned_cert_pem = ""
             host_id = ""
+            pin_error = pin_problem or MISSING_PIN_MESSAGE
         return {
             "url": self._load_persisted("api_endpoint_url", endpoint.url),
             "port": port,
             "token": token,
             "pinned_cert_pem": pinned_cert_pem,
             "host_id": host_id,
+            "pin_error": pin_error,
             "timeout_seconds": endpoint.timeout_seconds,
             "fallback_urls": fallback_urls,
             "output_destination": destination,
@@ -7384,7 +7983,7 @@ class Application:
         else:
             self._update_tray_state()
 
-    # ----------------- Settings submenu (user prefs) -----------------
+    # ----------------- Settings / autoupdate helpers -----------------
 
     def _is_autoupdate_enabled(self) -> bool:
         try:
@@ -7424,6 +8023,22 @@ class Application:
         except Exception:
             return None
         return prefs.autoupdate_last_update_at
+
+    def _format_last_checked_label(self) -> str:
+        """Human label for the Settings "Last checked" row (local time or never)."""
+        try:
+            iso = self._get_autoupdate_last_check()
+        except Exception:
+            iso = None
+        if not iso:
+            return "never"
+        try:
+            dt = datetime.datetime.fromisoformat(
+                str(iso).replace("Z", "+00:00")
+            ).astimezone()
+            return dt.strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            return str(iso)
 
     def _record_update_applied(self) -> None:
         """Record when the currently running build first started.
@@ -7552,7 +8167,7 @@ class Application:
 
     def _check_for_updates_now(self) -> None:
         """Run a forced update check. Surfaces result via dialog."""
-        self.logger.info("Manual update check requested from tray Settings")
+        self.logger.info("Manual update check requested from Settings")
         try:
             moved = self._run_autoupdate_cycle(force_check=True)
             result = getattr(self, "_last_update_result", None)
@@ -7567,7 +8182,7 @@ class Application:
                     heading="Update downloaded",
                     body=(
                         "New code was pulled.\n\n"
-                        "Use tray -> Restart to apply update\n"
+                        "Use Restart to apply update in the tray menu\n"
                         "to start running it now."
                     ),
                 )
@@ -8574,6 +9189,39 @@ class Application:
                 "Failed to add the About VoxNote settings section"
             )
 
+        # Updates section (from build_default_sections): the tray Settings
+        # submenu was removed, so Check for updates now and Last checked
+        # live here in the single Settings window.
+        try:
+            for _section in sections:
+                if getattr(_section, "title", "") != "Updates":
+                    continue
+                _section.controls.append(
+                    {
+                        "kind": "button",
+                        "label": "Check for updates now",
+                        "on_change": getattr(
+                            self, "_check_for_updates_now", None
+                        ),
+                    }
+                )
+                _section.controls.append(
+                    {
+                        "kind": "label",
+                        "label": "Last checked:",
+                        "get_value": lambda: (
+                            self._format_last_checked_label()
+                            if hasattr(self, "_format_last_checked_label")
+                            else "never"
+                        ),
+                    }
+                )
+                break
+        except Exception:
+            self.logger.exception(
+                "Failed to add update controls to the Settings dialog"
+            )
+
         # on_apply: refresh the tray menu so labels (e.g. autoupdate
         # on/off check mark) update without needing a restart.
         def _on_apply(_changes: dict) -> None:
@@ -9405,6 +10053,16 @@ class Application:
             self.host.stop()
         except Exception:
             self.logger.exception("Failed to stop API hosting")
+        # Hosting off means no phone can reach the host: turn pairing mode
+        # off too so the tray does not keep showing an active countdown.
+        try:
+            if self._pairing_mode_is_enabled():
+                self._set_pairing_mode_disabled()
+        except Exception:
+            self.logger.debug(
+                "Could not disable pairing mode after stopping hosting",
+                exc_info=True,
+            )
         self._persist("api_hosting", "0")
         self.logger.info("API hosting disabled")
         self._update_tray_state()
@@ -10123,11 +10781,18 @@ class Application:
 
         self._start_archive_startup_cleanup()
 
+        _ready_toggles = getattr(self, "_hotkey_toggles", None)
+        if _ready_toggles is None:
+            _ready_toggles = list(
+                hotkey_prefs.load_entries(
+                    PROJECT_ROOT, self.config.hotkey, log=self.logger
+                )[0]
+            )
+        _ready_ptt = getattr(self, "_hotkey_ptt", self.config.hotkey.ptt_combo)
         self.logger.info(
-            "Ready. Hotkeys: %s, %s, %s",
-            self.config.hotkey.combo,
-            self.config.hotkey.combo2,
-            self.config.hotkey.combo3 or "(not set)",
+            "Ready. Hotkeys: toggles=%s ptt=%s",
+            _ready_toggles,
+            _ready_ptt or "(off)",
         )
 
         try:

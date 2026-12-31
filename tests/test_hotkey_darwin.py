@@ -852,6 +852,33 @@ def test_simulated_darwin_listener_alive_and_refresh_use_backend_hooks(monkeypat
     assert calls == ["restart"]
 
 
+def test_simulated_darwin_refresh_skips_reset_while_keys_or_ptt_active(monkeypatch):
+    monkeypatch.setattr(hotkey_mod, "IS_DARWIN", True)
+    calls = []
+    pressed = {"ctrl"}
+    fake_keyboard = SimpleNamespace(
+        listener_alive=lambda: True,
+        restart_listener=lambda: calls.append("restart"),
+        reset_state=lambda: calls.append("reset"),
+        is_pressed=lambda name: name in pressed,
+    )
+    monkeypatch.setattr(hotkey_mod, "keyboard", fake_keyboard)
+
+    mgr = hotkey_mod.HotkeyManager(combos=["f9"])
+    # A modifier key is held: skip reset_state so the release is not lost.
+    mgr._refresh_keyboard_hook()
+    assert calls == []
+
+    pressed.clear()
+    mgr._ptt_active = True
+    mgr._refresh_keyboard_hook()
+    assert calls == []
+
+    mgr._ptt_active = False
+    mgr._refresh_keyboard_hook()
+    assert calls == ["reset"]
+
+
 def test_darwin_permission_helpers_non_darwin_defaults():
     # On non-macOS (and when PyObjC is unavailable) helpers are safe no-ops.
     assert hotkey_mod.ensure_accessibility() is True

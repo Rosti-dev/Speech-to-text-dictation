@@ -292,6 +292,103 @@ def test_pairing_mode_ui_imports_without_creating_tk_root():
     assert callable(module.PairingRequestPopup)
 
 
+def test_pairing_window_title_is_pairing_mode(monkeypatch):
+    import sys
+    import types
+
+    fake_tk = MagicMock()
+    root = MagicMock()
+    root.winfo_exists.return_value = True
+    fake_tk.Tk.return_value = root
+    fake_tk.StringVar = MagicMock(return_value=MagicMock())
+    fake_tk.BooleanVar = MagicMock(return_value=MagicMock())
+    fake_tk.LEFT = "left"
+    fake_tk.RIGHT = "right"
+    fake_tk.CENTER = "center"
+    fake_tk.BOTH = "both"
+    fake_tk.X = "x"
+    fake_tk.HORIZONTAL = "horizontal"
+    fake_mod = types.ModuleType("tkinter")
+    fake_mod.ttk = MagicMock()
+    for name in (
+        "Tk",
+        "StringVar",
+        "BooleanVar",
+        "LEFT",
+        "RIGHT",
+        "CENTER",
+        "BOTH",
+        "X",
+        "HORIZONTAL",
+    ):
+        setattr(fake_mod, name, getattr(fake_tk, name))
+    monkeypatch.setitem(sys.modules, "tkinter", fake_mod)
+
+    window = PairingModeWindow(
+        get_mode_status=lambda: _status(enabled=True, expires_in=600),
+        list_requests=lambda: [],
+        decide=MagicMock(),
+        cancel=MagicMock(),
+        enable_mode=MagicMock(),
+        disable_mode=MagicMock(),
+        set_allow_owner=MagicMock(),
+        get_endpoints=lambda: [],
+        copy_text=MagicMock(),
+        on_close=MagicMock(),
+        monospace_font="Courier",
+    )
+    window.show(turn_off_on_close=False)
+
+    root.title.assert_called_once_with("Pairing Mode - VoxNote")
+    window.close(notify=False)
+
+
+def test_pairing_begin_failure_message_owner_403_appends_hint():
+    from src import main as main_mod
+
+    hint = main_mod.OWNER_PAIRING_DISALLOWED_HINT
+    server = (
+        "Host returned HTTP 403: Pairing mode does not allow Owner "
+        "(pair_role_not_allowed)"
+    )
+    message = main_mod._pairing_begin_failure_message(
+        ["https://host:9000"],
+        [f"https://host:9000: {server}"],
+        requested_role="owner",
+        owner_blocked=True,
+    )
+    assert server in message  # server message preserved verbatim
+    assert hint in message
+
+
+def test_pairing_begin_failure_message_detects_code_in_detail():
+    from src import main as main_mod
+
+    message = main_mod._pairing_begin_failure_message(
+        ["https://host:9000"],
+        ["https://host:9000: Host returned HTTP 403: nope (pair_role_not_allowed)"],
+        requested_role="owner",
+    )
+    assert main_mod.OWNER_PAIRING_DISALLOWED_HINT in message
+
+
+def test_pairing_begin_failure_message_no_hint_for_other_errors():
+    from src import main as main_mod
+
+    guest = main_mod._pairing_begin_failure_message(
+        ["https://host:9000"],
+        ["https://host:9000: Host returned HTTP 409: Pairing mode is off"],
+        requested_role="guest",
+    )
+    assert main_mod.OWNER_PAIRING_DISALLOWED_HINT not in guest
+    guest_403 = main_mod._pairing_begin_failure_message(
+        ["https://host:9000"],
+        ["https://host:9000: Host returned HTTP 403: forbidden"],
+        requested_role="guest",
+    )
+    assert main_mod.OWNER_PAIRING_DISALLOWED_HINT not in guest_403
+
+
 # ---------------------------------------------------------------------------
 # Tray submenu
 # ---------------------------------------------------------------------------
@@ -622,6 +719,118 @@ def test_set_pairing_mode_enabled_false_when_hosting_fails(
         str(call.args) for call in app.logger.warning.call_args_list
     )
     assert "Pairing mode not enabled" in warnings
+
+
+def test_tray_preset_enable_requests_pairing_window(fake_pairing, monkeypatch):
+    app = _make_app()
+    factory, windows = _window_factory()
+    monkeypatch.setattr(main_module, "PairingModeWindow", factory)
+
+    app._on_tray_enable_pairing_mode(900)
+
+    assert fake_pairing["set_calls"] == [(True, 900, None)]
+    assert app._pairing_mode_preset == "15m"
+    assert app._pairing_window_requested.is_set()
+    assert windows == []  # tray callback returns before opening Tk
+    app._pump_pairing_ui()
+    assert not app._pairing_window_requested.is_set()
+    assert len(windows) == 1
+    # Enabled from the tray: closing the window keeps the mode on.
+    windows[0].show.assert_called_once_with(turn_off_on_close=False)
+
+
+def test_tray_preset_enable_failure_does_not_open_window(fake_pairing):
+    app = _make_app()
+    app.host.is_running = False
+    app._start_api_hosting = MagicMock()  # leaves is_running False
+
+    app._on_tray_enable_pairing_mode(300)
+
+    assert fake_pairing["set_calls"] == []
+    assert not app._pairing_window_requested.is_set()
+    assert not getattr(app, "_pairing_window_keep_on_close", False)
+
+
+def test_tray_preset_enable_clears_turn_off_on_close_on_open_window(
+    fake_pairing, monkeypatch
+):
+    fake_pairing["enabled"] = True
+    fake_pairing["expires_in"] = 300
+    app = _make_app()
+    existing = MagicMock()
+    existing.is_open = True
+    existing._turn_off_on_close = True
+    app._pairing_mode_window = existing
+    factory, windows = _window_factory()
+    monkeypatch.setattr(main_module, "PairingModeWindow", factory)
+
+    app._on_tray_enable_pairing_mode(300)
+    app._pump_pairing_ui()
+
+    assert existing._turn_off_on_close is False
+    existing.focus.assert_called_once()
+    assert windows == []
+
+
+def test_get_pairing_mode_for_tray_derives_preset_when_admin_enabled(
+    fake_pairing,
+):
+    fake_pairing["enabled"] = True
+    app = _make_app()
+    assert app._pairing_mode_preset is None
+
+    for expires_in, expected in (
+        (300, "5m"),
+        (900, "15m"),
+        (3600, "60m"),
+    ):
+        fake_pairing["expires_in"] = expires_in
+        assert app._get_pairing_mode_for_tray()["preset"] == expected
+
+    fake_pairing["indefinite"] = True
+    fake_pairing["expires_in"] = None
+    assert app._get_pairing_mode_for_tray()["preset"] == "indefinite"
+
+    # Unknown TTL (not one of the tray presets) -> no radio checked.
+    fake_pairing["indefinite"] = False
+    fake_pairing["expires_in"] = 120
+    assert app._get_pairing_mode_for_tray()["preset"] is None
+    fake_pairing["expires_in"] = 0
+    assert app._get_pairing_mode_for_tray()["preset"] is None
+
+
+def test_get_pairing_mode_for_tray_stored_preset_wins(fake_pairing):
+    fake_pairing["enabled"] = True
+    fake_pairing["expires_in"] = 280
+    app = _make_app()
+    app._pairing_mode_preset = "5m"
+    assert app._get_pairing_mode_for_tray()["preset"] == "5m"
+
+
+def test_stop_api_hosting_disables_pairing_mode(fake_pairing):
+    fake_pairing["enabled"] = True
+    fake_pairing["expires_in"] = 900
+    app = _make_app()
+    app._pairing_mode_preset = "15m"
+    app._persist = MagicMock()
+    app._update_tray_state = MagicMock()
+
+    app._stop_api_hosting()
+
+    assert fake_pairing["enabled"] is False
+    assert fake_pairing["set_calls"][-1] == (False, None, None)
+    assert app._pairing_mode_preset is None
+    app.tray.update_menu.assert_called()
+
+
+def test_stop_api_hosting_without_pairing_mode_does_not_touch_it(fake_pairing):
+    app = _make_app()
+    app._persist = MagicMock()
+    app._update_tray_state = MagicMock()
+
+    app._stop_api_hosting()
+
+    assert fake_pairing["set_calls"] == []
 
 
 def test_set_mode_helpers_and_tray_status(fake_pairing):

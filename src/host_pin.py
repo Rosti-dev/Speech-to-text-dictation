@@ -39,6 +39,23 @@ HOST_ID_FILENAME = ".selected_api_endpoint_host_id"
 MISSING_PIN_MESSAGE = (
     "Host certificate pin missing; Forget host and re-pair."
 )
+LEGACY_PIN_MESSAGE = (
+    "Saved host pairing is from an older VoxNote build; "
+    "Forget host and re-pair."
+)
+INCOMPLETE_PIN_MESSAGE = (
+    "Host pairing is incomplete; Forget host and re-pair."
+)
+INVALID_PIN_MESSAGE = (
+    "Host certificate pin is invalid or corrupt; Forget host and re-pair."
+)
+MISMATCH_PIN_MESSAGE = (
+    "Host identity changed (certificate pin mismatch); "
+    "Forget host and re-pair."
+)
+UNREADABLE_PIN_MESSAGE = (
+    "Host pairing files cannot be read; Forget host and re-pair."
+)
 CHANGED_PIN_MESSAGE = (
     "Host identity changed or certificate verification failed; "
     "Forget host and re-pair."
@@ -302,6 +319,82 @@ def load_host_pin(root: Optional[os.PathLike | str] = None) -> HostPin:
     return HostPin(token=token, cert_pem=cert_pem, host_id=host_id)
 
 
+def _read_pin_component(path: Path) -> tuple[bool, str, str]:
+    """Return ``(exists, text, problem)`` for one pin file.
+
+    The problem message never includes file contents (only the file name).
+    """
+    try:
+        exists = path.exists()
+    except OSError:
+        return False, "", (
+            f"Host pairing file could not be accessed ({path.name}); "
+            "Forget host and re-pair."
+        )
+    if not exists:
+        return False, "", ""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except Exception:
+        return True, "", (
+            f"Host pairing file could not be read ({path.name}); "
+            "Forget host and re-pair."
+        )
+    return True, text.strip(), ""
+
+
+def resolve_host_pin_state(
+    root: Optional[os.PathLike | str] = None,
+) -> tuple[HostPin, str]:
+    """Load the host pin and diagnose exactly why it is unusable.
+
+    Returns ``(pin, problem_message)`` where ``problem_message`` is empty
+    only when token, certificate PIN and matching host id are all present
+    and valid.  Never raises and never includes token/certificate contents
+    in the message.  Existing :func:`load_host_pin` behavior is unchanged.
+    """
+    try:
+        base = _resolve_root(root)
+        _, token, token_problem = _read_pin_component(base / TOKEN_FILENAME)
+        _, cert_pem, cert_problem = _read_pin_component(base / CERT_FILENAME)
+        _, host_id_raw, host_problem = _read_pin_component(
+            base / HOST_ID_FILENAME
+        )
+        for problem in (token_problem, cert_problem, host_problem):
+            if problem:
+                return HostPin(), problem
+        host_id = host_id_raw.lower()
+        pin = HostPin(token=token, cert_pem=cert_pem, host_id=host_id)
+        if not (token or cert_pem or host_id):
+            # Missing or empty pin files: nothing usable was ever paired.
+            return pin, MISSING_PIN_MESSAGE
+        if token and not cert_pem and not host_id:
+            # Legacy builds stored only the bearer token.
+            return pin, LEGACY_PIN_MESSAGE
+        missing: list[str] = []
+        if not token:
+            missing.append("bearer token")
+        if not cert_pem:
+            missing.append("certificate pin")
+        if not host_id:
+            missing.append("host id")
+        if missing:
+            return pin, (
+                "Host pairing is incomplete (missing "
+                + ", ".join(missing)
+                + "); Forget host and re-pair."
+            )
+        try:
+            computed = compute_host_id_from_cert_pem(cert_pem)
+        except Exception:
+            return pin, INVALID_PIN_MESSAGE
+        if not hmac.compare_digest(computed, host_id):
+            return pin, MISMATCH_PIN_MESSAGE
+        return pin, ""
+    except Exception:
+        return HostPin(), UNREADABLE_PIN_MESSAGE
+
+
 def save_host_pin(
     root: Optional[os.PathLike | str],
     token: str,
@@ -332,9 +425,13 @@ def save_host_pin(
         )
     try:
         base.mkdir(parents=True, exist_ok=True)
-        _atomic_write(base / TOKEN_FILENAME, token_text)
+        # Write the certificate and host id BEFORE the token.  A crash
+        # mid-save then leaves a fail-closed state (new cert + old host_id
+        # mismatch, or incomplete pin) instead of a silent "new token +
+        # old cert" mix that would keep using the old pin.
         _atomic_write(base / CERT_FILENAME, cert_text)
         _atomic_write(base / HOST_ID_FILENAME, host_id_text)
+        _atomic_write(base / TOKEN_FILENAME, token_text)
     except HostPinError:
         raise
     except OSError as exc:
@@ -377,9 +474,14 @@ __all__ = [
     "HOST_ID_FILENAME",
     "HostPin",
     "HostPinError",
+    "INCOMPLETE_PIN_MESSAGE",
     "INSECURE_URL_MESSAGE",
+    "INVALID_PIN_MESSAGE",
+    "LEGACY_PIN_MESSAGE",
+    "MISMATCH_PIN_MESSAGE",
     "MISSING_PIN_MESSAGE",
     "TOKEN_FILENAME",
+    "UNREADABLE_PIN_MESSAGE",
     "build_pinned_ssl_context",
     "cert_pem_from_der",
     "clear_host_pin",
@@ -389,6 +491,7 @@ __all__ = [
     "load_host_pin",
     "normalize_https_base_url",
     "require_https_url",
+    "resolve_host_pin_state",
     "save_host_pin",
     "spki_der_from_cert_der",
     "spki_der_from_cert_pem",

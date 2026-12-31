@@ -217,8 +217,9 @@ def test_load_primary_dead_fallback_ready_wins_without_sleep(monkeypatch):
     adapter = _policy_adapter()
     sleeps = _record_sleeps(monkeypatch)
 
-    def route(*_a, **_kw):
-        if adapter._base_url.startswith("https://192.168.1.9"):
+    def route(*_a, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        if base.startswith("https://192.168.1.9"):
             raise RuntimeError("connection refused")
         return _health(True)
 
@@ -238,8 +239,9 @@ def test_load_primary_dead_fallback_loading_raises_without_sleep(monkeypatch):
     adapter = _policy_adapter()
     sleeps = _record_sleeps(monkeypatch)
 
-    def route(*_a, **_kw):
-        if adapter._base_url.startswith("https://192.168.1.9"):
+    def route(*_a, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        if base.startswith("https://192.168.1.9"):
             raise RuntimeError("connection refused")
         return _health(False)
 
@@ -261,8 +263,9 @@ def test_load_primary_loading_fallback_dead_raises_without_sleep(monkeypatch):
     adapter = _policy_adapter()
     sleeps = _record_sleeps(monkeypatch)
 
-    def route(*_a, **_kw):
-        if adapter._base_url.startswith("https://192.168.1.9"):
+    def route(*_a, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        if base.startswith("https://192.168.1.9"):
             return _health(False)
         raise RuntimeError("connection refused")
 
@@ -309,8 +312,9 @@ def test_load_api_endpoint_error_from_fallback_propagates(monkeypatch):
     adapter = _policy_adapter()
     sleeps = _record_sleeps(monkeypatch)
 
-    def route(*_a, **_kw):
-        if adapter._base_url.startswith("https://192.168.1.9"):
+    def route(*_a, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        if base.startswith("https://192.168.1.9"):
             raise RuntimeError("connection refused")
         raise api_endpoint.APIEndpointError("Host identity changed; re-pair.")
 
@@ -397,8 +401,9 @@ def test_failover_via_tailscale_persists_and_reconnects(monkeypatch):
     )
     adapter = _policy_adapter()
 
-    def route(*_a, **_kw):
-        if adapter._base_url.startswith("https://192.168.1.9"):
+    def route(*_a, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        if base.startswith("https://192.168.1.9"):
             raise RuntimeError("LAN dead")
         return _health(
             True,
@@ -429,8 +434,9 @@ def test_failover_via_tailscale_persists_and_reconnects(monkeypatch):
     assert next_fallbacks == ["https://100.64.0.5:9000"]
     second = _policy_adapter()
 
-    def second_route(*_a, **_kw):
-        if second._base_url.startswith("https://192.168.1.9"):
+    def second_route(*_a, **kw):
+        base = kw.get("base_url") or second._base_url
+        if base.startswith("https://192.168.1.9"):
             raise RuntimeError("LAN dead")
         return _health(True)
 
@@ -669,3 +675,325 @@ def test_liveness_check_persists_learned_urls_when_dead():
     assert app._host_liveness_check_once() is False
     app._persist_learned_endpoint_urls.assert_called_once()
     app._retry_api_endpoint_async.assert_called_once()
+
+
+# ---------------------------------------------------------------------
+# Pairing route invariants
+# ---------------------------------------------------------------------
+
+
+def test_pairing_alternate_winner_keeps_entered_primary_and_prepends_winner():
+    app = _make_app({})
+    primary, used, alternates = app._resolve_paired_route_values(
+        "https://192.168.1.9",
+        "https://100.64.0.5:9000",
+        [
+            "https://192.168.1.204:9000",
+            "https://100.64.0.5",
+            "https://192.168.1.9",
+            "https://192.168.1.204:9000",
+        ],
+        9000,
+    )
+    assert primary == "https://192.168.1.9:9000"
+    assert used == "https://100.64.0.5:9000"
+    assert alternates == [
+        "https://100.64.0.5:9000",
+        "https://192.168.1.204:9000",
+    ]
+    app._persist_paired_endpoint(primary, 9000, alternates, "tok")
+    assert app._store["api_endpoint_url"] == "https://192.168.1.9:9000"
+    assert app._store["api_endpoint_port"] == "9000"
+    assert json.loads(app._store["api_endpoint_urls"]) == alternates
+
+
+def test_pairing_primary_winner_has_no_duplicate_alternates():
+    app = _make_app({})
+    primary, used, alternates = app._resolve_paired_route_values(
+        "https://192.168.1.9",
+        "https://192.168.1.9:9000",
+        ["https://192.168.1.9", "https://192.168.1.204:9000"],
+        9000,
+    )
+    assert primary == used == "https://192.168.1.9:9000"
+    assert alternates == ["https://192.168.1.204:9000"]
+
+
+def test_same_host_repair_does_not_suppress_prior_learned_route():
+    app = _make_app(
+        {
+            "api_endpoint_url": "https://192.168.1.9:9000",
+            "api_endpoint_port": "9000",
+            "api_endpoint_urls": "[]",
+            "api_endpoint_learned_urls": json.dumps(
+                ["https://100.64.0.5:9000"]
+            ),
+            "api_endpoint_learned_host": "192.168.1.9:9000",
+            "api_endpoint_learned_suppressed": json.dumps(["100.64.0.5"]),
+            "api_endpoint_learned_suppressed_scope": "192.168.1.9:9000",
+        }
+    )
+    app._persist_paired_endpoint(
+        "https://192.168.1.9:9000", 9000, [], "tok"
+    )
+    assert json.loads(app._store["api_endpoint_learned_urls"]) == []
+    assert app._store["api_endpoint_learned_host"] == ""
+    assert json.loads(app._store["api_endpoint_learned_suppressed"]) == []
+    assert (
+        app._store["api_endpoint_learned_suppressed_scope"]
+        == "192.168.1.9:9000"
+    )
+
+    adapter = app.transcription._adapter
+    adapter.advertised_base_urls = ["https://100.64.0.5:9000"]
+    adapter.advertised_addresses_present = True
+    app._persist_learned_endpoint_urls()
+    assert json.loads(app._store["api_endpoint_learned_urls"]) == [
+        "https://100.64.0.5:9000"
+    ]
+    assert app._store["api_endpoint_learned_host"] == "192.168.1.9:9000"
+    assert app._all_api_endpoint_fallback_urls() == [
+        "https://100.64.0.5:9000"
+    ]
+
+
+def test_pairing_prefill_uses_only_sanitized_user_alternates():
+    app = _make_app(
+        {
+            "api_endpoint_url": "https://192.168.1.9",
+            "api_endpoint_port": "9000",
+            "api_endpoint_urls": json.dumps(
+                ["https://192.168.1.204:9000", "127.0.0.1"]
+            ),
+            "api_endpoint_learned_urls": json.dumps(
+                ["https://100.64.0.5:9000"]
+            ),
+            "api_endpoint_learned_host": "192.168.1.9:9000",
+        }
+    )
+    default_url, default_port = app._pairing_default_primary_endpoint()
+    assert (default_url, default_port) == ("https://192.168.1.9", 9000)
+    prefill = app._load_persisted_user_endpoint_urls(
+        default_url, default_port
+    )
+    assert prefill == ["https://192.168.1.204:9000"]
+    assert "https://100.64.0.5:9000" not in prefill
+    # Read-only prefill must not rewrite the persisted list.
+    assert json.loads(app._store["api_endpoint_urls"]) == [
+        "https://192.168.1.204:9000",
+        "127.0.0.1",
+    ]
+
+
+def test_pairing_prefill_uses_config_defaults_without_persisted_list():
+    app = _make_app(
+        {},
+        url="https://192.168.1.9",
+        port=9100,
+        fallbacks=["100.64.0.5", "192.168.1.9", "127.0.0.1"],
+    )
+    default_url, default_port = app._pairing_default_primary_endpoint()
+    assert (default_url, default_port) == ("https://192.168.1.9", 9100)
+    assert app._load_persisted_user_endpoint_urls(
+        default_url, default_port
+    ) == ["https://100.64.0.5:9100"]
+
+
+# ---------------------------------------------------------------------
+# Repairing a Tailscale-stored primary
+# ---------------------------------------------------------------------
+
+
+def test_promote_tailscale_primary_uses_user_lan_alternate():
+    app = _make_app(
+        {
+            "api_endpoint_url": "https://100.64.0.5",
+            "api_endpoint_port": "9000",
+            "api_endpoint_urls": json.dumps(
+                [
+                    "https://192.168.1.204:9000",
+                    "https://100.64.0.6:9000",
+                ]
+            ),
+        }
+    )
+    assert app._promote_non_tailscale_primary() is True
+    assert app._store["api_endpoint_url"] == "https://192.168.1.204:9000"
+    assert app._store["api_endpoint_port"] == "9000"
+    assert json.loads(app._store["api_endpoint_urls"]) == [
+        "https://100.64.0.5:9000",
+        "https://100.64.0.6:9000",
+    ]
+    assert app.config.model.api_endpoint.url == "https://192.168.1.204:9000"
+    assert app.config.model.api_endpoint.port == 9000
+    # Idempotent: promoted primary is non-Tailscale now.
+    assert app._promote_non_tailscale_primary() is False
+    assert app._store["api_endpoint_url"] == "https://192.168.1.204:9000"
+
+
+def test_promote_tailscale_primary_falls_back_to_config_url():
+    app = _make_app(
+        {
+            "api_endpoint_url": "https://100.64.0.5:9000",
+            "api_endpoint_port": "9000",
+            "api_endpoint_urls": "[]",
+        },
+        url="https://192.168.1.9",
+    )
+    assert app._promote_non_tailscale_primary() is True
+    assert app._store["api_endpoint_url"] == "https://192.168.1.9:9000"
+    assert json.loads(app._store["api_endpoint_urls"]) == [
+        "https://100.64.0.5:9000"
+    ]
+
+
+def test_promote_tailscale_primary_noops_without_candidate_or_non_tailscale():
+    lan_app = _make_app(
+        {
+            "api_endpoint_url": "https://192.168.1.9:9000",
+            "api_endpoint_port": "9000",
+            "api_endpoint_urls": json.dumps(["https://192.168.1.204:9000"]),
+        }
+    )
+    assert lan_app._promote_non_tailscale_primary() is False
+    assert lan_app._store["api_endpoint_url"] == "https://192.168.1.9:9000"
+    assert json.loads(lan_app._store["api_endpoint_urls"]) == [
+        "https://192.168.1.204:9000"
+    ]
+
+    no_candidate = _make_app(
+        {
+            "api_endpoint_url": "https://100.64.0.5:9000",
+            "api_endpoint_port": "9000",
+            "api_endpoint_urls": json.dumps(["https://100.64.0.6:9000"]),
+        },
+        url="https://127.0.0.1",
+    )
+    assert no_candidate._promote_non_tailscale_primary() is False
+    assert no_candidate._store["api_endpoint_url"] == "https://100.64.0.5:9000"
+    assert json.loads(no_candidate._store["api_endpoint_urls"]) == [
+        "https://100.64.0.6:9000"
+    ]
+
+
+def test_pairing_default_primary_prefers_non_tailscale_without_persisting():
+    app = _make_app(
+        {
+            "api_endpoint_url": "https://100.64.0.5:9000",
+            "api_endpoint_port": "9000",
+            "api_endpoint_urls": json.dumps(["https://192.168.1.204:9000"]),
+        }
+    )
+    assert app._pairing_default_primary_endpoint() == (
+        "https://192.168.1.204:9000",
+        9000,
+    )
+    assert app._store["api_endpoint_url"] == "https://100.64.0.5:9000"
+
+
+# ---------------------------------------------------------------------
+# Learned-route maintenance when /health stops advertising
+# ---------------------------------------------------------------------
+
+
+def _learned_app():
+    return _make_app(
+        {
+            "api_endpoint_url": "https://192.168.1.9",
+            "api_endpoint_port": "9000",
+            "api_endpoint_urls": "[]",
+            "api_endpoint_learned_urls": json.dumps(
+                ["https://100.64.0.5:9000"]
+            ),
+            "api_endpoint_learned_host": "192.168.1.9:9000",
+        }
+    )
+
+
+def test_learned_missing_addresses_signal_does_not_clear_stored_routes():
+    app = _learned_app()
+    adapter = app.transcription._adapter
+    adapter._base_url = "https://192.168.1.9:9000"
+    adapter.advertised_base_urls = []
+    adapter.advertised_addresses_present = False
+    app._persist_learned_endpoint_urls()
+    assert json.loads(app._store["api_endpoint_learned_urls"]) == [
+        "https://100.64.0.5:9000"
+    ]
+    assert app._store["api_endpoint_learned_host"] == "192.168.1.9:9000"
+
+
+def test_learned_explicit_empty_addresses_clears_stale_routes():
+    app = _learned_app()
+    adapter = app.transcription._adapter
+    adapter._base_url = "https://192.168.1.9:9000"
+    adapter.advertised_base_urls = []
+    adapter.advertised_addresses_present = True
+    app._persist_learned_endpoint_urls()
+    assert json.loads(app._store["api_endpoint_learned_urls"]) == []
+    assert app._store["api_endpoint_learned_host"] == ""
+
+
+def test_learned_active_fallback_retained_then_cleared_after_switch():
+    app = _learned_app()
+    adapter = app.transcription._adapter
+    adapter._base_url = "https://100.64.0.5:9000"
+    adapter.advertised_base_urls = []
+    adapter.advertised_addresses_present = True
+    app._persist_learned_endpoint_urls()
+    assert json.loads(app._store["api_endpoint_learned_urls"]) == [
+        "https://100.64.0.5:9000"
+    ]
+    assert app._store["api_endpoint_learned_host"] == "192.168.1.9:9000"
+
+    adapter._base_url = "https://192.168.1.9:9000"
+    app._persist_learned_endpoint_urls()
+    assert json.loads(app._store["api_endpoint_learned_urls"]) == []
+    assert app._store["api_endpoint_learned_host"] == ""
+
+
+def test_learned_stale_adapter_does_not_clear_stored_routes():
+    app = _learned_app()
+    adapter = app.transcription._adapter
+    adapter._base_url = "https://198.51.100.9:9000"
+    adapter.advertised_base_urls = []
+    adapter.advertised_addresses_present = True
+    app._persist_learned_endpoint_urls()
+    assert json.loads(app._store["api_endpoint_learned_urls"]) == [
+        "https://100.64.0.5:9000"
+    ]
+    assert app._store["api_endpoint_learned_host"] == "192.168.1.9:9000"
+
+
+# ---------------------------------------------------------------------
+# Connection error normalization
+# ---------------------------------------------------------------------
+
+
+def test_note_client_connection_failure_strips_both_unreachable_prefixes():
+    from src.main import Application
+
+    app = Application.__new__(Application)
+    app.config = SimpleNamespace(model=SimpleNamespace(active="api_endpoint"))
+    app._shutdown_event = None
+    app._update_tray_state = MagicMock()
+    app._retry_api_endpoint_async = MagicMock()
+    app._client_is_connecting = False
+    app._last_client_connect_error = None
+    app._model_is_loaded = True
+    app.logger = MagicMock()
+
+    app._note_client_connection_failure(
+        RuntimeError("API endpoint is not reachable: https://192.168.1.9:9000")
+    )
+    assert app._last_client_connect_error == "https://192.168.1.9:9000"
+
+    app._note_client_connection_failure(
+        RuntimeError(
+            "API endpoint not reachable: https://192.168.1.9:9000. "
+            "Main loop will retry."
+        )
+    )
+    assert app._last_client_connect_error.startswith(
+        "https://192.168.1.9:9000"
+    )

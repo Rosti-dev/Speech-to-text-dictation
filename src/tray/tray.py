@@ -238,8 +238,6 @@ class SystemTray:
         on_set_hf_token: Optional[Callable[[], None]] = None,
         has_hf_token: Optional[Callable[[], bool]] = None,
         on_set_hotkey: Optional[Callable[[], None]] = None,
-        on_set_ptt_hotkey: Optional[Callable[[], None]] = None,
-        get_ptt_hotkey: Optional[Callable[[], str]] = None,
         on_toggle_streaming: Optional[Callable[[], None]] = None,
         can_toggle_streaming: Optional[Callable[[], bool]] = None,
         on_toggle_api_hosting: Optional[Callable[[], None]] = None,
@@ -261,21 +259,9 @@ class SystemTray:
         get_api_host_bind_options: Optional[Callable[[], List[str]]] = None,
         get_api_host_bind: Optional[Callable[[], str]] = None,
         on_select_api_host_bind: Optional[Callable[[str], None]] = None,
-        # Settings submenu (user prefs, autoupdate, mic, etc.)
+        # Settings dialog + tooltip timestamp
         on_open_settings: Optional[Callable[[], None]] = None,
-        get_autoupdate_enabled: Optional[Callable[[], bool]] = None,
-        on_toggle_autoupdate: Optional[Callable[[], None]] = None,
-        get_autoupdate_last_check: Optional[Callable[[], Optional[str]]] = None,
-        get_autoupdate_last_update: Optional[Callable[[], Optional[str]]] = None,
         get_autoupdate_last_applied: Optional[Callable[[], Optional[str]]] = None,
-        on_check_for_updates_now: Optional[Callable[[], None]] = None,
-        on_toggle_load_on_startup: Optional[Callable[[], None]] = None,
-        get_load_model_on_startup: Optional[Callable[[], bool]] = None,
-        get_show_level_meter: Optional[Callable[[], bool]] = None,
-        on_toggle_level_meter: Optional[Callable[[], None]] = None,
-        on_reset_preferences: Optional[Callable[[], None]] = None,
-        on_show_floating: Optional[Callable[[], None]] = None,
-        is_floating_visible: Optional[Callable[[], bool]] = None,
         on_transcribe_file: Optional[Callable[[], None]] = None,
         on_resend_pending: Optional[Callable[[], None]] = None,
         get_pending_count: Optional[Callable[[], int]] = None,
@@ -303,8 +289,6 @@ class SystemTray:
         self._on_set_hf_token = on_set_hf_token
         self._has_hf_token = has_hf_token
         self._on_hotkey = on_set_hotkey
-        self._on_set_ptt_hotkey = on_set_ptt_hotkey
-        self._get_ptt_hotkey = get_ptt_hotkey
         self._on_toggle_streaming = on_toggle_streaming
         self._can_toggle_streaming = can_toggle_streaming
         self._on_toggle_api_hosting = on_toggle_api_hosting
@@ -328,21 +312,9 @@ class SystemTray:
         self._get_api_host_bind_options = get_api_host_bind_options
         self._get_api_host_bind = get_api_host_bind
         self._on_select_api_host_bind = on_select_api_host_bind
-        # Settings submenu callbacks
+        # Settings dialog / tooltip callbacks
         self._on_open_settings = on_open_settings
-        self._get_autoupdate_enabled = get_autoupdate_enabled
-        self._on_toggle_autoupdate = on_toggle_autoupdate
-        self._get_autoupdate_last_check = get_autoupdate_last_check
-        self._get_autoupdate_last_update = get_autoupdate_last_update
         self._get_autoupdate_last_applied = get_autoupdate_last_applied
-        self._on_check_for_updates_now = on_check_for_updates_now
-        self._on_toggle_load_on_startup = on_toggle_load_on_startup
-        self._get_load_model_on_startup = get_load_model_on_startup
-        self._get_show_level_meter = get_show_level_meter
-        self._on_toggle_level_meter = on_toggle_level_meter
-        self._on_reset_preferences = on_reset_preferences
-        self._on_show_floating = on_show_floating
-        self._is_floating_visible = is_floating_visible
         self._on_transcribe_file = on_transcribe_file
         self._on_resend_pending = on_resend_pending
         self._get_pending_count = get_pending_count
@@ -831,7 +803,7 @@ class SystemTray:
                 abort_enabled = self._state == "listening"
             items.append(
                 pystray.MenuItem(
-                    "Abort Recording (discard, no transcription)",
+                    "Abort Recording (discard)",
                     self._menu_abort_recording,
                     enabled=abort_enabled,
                 )
@@ -844,7 +816,7 @@ class SystemTray:
         if restart_label and getattr(self, "_on_restart_to_update", None):
             items.append(
                 pystray.MenuItem(
-                    f"Restart to apply update ({restart_label})",
+                    "Restart to apply update",
                     self._menu_restart_to_update,
                 )
             )
@@ -853,8 +825,8 @@ class SystemTray:
         if history_entries:
             count = len(history_entries)
             preview_entry = history_entries[-1].text
-            display = preview_entry[:80]
-            if len(preview_entry) > 80:
+            display = preview_entry[:30]
+            if len(preview_entry) > 30:
                 display += "..."
             display = display.replace("\n", " ")
             # Two separate actions: the latest transcript alone, and the
@@ -872,8 +844,8 @@ class SystemTray:
                 )
             )
         elif self._last_text:
-            display = self._last_text[:80]
-            if len(self._last_text) > 80:
+            display = self._last_text[:30]
+            if len(self._last_text) > 30:
                 display += "..."
             display = display.replace("\n", " ")
             items.append(pystray.MenuItem(f'Copy Last: "{display}"', self._copy_last))
@@ -1060,24 +1032,6 @@ class SystemTray:
                     self._on_hotkey,
                 )
             )
-        if self._on_set_ptt_hotkey:
-            current = ""
-            try:
-                if self._get_ptt_hotkey is not None:
-                    current = (self._get_ptt_hotkey() or "").strip()
-            except Exception:
-                current = ""
-            label = (
-                f"Set Push-to-Talk Hotkey ({current})..."
-                if current
-                else "Set Push-to-Talk Hotkey (off)..."
-            )
-            items.append(
-                pystray.MenuItem(
-                    label,
-                    self._on_set_ptt_hotkey,
-                )
-            )
         if self._on_toggle_api_hosting:
             hosting_on = bool(
                 self._is_api_hosting_enabled and self._is_api_hosting_enabled()
@@ -1125,6 +1079,30 @@ class SystemTray:
                             self._make_select_bind_callback(bind),
                         )
                     )
+            if hosting_on and endpoint:
+                host_submenu_items.append(pystray.Menu.SEPARATOR)
+                host_submenu_items.append(
+                    pystray.MenuItem(
+                        f"Endpoint: {endpoint}",
+                        None,
+                        enabled=False,
+                    )
+                )
+                host_submenu_items.append(
+                    pystray.MenuItem(
+                        "Copy API Endpoint",
+                        self._menu_copy_api_endpoint,
+                    )
+                )
+            elif hosting_on:
+                host_submenu_items.append(pystray.Menu.SEPARATOR)
+                host_submenu_items.append(
+                    pystray.MenuItem(
+                        "Endpoint: (starting...)",
+                        None,
+                        enabled=False,
+                    )
+                )
             items.append(
                 pystray.MenuItem(
                     "Host API Server",
@@ -1148,28 +1126,6 @@ class SystemTray:
                         self._on_manage_paired_devices,
                     )
                 )
-            if hosting_on and endpoint:
-                items.append(
-                    pystray.MenuItem(
-                        f"Endpoint: {endpoint}",
-                        None,
-                        enabled=False,
-                    )
-                )
-                items.append(
-                    pystray.MenuItem(
-                        "Copy API Endpoint",
-                        self._menu_copy_api_endpoint,
-                    )
-                )
-            elif hosting_on:
-                items.append(
-                    pystray.MenuItem(
-                        "Endpoint: (starting...)",
-                        None,
-                        enabled=False,
-                    )
-                )
         if self._on_pair_with_host:
             items.append(self._build_host_connection_menu_item())
         if self._on_set_api_endpoint:
@@ -1178,11 +1134,21 @@ class SystemTray:
                 if self._get_api_endpoint_target
                 else ""
             ) or ""
-            label = f"API Endpoint: {target}" if target else "Set API Endpoint..."
+            endpoint_items = [
+                pystray.MenuItem(
+                    f"Current: {target}" if target else "Current: (not set)",
+                    None,
+                    enabled=False,
+                ),
+                pystray.MenuItem(
+                    "Set API Endpoint...",
+                    self._on_set_api_endpoint,
+                ),
+            ]
             items.append(
                 pystray.MenuItem(
-                    label,
-                    self._on_set_api_endpoint,
+                    "API Endpoint",
+                    pystray.Menu(*endpoint_items),
                 )
             )
         if self._on_toggle_remote_client_output:
@@ -1201,26 +1167,13 @@ class SystemTray:
                     checked=lambda item: self._streaming_mode,
                 )
             )
-        # Top-level shortcut to the settings dialog. Deliberately NOT the
-        # default action so left-click keeps toggling Start/Stop recording.
+        # Single top-level Settings entry (opens the Settings window).
+        # Deliberately NOT the default action so left-click keeps toggling
+        # Start/Stop recording.
         if self._on_open_settings:
             items.append(
                 pystray.MenuItem("Settings...", self._on_open_settings)
             )
-        # Settings submenu — single entry point for all user-facing
-        # preferences (autoupdate, mic, level meter, reset). Adding a new
-        # preference later should mean dropping a new line in here, not a
-        # new top-level menu item.
-        if (
-            self._on_open_settings
-            or self._on_toggle_autoupdate
-            or self._on_check_for_updates_now
-            or getattr(self, "_on_toggle_load_on_startup", None)
-            or self._on_toggle_level_meter
-            or self._on_reset_preferences
-            or self._on_show_floating
-        ):
-            items.append(self._build_settings_submenu())
         items.append(pystray.MenuItem("Quit", self._quit))
 
         return pystray.Menu(*items)
@@ -1314,14 +1267,6 @@ class SystemTray:
         except Exception:
             return False
 
-    def _is_floating_visible_now(self) -> bool:
-        if not self._is_floating_visible:
-            return False
-        try:
-            return bool(self._is_floating_visible())
-        except Exception:
-            return False
-
     def _menu_toggle_remote_client_output(self, icon, item) -> None:
         try:
             if self._on_toggle_remote_client_output:
@@ -1332,25 +1277,7 @@ class SystemTray:
             if icon is not None and self._icon is not None:
                 self.update_menu()
 
-    def _menu_toggle_floating(self, icon, item) -> None:
-        try:
-            if self._on_show_floating:
-                self._on_show_floating()
-        except Exception:
-            logger.exception("Tray floating window toggle callback failed")
-        finally:
-            if icon is not None and self._icon is not None:
-                self.update_menu()
-
-    # ----------------- Settings submenu -----------------
-
-    def _autoupdate_enabled_now(self) -> bool:
-        if not self._get_autoupdate_enabled:
-            return False
-        try:
-            return bool(self._get_autoupdate_enabled())
-        except Exception:
-            return False
+    # ----------------- Tooltip / pairing helpers -----------------
 
     def _update_applied_label_now(self) -> Optional[str]:
         cb = getattr(self, "_get_autoupdate_last_applied", None)
@@ -1361,39 +1288,6 @@ class SystemTray:
         except Exception:
             return None
         return str(value) if value else None
-
-    def _level_meter_enabled_now(self) -> bool:
-        if not self._get_show_level_meter:
-            return False
-        try:
-            return bool(self._get_show_level_meter())
-        except Exception:
-            return False
-
-    def _format_relative_iso(self, iso: Optional[str]) -> str:
-        """Return a short human label for an ISO timestamp."""
-        if not iso:
-            return "never"
-        try:
-            from datetime import datetime, timezone
-            dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
-            now = datetime.now(timezone.utc)
-            delta = now - dt
-            seconds = int(delta.total_seconds())
-            if seconds < 0:
-                return iso
-            if seconds < 60:
-                return f"{seconds}s ago"
-            minutes = seconds // 60
-            if minutes < 60:
-                return f"{minutes} min ago"
-            hours = minutes // 60
-            if hours < 24:
-                return f"{hours}h ago"
-            days = hours // 24
-            return f"{days}d ago"
-        except Exception:
-            return iso
 
     def _get_pairing_mode_status_now(self) -> Dict[str, Any]:
         cb = getattr(self, "_get_pairing_mode", None)
@@ -1539,173 +1433,6 @@ class SystemTray:
             "Connect to Host...",
             self._on_pair_with_host,
         )
-
-    def _build_settings_submenu(self) -> "pystray.MenuItem":
-        settings_items: list = []
-
-        # Open the settings dialog (advanced view) if wired up.
-        if self._on_open_settings:
-            settings_items.append(
-                pystray.MenuItem("Open Settings...", self._on_open_settings)
-            )
-            settings_items.append(pystray.Menu.SEPARATOR)
-
-        # Floating window toggle. The same callback is used for show
-        # and hide -- the app owns the visibility flag.  The label is
-        # deliberately static: pystray renders the checkmark from
-        # ``checked`` every time the menu opens, so baking a "✓ " prefix
-        # into the text (as this item used to) goes stale the moment the
-        # island is closed from its own X button, and the menu then
-        # claims the window is still enabled.
-        if self._on_show_floating:
-            settings_items.append(
-                pystray.MenuItem(
-                    "Floating control window",
-                    self._menu_toggle_floating,
-                    checked=lambda _item: self._is_floating_visible_now(),
-                )
-            )
-
-        # Model load on startup toggle
-        if getattr(self, "_on_toggle_load_on_startup", None):
-            settings_items.append(
-                pystray.MenuItem(
-                    "Load model on startup",
-                    self._menu_toggle_load_on_startup,
-                    checked=lambda _item: self._load_on_startup_now(),
-                )
-            )
-            settings_items.append(pystray.Menu.SEPARATOR)
-
-        # Auto-update toggle
-        if self._on_toggle_autoupdate:
-            enabled = self._autoupdate_enabled_now()
-            label = f"{'✓ ' if enabled else '  '}Auto-update: {'On' if enabled else 'Off'}"
-            settings_items.append(
-                pystray.MenuItem(label, self._menu_toggle_autoupdate)
-            )
-
-        # Check for updates now (always available as an escape hatch)
-        if self._on_check_for_updates_now:
-            settings_items.append(
-                pystray.MenuItem("Check for updates now", self._menu_check_for_updates_now)
-            )
-
-        # Last checked / updated timestamps (read-only labels)
-        if self._get_autoupdate_last_check:
-            try:
-                last_check = self._get_autoupdate_last_check()
-            except Exception:
-                last_check = None
-            settings_items.append(
-                pystray.MenuItem(
-                    f"Last checked: {self._format_relative_iso(last_check)}",
-                    None,
-                    enabled=False,
-                )
-            )
-        applied_label = self._update_applied_label_now()
-        if getattr(self, "_get_autoupdate_last_applied", None):
-            settings_items.append(
-                pystray.MenuItem(
-                    f"Last update applied: {applied_label or 'never'}",
-                    None,
-                    enabled=False,
-                )
-            )
-        elif self._get_autoupdate_last_update:
-            try:
-                last_update = self._get_autoupdate_last_update()
-            except Exception:
-                last_update = None
-            settings_items.append(
-                pystray.MenuItem(
-                    f"Last update: {self._format_relative_iso(last_update)}",
-                    None,
-                    enabled=False,
-                )
-            )
-
-        # Microphone is intentionally NOT duplicated here; it lives at
-        # the top-level "Microphone" submenu. We just persist the choice
-        # via user_prefs. Skip the duplicate item.
-
-        # Level meter toggle
-        if self._on_toggle_level_meter:
-            show = self._level_meter_enabled_now()
-            settings_items.append(pystray.Menu.SEPARATOR)
-            settings_items.append(
-                pystray.MenuItem(
-                    f"{'✓ ' if show else '  '}Show level meter",
-                    self._menu_toggle_level_meter,
-                    checked=lambda item: self._level_meter_enabled_now(),
-                )
-            )
-
-        # The destructive "Reset all preferences..." lives only in the
-        # Settings window (sticky footer), never in this quick menu.
-
-        return pystray.MenuItem("Settings", pystray.Menu(*settings_items))
-
-    def _load_on_startup_now(self) -> bool:
-        getter = getattr(self, "_get_load_model_on_startup", None)
-        if not getter:
-            return True
-        try:
-            return bool(getter())
-        except Exception:
-            return True
-
-    def _menu_toggle_load_on_startup(self, icon, item) -> None:
-        try:
-            callback = getattr(self, "_on_toggle_load_on_startup", None)
-            if callback:
-                callback()
-        except Exception:
-            logger.exception("Tray load-on-startup toggle failed")
-        finally:
-            if icon is not None and self._icon is not None:
-                self.update_menu()
-
-    def _menu_toggle_autoupdate(self, icon, item) -> None:
-        try:
-            if self._on_toggle_autoupdate:
-                self._on_toggle_autoupdate()
-        except Exception:
-            logger.exception("Tray autoupdate toggle callback failed")
-        finally:
-            if icon is not None and self._icon is not None:
-                self.update_menu()
-
-    def _menu_check_for_updates_now(self, icon, item) -> None:
-        try:
-            if self._on_check_for_updates_now:
-                self._on_check_for_updates_now()
-        except Exception:
-            logger.exception("Tray check-for-updates callback failed")
-        finally:
-            if icon is not None and self._icon is not None:
-                self.update_menu()
-
-    def _menu_toggle_level_meter(self, icon, item) -> None:
-        try:
-            if self._on_toggle_level_meter:
-                self._on_toggle_level_meter()
-        except Exception:
-            logger.exception("Tray level meter toggle callback failed")
-        finally:
-            if icon is not None and self._icon is not None:
-                self.update_menu()
-
-    def _menu_reset_preferences(self, icon, item) -> None:
-        try:
-            if self._on_reset_preferences:
-                self._on_reset_preferences()
-        except Exception:
-            logger.exception("Tray reset preferences callback failed")
-        finally:
-            if icon is not None and self._icon is not None:
-                self.update_menu()
 
     def _menu_toggle_api_hosting(self, icon, item) -> None:
         if not self._on_toggle_api_hosting:

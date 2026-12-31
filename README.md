@@ -2,7 +2,7 @@
 
 A privacy-focused local dictation tool powered by modern ASR models. The desktop app runs from the system tray, records from your microphone, transcribes locally by default, and pastes the result into the active application. A companion Android client (in `android_app/`) adds a voice keyboard, floating microphone bubble, meeting capture and call notes; prebuilt APKs are on the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases).
 
-> **Release status:** VoxNote 1.0 is currently published as a pre-release while the first iOS build is pending (see [ios/README.md](ios/README.md)).
+> **Release status:** VoxNote 1.0 is published as one rolling GitHub release (tag `v1.0`). Every Android build replaces the APK asset on that release (`VoxNote-1.0-vc<versionCode>.apk`); the tag stays `v1.0`, and the in-app updater (Settings > Updates) offers the new build on its next check. The iOS client source is still pending its first macOS/Xcode build (see [ios/README.md](ios/README.md)).
 
 ## Features
 
@@ -28,11 +28,11 @@ A native Android client for the same self-hosted host lives in `android_app/`. I
 - durable offline retry for recordings when the host is unreachable;
 - in-app update check (Settings > Updates) that reads GitHub Releases and installs newer signed APKs.
 
-**Download and install:** get the latest signed APK (`VoxNote-<version>.apk`) from the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases), copy it to the phone and open it from the phone's file manager. Allow "Install unknown apps" for that file manager if Android asks. The APK is sideloaded and not distributed through Google Play.
+**Download and install:** get the latest signed APK from the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases) (the `VoxNote-1.0-vc<N>.apk` asset of the rolling `v1.0` release, for example `VoxNote-1.0-vc10.apk`), copy it to the phone and open it from the phone's file manager. Allow "Install unknown apps" for that file manager if Android asks. The APK is sideloaded and not distributed through Google Play. Settings > Updates in the app checks the same release and can install newer builds for you (a notification tells you when an update is downloaded and ready).
 
 Quick start:
 
-1. On the host PC, start the desktop app and turn on pairing mode: use the tray **Pairing Mode** submenu (5 / 15 / 60 minutes, or until turned off) or open **Pair New Device...** (it opens the Pairing Mode window and turns Host API Server on automatically, enabling pairing mode for 15 minutes if it was off). Show the `https://...` host address, then compare the matching code on both screens, tap **Codes match** on the phone, and click **Allow** on the host. See [Host PC setup](#host-pc-setup).
+1. On the host PC, start the desktop app and turn on pairing mode: use the tray **Pairing Mode** submenu (5 / 15 / 60 minutes, or until turned off) or open **Pair New Device...**. Both open the same **Pairing Mode** window (titled `Pairing Mode - VoxNote`), turn Host API Server on automatically, and show the endpoint rows and live requests; a tray preset enables pairing mode for that duration while **Pair New Device...** enables it for 15 minutes if it was off. Show the `https://...` host address, then compare the matching code on both screens, tap **Codes match** on the phone, and click **Allow** on the host. See [Host PC setup](#host-pc-setup).
 2. Open VoxNote, go to **Pair with host**, enter the host `https://` address (and optional device name), choose Guest or Owner, and tap **Pair**. Both screens now show the same matching code; tap **Codes match** when they match, then allow microphone and notification permissions.
 3. Optional features:
    - **Voice keyboard:** Settings > Voice keyboard > open the system keyboard settings, enable **VoxNote**, then choose it as the active keyboard.
@@ -46,7 +46,7 @@ Notes and limitations:
 
 - The Android client is self-hosted/sideloaded. It uses an accessibility service (call-time microphone capture, floating-bubble text insertion and call-screen caller labels) and "display over other apps", so it is not intended for Google Play distribution.
 - Call capture requires the VoxNote accessibility service enabled and the app process alive; if the app is force-stopped or the service is off, calls are not recorded.
-- **iOS status:** an experimental iOS client (source only, not yet built) lives in `ios/`; its Swift source is complete but has not yet been compiled, and the first macOS/Xcode build is pending. The V1 release is held as a pre-release until the iOS IPA is built. See [ios/README.md](ios/README.md).
+- **iOS status:** an experimental iOS client (source only, not yet built) lives in `ios/`; its Swift source is complete but has not yet been compiled, and the first macOS/Xcode build is pending. The iOS client is not part of a published release yet; it will be added once the first Mac build produces a signed IPA. See [ios/README.md](ios/README.md).
 
 ## Requirements
 
@@ -115,7 +115,7 @@ chmod +x install_macos.sh start.command
 - **Models:** the default working model on macOS is **Qwen** (`transformers`, CPU). **Parakeet** needs the optional NeMo stack (`./install_macos.sh --with-parakeet`); it is experimental on macOS and currently guarded to Windows, so Qwen is the default working model. If NeMo fails to install, setup continues with Qwen.
 - **Hotkeys:** the default is `ctrl+alt+f9`; Command and Option combinations are supported, while the AltGr tap workaround is Windows-only. Use the **Hotkeys** dialog to capture the keys you press.
 - **System audio:** capture needs a virtual loopback device such as BlackHole or Loopback; install it and select it as the system-audio input in the menu.
-- **LAN / Tailscale host:** start the app and turn on pairing mode via the tray **Pairing Mode** submenu or **Pair New Device...** (it opens the Pairing Mode window and turns **Host API Server** on automatically), then enter the Mac's LAN address or Tailscale `100.x` address on the phone, choose the role, tap **Pair**, compare the matching code, tap **Codes match** on the phone, and click **Allow** on the Mac.
+- **LAN / Tailscale host:** start the app and turn on pairing mode via the tray **Pairing Mode** submenu or **Pair New Device...** (both open the Pairing Mode window and turn **Host API Server** on automatically), then enter the Mac's LAN address or Tailscale `100.x` address on the phone, choose the role, tap **Pair**, compare the matching code, tap **Codes match** on the phone, and click **Allow** on the Mac.
 - **Headless host:** from the source folder run:
 
 ```bash
@@ -188,6 +188,8 @@ Outputs:
 
 The script requires a clean committed git tree and builds the PyInstaller executable in `build/pyinstaller-venv`.
 
+Android builds are produced separately with Gradle (see [`android_app/BUILD.md`](android_app/BUILD.md)): `dist/VoxNote-1.0.apk` is the newest signed APK (mirrored to `S:\VoxNote-1.0.apk`), older builds stay in `dist/archive/VoxNote-1.0-vc<N>.apk`, and the rolling `v1.0` GitHub release is updated by editing the release and replacing its `VoxNote-1.0-vc<N>.apk` asset (see the release checklist in `android_app/BUILD.md`).
+
 ## Running
 
 Single cross-platform entry point (recommended for shortcuts / pinned tiles / desktop launchers):
@@ -242,7 +244,7 @@ The app appears in the system tray. Models are downloaded automatically on first
 Right-click the tray icon to enable or disable streaming. Normal batch mode remains available when streaming is off.
 
 **Recording controls in the tray:** while recording, **Abort Recording
-(discard, no transcription)** stops the microphone and throws the buffered
+(discard)** stops the microphone and throws the buffered
 audio away - no paste, no history entry, no offline outbox. It is the
 non-destructive-to-your-workflow sibling of Stop. **Unload Model Until Next
 Use** frees the model's RAM/VRAM; the next recording or API request loads the
@@ -251,12 +253,13 @@ Model Load (stay unloaded)**, so a startup/warm-up load can be abandoned
 without waiting for it to finish (a native `from_pretrained` call cannot be
 interrupted mid-flight; the adapter is released at the next checkpoint).
 
-**Startup loading:** tray → Settings → **Load model on startup** (also in
-Open Settings). Turn it off to boot with no model in RAM/VRAM; the first use
+**Startup loading:** Settings → General → **Load the model on startup**. Turn
+it off to boot with no model in RAM/VRAM; the first use
 loads it lazily. This is useful when a cold load would compete with a
 remote-desktop/encoder workload immediately after boot.
 
-**Floating controls:** enable the floating window from tray Settings. Local/Remote
+**Floating controls:** enable the floating window from Settings → General
+(**Show floating control window**). Local/Remote
 changes **where text is pasted**, never the model: Local pastes here, Remote
 delivers to the configured VoxNote host. Choose the model/backend separately. The
 delivery target may be switched **while you are recording** (as long as
@@ -305,22 +308,43 @@ Listening or selectable transcript text. Display-only previews do not overwrite
 the last real request's timing.
 
 **Hotkeys:** tray → **Hotkeys…** displays the current bindings. Use **Capture**,
-press the new combination, then **OK**. All three regular slots toggle recording;
-Push-to-Talk is the separate hold/release slot. A binding requires its **exact**
-modifiers: `Ctrl+Shift+Alt+Y` no longer fires a `Ctrl+Shift+Y` binding (and
-`Ctrl+Shift+Alt+X` does not fire `Ctrl+Shift+X`), so extra-modifier combinations
-stay free for other apps. `Ctrl+Space` works as a PTT chord, but Windows often
-uses it to switch input languages and many IDEs use it for completion: rebind
-the Windows shortcut or choose another combination, and do not run two
-dictation apps that both listen for it. `Ctrl+Shift+Y` also opens the
-Bitwarden extension, so the default is now **Ctrl+Alt+F9** (avoid
-`Ctrl+Shift+X`: VS Code uses it for the Extensions view). Bare `AltGr` can be
-captured and works as a clean tap (holding it while typing special characters
-does not toggle), while `Ctrl+<` is layout-specific; capture your own binding
-if it does not suit your keyboard. These are suggestions, not automatic changes
-to saved bindings. Bitwarden's shortcut can instead be changed/cleared at
-`chrome://extensions/shortcuts` or `edge://extensions/shortcuts` under
-**Activate the extension**.
+press the new combination, then **OK**. Toggle rows are dynamic: **Add Hotkey**
+adds more toggle bindings (up to 12) and optional rows have **Remove**; the first
+toggle is required. Push-to-Talk is the separate hold/release row. Bindings are
+saved to `.selected_hotkeys` (legacy `.selected_hotkey1/2/3` and
+`.selected_hotkey_ptt` files migrate once and are then deleted); clearing a row
+is saved even when the config default would have filled it. A binding requires
+its **exact** modifiers: `Ctrl+Shift+Alt+Y` no longer fires a `Ctrl+Shift+Y`
+binding (and `Ctrl+Shift+Alt+X` does not fire `Ctrl+Shift+X`), so
+extra-modifier combinations stay free for other apps. Capture records the
+physical key, so shifted symbols such as `Ctrl+Shift+<` stay bindable on layouts
+where Shift changes the produced character; combinations that only resolve to a
+phantom scan code (for example `Ctrl+Shift+>` on a German layout) are rejected
+with a message instead of registering a binding that never fires. The dialog
+warns when a key name matches more than one physical key on your layout (for
+example `Ctrl+Shift+Y`, which also matches `Ctrl+Shift+Z` on German keyboards).
+The health monitor now refreshes bindings without resetting the keyboard
+library's hotkey table, and keeps monitoring after a forced re-register, so
+hotkeys no longer go dead for minutes after startup. `Ctrl+Space` works as a
+PTT chord, but Windows often uses it to switch input languages and many IDEs
+use it for completion: rebind the Windows shortcut or choose another
+combination, and do not run two dictation apps that both listen for it.
+`Ctrl+Shift+Y` also opens the Bitwarden extension, so the default is now
+**Ctrl+Alt+F9** (avoid `Ctrl+Shift+X`: VS Code uses it for the Extensions
+view). Bare `AltGr` can be captured and works as a clean tap (holding it while
+typing special characters does not toggle). These are suggestions, not
+automatic changes to saved bindings. Bitwarden's shortcut can instead be
+changed/cleared at `chrome://extensions/shortcuts` or
+`edge://extensions/shortcuts` under **Activate the extension**.
+
+Global bindings use a low-level keyboard hook and work in any focused normal
+window (browser, editor, terminal, OpenCode). They can only be blocked by an
+elevated (Administrator) foreground window, the UAC/secure desktop, or another
+program that swallows the key. For the most reliable bindings across layouts
+and apps use function-key chords (`Ctrl+Alt+F9`, `Ctrl+Shift+F10`) or
+`Ctrl+Alt+<letter>`; avoid single-key symbols and browsers' own shortcuts.
+On macOS the same function-key style bindings need Accessibility and Input
+Monitoring permissions.
 
 With streaming output **off**, a visible island still provides best-effort
 display-only previews: short audio slices, at most one inference at a time,
@@ -334,12 +358,12 @@ If your dictation cannot be transcribed at all - the host was unreachable when t
 
 ## Configuration
 
-**Desktop settings:** tray → **Settings...** (also tray → Settings → Open
-Settings). The modernized Settings window is a modeless, scrollable card layout
-with a sticky footer (**Reset all preferences...** on the left, **Close** on
-the right; the destructive reset is deliberately not offered in the tray
-Settings submenu). Changes save immediately; the window stays open until you
-close it and does not pause recording supervision.
+**Desktop settings:** tray → **Settings...** (the single Settings entry in the
+tray; there is no separate Settings submenu). The modernized Settings window is
+a modeless, scrollable card layout with a sticky footer (**Reset all
+preferences...** on the left, **Close** on the right; the destructive reset is
+deliberately not offered in the tray menu). Changes save immediately; the
+window stays open until you close it and does not pause recording supervision.
 “Strip thinking sounds” removes standalone `uh`/`Uh`/`UH` before delivery,
 including the final streaming tail and host-side API paste. German `er` and bare
 `um` remain protected. Desktop API clients forward the option to the host; pending
@@ -420,7 +444,7 @@ api_host:
 
 The model unloads after 360 minutes of inactivity by default. Set `model.auto_unload_minutes: 0` to keep it loaded indefinitely. While **Host API Server** is enabled the model is kept loaded permanently, so a client that connects at any moment gets instant transcription instead of a multi-minute cold start; turning hosting off restores the regular idle-unload behavior.
 
-**Updates:** with **Auto-update** enabled (tray -> Settings), the app checks silently every 30 minutes and pulls new commits. It never restarts on its own - the tray then shows **Restart to apply update (<commit>)**, which you click whenever it suits you. The launcher's startup check needs no restart because all modules are imported after the pull. Automatic updates require a git checkout; installed builds (Windows installer/portable and Linux `.deb`) are updated by installing a new release from GitHub Releases. The tray Settings submenu, the tray tooltip, and Settings > About VoxNote show **Last update applied** as a local timestamp plus build label; it is stamped on the first launch of each new build (autoupdate restart, git pull or installer update).
+**Updates:** with **Auto-update** enabled (Settings → Updates), the app checks silently every 30 minutes and pulls new commits. It never restarts on its own - the tray then shows **Restart to apply update**, which you click whenever it suits you. The launcher's startup check needs no restart because all modules are imported after the pull. Automatic updates require a git checkout; installed builds (Windows installer/portable and Linux `.deb`) are updated by installing a new release from GitHub Releases. **Settings → Updates** also has **Check for updates now** and a **Last checked** timestamp (independent of Auto-update). The tray tooltip and Settings > About VoxNote show **Last update applied** as a local timestamp plus build label; it is stamped on the first launch of each new build (autoupdate restart, git pull or installer update).
 
 ## API hosting
 
@@ -439,16 +463,16 @@ The recommended setup uses **pairing v3** (matching code + host Allow) from the 
 
 1. Install and start the app the same way as for local dictation - preferably the silent **VoxNote** desktop shortcut (`VoxNote.lnk`, or double-click `launch.pyw`): both run consoleless via `pythonw.exe`. `start.bat` works too but always flashes a `cmd.exe` window, so avoid it for everyday starts.
 2. Decide how the host should be reachable on the LAN. Either:
-   - Right-click the tray icon, open **Host API Server** and pick the bind address (for example **All interfaces (0.0.0.0)** or a specific LAN IP; the choice persists), or
+   - Right-click the tray icon, open **Host API Server** and pick the bind address (for example **All interfaces (0.0.0.0)** or a specific LAN IP; the choice persists). While hosting is on, the `Endpoint: ...` line and **Copy API Endpoint** also live inside this submenu, not at the top level; or
    - Set `api_host.host` in `config.yaml` to a LAN IP (for example `192.168.1.50`) instead of `127.0.0.1`, then restart, or
    - Start the app with `python run.py --api --host YOUR_LAN_IP --port 9000` for a headless host.
 
    The committed defaults keep the host on `127.0.0.1` so a fresh checkout does not broadcast to your LAN. Only widen the bind on networks you trust.
-3. Turn on **Pairing mode** for the host. Either use the tray **Pairing Mode** submenu (**Off** / **On for 5 minutes** / **On for 15 minutes** / **On for 60 minutes** / **On until turned off**, plus the **Allow Owner (PC output) requests** checkbox), or right-click the tray icon and choose **Pair New Device...**. **Pair New Device...** opens a modeless **Pairing Mode** window; it turns **Host API Server** on automatically if it was off (and keeps it on across restarts until you choose **Turn off**), turns pairing mode on for 15 minutes if it was off (closing the window then turns mode off; if pairing mode was already on from the tray or admin API, closing keeps it on), and shows the `https://` host endpoint(s) - LAN and Tailscale when available - with Copy buttons.
-   - Pairing mode is in-memory, starts **off** at app launch, and never persists; it auto-expires after the chosen duration.
+3. Turn on **Pairing mode** for the host. Either use the tray **Pairing Mode** submenu (**Turn off** / **On for 5 minutes** / **On for 15 minutes** / **On for 60 minutes** / **On until turned off**, plus the **Allow Owner (PC output) requests** checkbox), or right-click the tray icon and choose **Pair New Device...**. Both open the same modeless **Pairing Mode** window (titled `Pairing Mode - VoxNote`): **Pair New Device...** turns **Host API Server** on automatically if it was off (and keeps it on across restarts until you choose **Turn off**), turns pairing mode on for 15 minutes if it was off (closing the window then turns mode off; if pairing mode was already on from the tray or admin API, closing keeps it on), and shows the `https://` host endpoint(s) - LAN and Tailscale when available - with Copy buttons. Choosing a duration in the tray **Pairing Mode** submenu enables pairing mode for that duration and then opens the same window (mode already on, so closing the window keeps it on); the hub shows the endpoint rows, instructions and live requests. Turning **Host API Server** off (tray **Host API Server → Turn off**) also turns pairing mode off.
+   - Pairing mode is in-memory, starts **off** at app launch, and never persists; it auto-expires after the chosen duration. The tray check mark follows the chosen preset; a mode enabled through the admin API (`POST /pair/mode`) shows its status line and checks a preset only when its TTL matches 5/15/60 minutes or indefinite.
    - The window lists active requests (device/platform/source IP, wanted role, matching code, countdown) with **Allow** and **Deny**, has a **Turn off pairing mode** button, and shows the **Allow Owner (PC output) requests** checkbox (default off; stays as set while the app runs).
 4. On the phone, open VoxNote and choose **Pair with host**, enter the `https://` address shown on the host (and optional device name), choose the role (**Guest - transcription only** default, or **Owner device - PC output**), and tap **Pair**. Nothing is typed on either device except that address, and no PIN is shown or entered: both screens now show the same 12-character matching code (`XXXX-XXXX-XXXX`). A **Pairing request** popup on the host shows the device name/platform/source IP, the wanted role and the code (it pops even if the Pairing Mode window is closed or minimized). Compare the codes, tap **Codes match** on the phone, then click **Allow** on the host. **Allow** only becomes active after the phone taps **Codes match**. Never click **Allow** unless the codes match. Requests expire after about two minutes; closing a pending popup with X denies that request. When pairing mode is off (or has expired), no host window or popup appears and the phone gets `pair_mode_off`.
-   - **Owner** requests need **Allow Owner (PC output) requests** enabled on the host; otherwise the phone shows an error asking you to enable it or choose Guest.
+   - **Owner** requests need **Allow Owner (PC output) requests** enabled on the host; otherwise the phone shows an error asking you to enable it or choose Guest, and the desktop **Connect to Host** dialog appends a hint to choose Guest or enable **Allow Owner (PC output) requests** in the host's Pairing Mode tray menu (the host's `pair_role_not_allowed` message is kept as-is).
    - Up to 4 requests can be pending at once; each has its own code and host entry.
 
 The desktop client ("Connect to Host...") follows the same matching-code flow: enter the `https://` address, click **Connect**, choose Guest or Owner in the dialog, compare the code, click **Codes match** on the client, then **Allow** on the host. The granted role is read back from the host.
@@ -466,7 +490,9 @@ The hidden legacy PIN fallback (`POST /pair/complete` with `pin`) is kept only f
    - **Role**: **Guest - transcription only** (default) or **Owner device - PC output** (allows host-side paste by default, subject to the host-wide master switch and the host's **Allow Owner (PC output) requests** setting). The role is sent to the host in `POST /pair/begin`; there is no role selector on the host side.
 4. Click **Connect**. The app performs a TLS bootstrap (no credentials sent yet), observes the host certificate, sends `POST /pair/begin` (with the chosen role) on that same connection, and shows the matching code computed locally from the observed certificate SPKI plus the handshake values. Compare it with the host screen; if both match, click **Codes match**. The app then polls `POST /pair/complete` until the host operator clicks **Allow**. On approval it calls `GET /pair/me` first (marks this device confirmed and reads its role/scopes); only if that succeeds does it save the bearer token (`.selected_api_endpoint_token`), pinned certificate (`.selected_api_endpoint_cert`) and `host_id` (`.selected_api_endpoint_host_id`), plus the URL/port/fallback routes, and switch the active model to **API Endpoint** automatically. The granted role (Guest or Owner) is shown in the dialog.
 
-You can edit the alternate routes later from the tray's **API Endpoint: ...** dialog or from **Settings → Remote Host (API Endpoint)**. The Settings window supports multiple fallbacks (Add/Remove) and a **Save & reconnect** button. The connection scan is deterministic: the entered primary is tried first, then your alternates in order, then learned Tailscale routes (the host's `/health` only teaches Tailscale `100.64.0.0/10` addresses, scoped to the current primary `host:port`; removing a learned route in the UI suppresses it for that scope, and re-pairing/changing host or port clears old learned/suppressed routes). Loopback, link-local, multicast, unspecified, `localhost` and `172.16.0.0/12` fallbacks are rejected with a warning, and unsafe persisted fallbacks are cleaned up; a failed scan reports the entered primary. Editing URL/port/fallbacks keeps the pinned certificate; changing to a different host identity requires Forget host and re-pair.
+You can edit the alternate routes later from the tray's **API Endpoint** submenu (**Set API Endpoint...**, which shows the current target above it) or from **Settings → Remote Host (API Endpoint)**. The Settings window supports multiple fallbacks (Add/Remove) and a **Save & reconnect** button. The connection scan is deterministic: the entered primary is tried first, then your alternates in order, then learned Tailscale routes (the host's `/health` only teaches Tailscale `100.64.0.0/10` addresses, scoped to the current primary `host:port`; removing a learned route in the UI suppresses it for that scope, and re-pairing/changing host or port clears old learned/suppressed routes). Loopback, link-local, multicast, unspecified, `localhost` and `172.16.0.0/12` fallbacks are rejected with a warning, and unsafe persisted fallbacks are cleaned up; a failed scan reports the entered primary. Editing URL/port/fallbacks keeps the pinned certificate; changing to a different host identity requires Forget host and re-pair.
+
+Pairing always saves the **entered** host as the configured primary; if the host only answered on an alternate during pairing, that winning route is stored as the first alternate and the completion message names it. Learned Tailscale routes are never used to prefill the pairing alternates, and if an existing install still has a Tailscale address saved as its primary, startup promotes a valid non-Tailscale alternate (or the config URL) to primary and keeps the Tailscale route as an alternate. While the client runs on a fallback route, the periodic liveness check probes the configured primary first and switches back as soon as it is ready again; a failing/loading primary never marks the fallback connection disconnected. Stale learned routes are cleared once the host explicitly advertises no Tailscale address, except a learned route that is currently serving the connection. Pin failures now report their real cause instead of a generic message: an older token-only pairing (`.selected_api_endpoint_token` without certificate/host_id) says the saved pairing is from an older build, while a corrupt certificate, missing file or cert/host_id mismatch each name the specific problem; re-pairing repairs it without restarting.
 
 You do **not** need to invent or paste an API key. The token, pinned certificate and `host_id` are generated/saved by the pairing flow for you and are gitignored along with the rest of `.selected_*` state. **Migration note:** pairing store v1/v2 files are refused (old tokens are invalid) and clients that used plaintext `http://` must update and re-pair. Losing or replacing the host identity changes `host_id`, so every client must **Disconnect from Host** (Forget host) and re-pair.
 
@@ -535,7 +561,7 @@ New-NetFirewallRule -DisplayName "VoxNote API" -Direction Inbound -LocalPort 900
 
 The **API Endpoint** model is what the laptop uses to send audio to a host running this same API. The simplest way to configure it is the **Connect to Host...** pairing flow described above; that sets the URL, port, token, pinned certificate and host_id in one step and switches the active model for you.
 
-If you only need to change the URL/port of an already-paired host (for example because the host's IP moved), use **Set API Endpoint...** in the tray or **Settings → Remote Host (API Endpoint)**. Those fields accept only `https://` (bare hosts default to `https://`; explicit `http://` is rejected). The committed default points at `https://127.0.0.1:9000`, so a fresh checkout does not broadcast to a private LAN. Do not commit real tokens to `config.yaml`; the token and pinned host identity live in the local `.selected_api_endpoint_token`, `.selected_api_endpoint_cert` and `.selected_api_endpoint_host_id` files, which are gitignored. A persisted `http://` URL or a missing/mismatched pin is treated as unpaired (fail closed) until you Forget host and re-pair.
+If you only need to change the URL/port of an already-paired host (for example because the host's IP moved), use **API Endpoint → Set API Endpoint...** in the tray or **Settings → Remote Host (API Endpoint)**. Those fields accept only `https://` (bare hosts default to `https://`; explicit `http://` is rejected). The committed default points at `https://127.0.0.1:9000`, so a fresh checkout does not broadcast to a private LAN. Do not commit real tokens to `config.yaml`; the token and pinned host identity live in the local `.selected_api_endpoint_token`, `.selected_api_endpoint_cert` and `.selected_api_endpoint_host_id` files, which are gitignored. A persisted `http://` URL or a missing/mismatched pin is treated as unpaired (fail closed) until you Forget host and re-pair.
 
 ## Privacy notes
 
@@ -604,7 +630,7 @@ automatically; the default stays Parakeet v3. Without it, nothing changes.
 - **Hotkey conflict:** change `hotkey.combo` in `config.yaml` or use the tray configuration.
 - **Slow transcription:** try Parakeet, Moonshine, or GPU-enabled PyTorch.
 - **API unreachable:** confirm host/port and firewall rules. From the laptop, also confirm that the host's tray still shows the **Host API Server** as enabled and that the endpoint matches what **Connect to Host...** was given. If you set `API_KEY` for headless use, the same value must be presented as the bearer token.
-- **Pairing fails:** pairing requests expire after about two minutes (120s) and a claimed request is bound to one device, up to 4 pending requests at once. Check that **Pairing mode** is on on the host: use the tray **Pairing Mode** submenu (or open **Pair New Device...**, which enables it for 15 minutes and turns it off again when the window is closed if it enabled it). If the phone reports `pair_mode_off` ("Pairing mode is off on the host"), pairing mode is off or expired; turn it on and tap **Pair** again. A pairing-request popup appears on the host whenever pairing mode is on and a phone requests pairing, even if the Pairing Mode window is closed or minimized. For **Owner device - PC output** requests, enable **Allow Owner (PC output) requests** on the host (tray **Pairing Mode** submenu or the Pairing Mode window), otherwise the phone gets `pair_role_not_allowed` and should choose Guest or retry after you enable it. If many requests are pending the phone gets `pair_busy`; wait a few seconds. Compare the matching code on both screens, and make sure the phone taps **Codes match** before the host clicks **Allow** (Allow is only enabled after that). If you changed the host identity or restored a different identity file, use **Disconnect from Host** on each client and re-pair. The hidden legacy PIN fallback is only for headless setups and is refused once the session has been claimed by the matching-code flow.
+- **Pairing fails:** pairing requests expire after about two minutes (120s) and a claimed request is bound to one device, up to 4 pending requests at once. Check that **Pairing mode** is on on the host: use the tray **Pairing Mode** submenu (choosing a duration also opens the Pairing Mode window) or open **Pair New Device...**, which enables it for 15 minutes and turns it off again when the window is closed if it enabled it. Turning **Host API Server** off turns pairing mode off too. If the phone reports `pair_mode_off` ("Pairing mode is off on the host"), pairing mode is off or expired; turn it on and tap **Pair** again. A pairing-request popup appears on the host whenever pairing mode is on and a phone requests pairing, even if the Pairing Mode window is closed or minimized. For **Owner device - PC output** requests, enable **Allow Owner (PC output) requests** on the host (tray **Pairing Mode** submenu or the Pairing Mode window), otherwise the phone gets `pair_role_not_allowed` and should choose Guest or retry after you enable it; the desktop **Connect to Host** dialog adds that hint to the host error. If many requests are pending the phone gets `pair_busy`; wait a few seconds. Compare the matching code on both screens, and make sure the phone taps **Codes match** before the host clicks **Allow** (Allow is only enabled after that). If you changed the host identity or restored a different identity file, use **Disconnect from Host** on each client and re-pair. The hidden legacy PIN fallback is only for headless setups and is refused once the session has been claimed by the matching-code flow.
 
 ## License
 

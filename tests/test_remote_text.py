@@ -282,6 +282,24 @@ def test_pending_text_requires_pin_before_sending_token(tmp_path):
     assert path.exists()
 
 
+def test_pending_text_reports_legacy_token_only_pairing(tmp_path):
+    # Legacy builds stored only the bearer token: no cert/host_id files.
+    (tmp_path / ".selected_api_endpoint_token").write_text(
+        "legacy-secret-token", encoding="utf-8"
+    )
+    path = save_pending_text(tmp_path, "secret words", "parakeet", endpoint())
+    with patch.object(APIEndpointAdapter, "_request") as request, pytest.raises(
+        APIEndpointError
+    ) as exc_info:
+        deliver_pending_text(path, endpoint())
+    message = str(exc_info.value)
+    assert "older" in message.lower()
+    assert "re-pair" in message.lower()
+    assert "legacy-secret-token" not in message
+    request.assert_not_called()
+    assert path.exists()
+
+
 def test_pending_text_rejects_http_urls(tmp_path):
     with pytest.raises(ValueError) as exc_info:
         save_pending_text(

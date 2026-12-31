@@ -109,25 +109,21 @@ _MODIFIER_ALIASES = {
 }
 
 # Symbols that the `keyboard` package may or may not accept depending on the
-# active keyboard layout. For each entry we provide a list of fallback names
-# to try, in order, after the literal character. The first entry (the
-# literal) is always tried first; subsequent entries are fallbacks. We also
-# include a few common multi-word names for layout-specific keys (for
-# example "oem 102" for the European ``<``/``>``/``\|`` key).
+# active keyboard layout. For each entry we provide fallback names to try,
+# in order, after the literal character. The first entry (the literal) is
+# always tried first; subsequent entries are fallbacks. Only names that are
+# actually mapped by the installed ``keyboard`` package are listed. Older
+# entries ("oem 102", "oem 5", "divide", "quoteright", "minus", "equals",
+# "plus", "open bracket", "close bracket") are rejected by keyboard 0.13.5
+# with ValueError and were dead weight during registration.
 _SYMBOL_FALLBACKS = {
-    "<": ["oem 102"],
-    ">": ["oem 102"],
-    "\\": ["oem 102", "oem 5", "backslash", "\\"],
-    ",": [",", "comma"],
-    ".": [".", "period"],
-    "/": ["/", "slash", "divide"],
-    ";": [";", "semicolon"],
-    "'": ["'", "apostrophe", "quoteright"],
-    "`": ["`", "grave"],
-    "-": ["-", "minus"],
-    "=": ["=", "equals", "plus"],
-    "[": ["[", "open bracket"],
-    "]": ["]", "close bracket"],
+    "\\": ["backslash"],
+    ",": ["comma"],
+    ".": ["period"],
+    "/": ["slash"],
+    ";": ["semicolon"],
+    "'": ["apostrophe"],
+    "`": ["grave"],
 }
 
 
@@ -231,6 +227,226 @@ def _combo_candidates(combo: str) -> List[str]:
         if full not in combos:
             combos.append(full)
     return combos
+
+
+_PHANTOM_HOTKEY_ERROR = (
+    "This key combination cannot be registered on this keyboard layout; "
+    "choose another key."
+)
+_AMBIGUOUS_HOTKEY_WARNING = (
+    "Note: this key also matches another key on this layout (e.g. Y/Z)."
+)
+
+
+def _combo_trigger_token(combo: str) -> Optional[str]:
+    """Return the normalized trigger token of a combo (last non-modifier).
+
+    Degenerate modifier-only combos return their last token.
+    """
+    parts = [p for p in str(combo or "").split("+") if p.strip()]
+    if not parts:
+        return None
+    normalized = [_normalize_token(p) for p in parts]
+    if not normalized:
+        return None
+    modifier_values = set(_MODIFIER_ALIASES.values())
+    for token in reversed(normalized):
+        if token not in modifier_values:
+            return token
+    return normalized[-1]
+
+
+def _backend_candidate_is_registrable(candidate: str) -> bool:
+    """Whether a single backend combo string can actually fire.
+
+    On Windows/Linux the ``keyboard`` package resolves a key name to scan
+    codes. Some names only resolve to negative (virtual-key) placeholders,
+    e.g. ``">"`` on a German layout resolves to ``(-226,)`` only: parse
+    succeeds and ``add_hotkey`` does not raise, but no physical key can ever
+    match it. Require at least one positive scan code for the trigger.
+
+    On macOS the pynput engine parses the combo itself (raises for unknown
+    tokens). Test doubles that expose neither API fall back to checking
+    that a trigger token exists.
+    """
+    if not candidate or not str(candidate).strip():
+        return False
+    trigger = _combo_trigger_token(candidate)
+    if not trigger:
+        return False
+    if _is_darwin():
+        parser = getattr(keyboard, "_parse_combo", None)
+        if callable(parser):
+            try:
+                parser(candidate)
+                return True
+            except Exception:
+                return False
+        return True
+
+    key_to_scan_codes = getattr(keyboard, "key_to_scan_codes", None)
+    if not callable(key_to_scan_codes):
+        # Test double or alternate backend without scan-code tables.
+        return True
+    parse = getattr(keyboard, "parse_hotkey_combinations", None)
+    if callable(parse):
+        try:
+            parse(candidate)
+        except Exception:
+            return False
+    if _normalize_token(trigger) == _ALTGR_CANONICAL:
+        # Bare AltGr is clean-tap detected (or a plain backend key) and
+        # must not be rejected by scan-code heuristics.
+        return True
+    try:
+        codes = key_to_scan_codes(trigger)
+    except Exception:
+        return False
+    try:
+        return any(
+            isinstance(code, int) and not isinstance(code, bool) and code > 0
+            for code in codes
+        )
+    except Exception:
+        return False
+
+
+def validate_hotkey_combo(combo: str) -> Optional[str]:
+    """Validate a hotkey combo against the active keyboard backend.
+
+    Returns an error message (suitable for the UI) or ``None`` when at least
+    one backend candidate of the combo resolves to a real key. Rejects
+    combos that only resolve to phantom (non-positive) scan codes, such as
+    ``ctrl+shift+>`` on a German layout.
+    """
+    text = (combo or "").strip()
+    if not text:
+        return "Enter a combination like ctrl+alt+f9."
+    candidates = _combo_candidates(text)
+    for candidate in candidates:
+        if _backend_candidate_is_registrable(candidate):
+            return None
+    return _PHANTOM_HOTKEY_ERROR
+
+
+def hotkey_combo_warning(combo: str) -> Optional[str]:
+    """Return a non-blocking warning for ambiguous key names, or ``None``.
+
+    Some names resolve to several positive scan codes on non-US layouts
+    (``y`` maps to both scan codes 21 and 44 on a German layout), meaning
+    the binding will also fire for the other physical key (Y/Z swap).
+    """
+    text = (combo or "").strip()
+    if not text or _is_darwin():
+        return None
+    key_to_scan_codes = getattr(keyboard, "key_to_scan_codes", None)
+    if not callable(key_to_scan_codes):
+        return None
+    trigger = _combo_trigger_token(text)
+    if not trigger:
+        return None
+    if _normalize_token(trigger) in _ALTGR_KEY_NAMES or _normalize_token(
+        trigger
+    ) == _ALTGR_CANONICAL:
+        return None
+    try:
+        codes = key_to_scan_codes(trigger)
+        positive = {
+            int(code)
+            for code in codes
+            if isinstance(code, int)
+            and not isinstance(code, bool)
+            and code > 0
+        }
+    except Exception:
+        return None
+    if len(positive) > 1:
+        return _AMBIGUOUS_HOTKEY_WARNING
+    return None
+
+
+def _unshifted_key_name_from_scan_code(
+    scan_code: int, is_extended: int = 0
+) -> Optional[str]:
+    """Windows-only: map a physical scan code to its unshifted key name.
+
+    The ``keyboard`` package reports the produced character as the event
+    name (Shift+``<`` on a German layout reports ``">"``). ``">"`` only
+    resolves to a phantom virtual-key placeholder on that layout, so a
+    captured Ctrl+Shift+< became an unregistrable binding. Recompute the
+    key name with no modifiers held using the active layout's virtual key
+    mapping and pick a name that resolves back to this physical scan code.
+    """
+    if _is_darwin() or sys.platform != "win32":
+        return None
+    try:
+        scan = int(scan_code)
+    except (TypeError, ValueError):
+        return None
+    if scan <= 0:
+        return None
+    try:
+        import keyboard._winkeyboard as winkb
+    except Exception:
+        return None
+    try:
+        winkb._setup_name_tables()
+    except Exception:
+        return None
+
+    vk: Optional[int] = None
+    try:
+        hkl = winkb.user32.GetKeyboardLayout(0)
+        mapped = int(winkb.user32.MapVirtualKeyExW(scan, 3, hkl))
+        if mapped:
+            vk = mapped
+    except Exception:
+        vk = None
+    if vk is None:
+        try:
+            vk = int(winkb.scan_code_to_vk.get(scan) or 0) or None
+        except Exception:
+            vk = None
+    if vk is None:
+        return None
+
+    raw_names: List[str] = []
+    try:
+        for name in winkb.get_event_names(
+            scan, vk, 1 if is_extended else 0, ()
+        ):
+            text = str(name or "").strip()
+            if not text:
+                continue
+            try:
+                normalized = winkb.normalize_name(text)
+            except Exception:
+                normalized = text
+            norm = _normalize_token(str(normalized))
+            if norm and norm not in raw_names:
+                raw_names.append(norm)
+    except Exception:
+        return None
+
+    key_to_scan_codes = getattr(keyboard, "key_to_scan_codes", None)
+    if callable(key_to_scan_codes):
+        for candidate in raw_names:
+            try:
+                codes = key_to_scan_codes(candidate)
+            except Exception:
+                continue
+            if any(
+                isinstance(code, int)
+                and not isinstance(code, bool)
+                and code > 0
+                and (code == scan or (code & 0xFF) == (scan & 0xFF))
+                for code in codes
+            ):
+                return candidate
+    for candidate in raw_names:
+        if len(candidate) == 1 and candidate.isprintable():
+            return candidate
+    return None
 
 
 # Canonical base modifier for every name the backend may report. Used to
@@ -337,6 +553,13 @@ def capture_combo(timeout: float = CAPTURE_TIMEOUT_SECONDS) -> Optional[str]:
     finished = {"done": False, "cancelled": False}
     altgr_state = {"active": False, "clean": False}
     override = {"combo": None}
+    active_names: dict[tuple[int, str], str] = {}
+
+    def _event_scan_code(event: Any) -> Optional[int]:
+        scan = getattr(event, "scan_code", None)
+        if isinstance(scan, int) and not isinstance(scan, bool) and scan > 0:
+            return scan
+        return None
 
     def _on_event(event: Any) -> None:
         try:
@@ -345,11 +568,13 @@ def capture_combo(timeout: float = CAPTURE_TIMEOUT_SECONDS) -> Optional[str]:
                 str(getattr(event, "name", "") or "").strip().lower().split()
             )
             name = _capture_base_name(raw_name)
+            scan_code = _event_scan_code(event)
         except Exception:
             return
         if not name:
             return
         is_altgr = raw_name in _ALTGR_KEY_NAMES
+        key_id = (scan_code, raw_name) if scan_code is not None else None
         if kind == "down":
             if raw_name == "esc" or name == "esc":
                 # Escape cancels capture (it is never a hotkey here).
@@ -361,10 +586,30 @@ def capture_combo(timeout: float = CAPTURE_TIMEOUT_SECONDS) -> Optional[str]:
                 altgr_state["clean"] = True
             elif altgr_state["active"] and name not in _CAPTURE_MODIFIERS:
                 altgr_state["clean"] = False
+            # Windows reports the SHIFTED character as the event name
+            # (Shift+< on a German layout reports ">"). That name can be
+            # phantom-only and unregistrable, so recover the unshifted
+            # physical key from the scan code while Shift is held.
+            if (
+                name not in _CAPTURE_MODIFIERS
+                and scan_code is not None
+                and "shift" in pressed_set
+                and not altgr_state["active"]
+                and not _is_darwin()
+            ):
+                unshifted = _unshifted_key_name_from_scan_code(scan_code)
+                if unshifted:
+                    name = _capture_base_name(unshifted)
+            if key_id is not None:
+                active_names[key_id] = name
             if name not in pressed_set:
                 pressed_set.add(name)
                 pressed_order.append(name)
         elif kind == "up":
+            if key_id is not None:
+                stored_name = active_names.pop(key_id, None)
+                if stored_name:
+                    name = stored_name
             pressed_set.discard(name)
             if is_altgr:
                 clean = altgr_state["active"] and altgr_state["clean"]
@@ -419,9 +664,13 @@ def capture_combo(timeout: float = CAPTURE_TIMEOUT_SECONDS) -> Optional[str]:
         ordered_modifiers = list(dict.fromkeys(modifiers))
         parts = ordered_modifiers + trigger
         combo = "+".join(parts)
-    # Sanity: the captured combo must resolve to a backend candidate,
-    # otherwise it could never register.
-    if not _combo_candidates(combo):
+    # Sanity: the captured combo must resolve to a registerable backend
+    # candidate (real positive scan code), otherwise it could never fire.
+    error = validate_hotkey_combo(combo)
+    if error is not None:
+        logger.warning(
+            "Captured hotkey %r is not usable on this layout: %s", combo, error
+        )
         return None
     return combo
 
@@ -458,6 +707,13 @@ class HotkeyManager:
         # hotkey string used for registration.
         self._registered_handlers: List[Callable[[], None]] = []
         self._primary_registered = False
+        # True while the user wants hotkeys active (set on successful
+        # registration, cleared by unregister). Recovery paths use this to
+        # avoid resurrecting hotkeys after the user/app disabled them.
+        self._active = False
+        # True between an accepted PTT press and its release; used to avoid
+        # clearing keyboard state (and losing the release) on refresh.
+        self._ptt_active = False
         self._registration_lock = threading.RLock()
         self._health_monitor_running = False
         self._health_monitor_lock = threading.Lock()
@@ -466,6 +722,8 @@ class HotkeyManager:
         self._health_monitor_generation = 0
         self._last_health_recover = time.monotonic()
         self._last_keyboard_refresh = time.monotonic()
+        self._recovery_schedule_lock = threading.Lock()
+        self._recovery_in_progress = False
         self._session_hwnd = None
         self._session_thread = None
         self._session_reset_callback = None
@@ -496,32 +754,64 @@ class HotkeyManager:
                 self._ptt_release_cb = on_ptt_release
             return self._register_locked(callback)
 
-    def _register_locked(self, callback: Callable[[], None]) -> bool:
+    def set_combos(
+        self,
+        combos: List[str],
+        ptt_combo: Optional[str] = None,
+    ) -> None:
+        """Thread-safe replacement of the desired toggle/PTT bindings.
+
+        Does not re-register; callers follow up with unregister()+register()
+        or use recovery. Keeps monitor snapshots consistent while they run.
+        """
+        with self._registration_lock:
+            if isinstance(combos, str):
+                combos = [combos]
+            self.combos = [c for c in (combos or []) if c]
+            self.ptt_combo = ptt_combo
+
+    def _register_locked(
+        self,
+        callback: Callable[[], None],
+        *,
+        start_monitor: bool = True,
+        register_session: bool = True,
+    ) -> bool:
         """Register hotkeys while ``_registration_lock`` is held."""
         self._callback = callback
-        if self._registered_combos or self._registered_backend_combos or self._registered_handlers:
-            self._unregister_locked()
+        combos = list(self.combos)
+        ptt_combo = self.ptt_combo
+        if (
+            self._registered_combos
+            or self._registered_backend_combos
+            or self._registered_handlers
+            or self._registered_ptt is not None
+        ):
+            self._remove_registrations_locked()
         else:
             self._registered_combos = []
             self._registered_backend_combos = []
             self._registered_handlers = []
             self._primary_registered = False
 
-        for index, combo in enumerate(self.combos):
+        for index, combo in enumerate(combos):
             is_primary = index == 0
             ok, backend_combo, handler = self._register_combo(combo, is_primary=is_primary)
             if ok:
                 self._registered_combos.append(combo)
                 self._registered_backend_combos.append(backend_combo)
-                if handler is not None:
-                    self._registered_handlers.append(handler)
+                # Keep the handler list index-aligned with the combos (a
+                # None handle is valid); a shorter list would truncate the
+                # zip in _remove_registrations_locked and leak hooks.
+                self._registered_handlers.append(handler)
                 if is_primary:
                     self._primary_registered = True
             elif is_primary:
                 # Primary combo failed - this is a fatal error. Clean up any
                 # optional hooks that may have registered before the failure so
                 # ``is_registered`` and health-check state stay consistent.
-                self._unregister_locked()
+                self._remove_registrations_locked()
+                self._active = False
                 logger.error("Primary hotkey '%s' failed to register - this is required", combo)
                 return False
             else:
@@ -529,8 +819,8 @@ class HotkeyManager:
 
         # Push-to-talk is optional and never fatal: a failed PTT hook
         # must not take down the toggle hotkeys.
-        if self.ptt_combo and self._ptt_press_cb and self._ptt_release_cb:
-            self._register_ptt_locked()
+        if ptt_combo and self._ptt_press_cb and self._ptt_release_cb:
+            self._register_ptt_locked(ptt_combo=ptt_combo, toggle_combos=combos)
 
         logger.info(
             "Hotkeys registered: %s (backend=%s)",
@@ -538,11 +828,20 @@ class HotkeyManager:
             self._registered_backend_combos,
         )
         if self._primary_registered:
-            self.start_health_check()
-            self.register_session_notifications()
+            self._active = True
+            if start_monitor:
+                self.start_health_check()
+            if register_session:
+                self.register_session_notifications()
+        else:
+            self._active = False
         return self._primary_registered
 
-    def _register_ptt_locked(self) -> None:
+    def _register_ptt_locked(
+        self,
+        ptt_combo: Optional[str] = None,
+        toggle_combos: Optional[List[str]] = None,
+    ) -> None:
         """Register the push-to-talk press/release hooks (lock held).
 
         Uses one ``add_hotkey`` for the press edge and one with
@@ -552,8 +851,15 @@ class HotkeyManager:
         A PTT combo identical to a toggle combo is refused for the same
         reason (press would toggle AND start).
         """
-        assert self.ptt_combo is not None
-        combo = self.ptt_combo.strip()
+        if ptt_combo is None:
+            ptt_combo = self.ptt_combo
+        if ptt_combo is None:
+            return
+        if toggle_combos is None:
+            toggle_combos = list(self.combos)
+        combo = ptt_combo.strip()
+        if not combo:
+            return
         if _normalize_token(combo) == _ALTGR_CANONICAL:
             logger.warning(
                 "PTT hotkey '%s' refused: bare alt gr is tap-detected; "
@@ -563,7 +869,7 @@ class HotkeyManager:
             return
         toggle_norms = {
             "+".join(_normalize_token(p) for p in str(c).split("+") if p.strip())
-            for c in self.combos
+            for c in toggle_combos
         }
         ptt_norm = "+".join(
             _normalize_token(p) for p in combo.split("+") if p.strip()
@@ -580,6 +886,14 @@ class HotkeyManager:
             return
         required_modifiers = frozenset(_combo_modifiers(combo))
         for backend_combo in candidates:
+            if not _backend_candidate_is_registrable(backend_combo):
+                logger.warning(
+                    "PTT candidate '%s' for '%s' resolves only to "
+                    "non-physical scan codes; skipping",
+                    backend_combo,
+                    combo,
+                )
+                continue
             press_handler = release_handler = None
 
             def _press(_required: frozenset = required_modifiers) -> None:
@@ -591,6 +905,7 @@ class HotkeyManager:
                     )
                     return
                 self._ptt_suppressed = False
+                self._ptt_active = True
                 self._on_ptt_press()
 
             try:
@@ -644,6 +959,7 @@ class HotkeyManager:
                 logger.exception("Error in PTT press callback")
 
     def _on_ptt_release(self) -> None:
+        self._ptt_active = False
         if self._ptt_suppressed:
             # The press was rejected (extra modifiers); its release must
             # not stop a recording started by someone else.
@@ -682,6 +998,18 @@ class HotkeyManager:
 
         last_error: Optional[BaseException] = None
         for backend_combo in candidates:
+            # Do not treat "add_hotkey did not raise" as proof of a working
+            # binding: phantom-only names (e.g. ">" on German layouts) parse
+            # and register without error but can never fire. Skip them and
+            # try the next candidate.
+            if not _backend_candidate_is_registrable(backend_combo):
+                logger.warning(
+                    "Hotkey candidate '%s' for '%s' resolves only to "
+                    "non-physical scan codes; skipping",
+                    backend_combo,
+                    combo,
+                )
+                continue
             for attempt in range(MAX_RETRIES):
                 try:
                     # ``keyboard.add_hotkey`` fires even when EXTRA
@@ -879,12 +1207,20 @@ class HotkeyManager:
             self._unregister_locked()
 
     def _unregister_locked(self) -> None:
-        """Remove registered hotkeys while ``_registration_lock`` is held."""
+        """Disable hotkeys and stop the monitor (``_registration_lock`` held)."""
         with self._health_monitor_lock:
             self._health_monitor_running = False
             self._health_monitor_generation += 1
             self._health_monitor_stop_event.set()
+        self._active = False
+        self._remove_registrations_locked()
 
+    def _remove_registrations_locked(self) -> None:
+        """Remove the OS hooks without touching monitor state or ``_active``.
+
+        Used both by full unregister and by internal replacement, where the
+        health monitor and active flag must stay intact.
+        """
         registered = list(zip(
             self._registered_combos,
             self._registered_backend_combos,
@@ -894,6 +1230,7 @@ class HotkeyManager:
         self._registered_backend_combos = []
         self._registered_handlers = []
         self._primary_registered = False
+        self._ptt_active = False
         ptt, self._registered_ptt = self._registered_ptt, None
         if ptt is not None:
             _, backend_combo, handler = ptt
@@ -995,12 +1332,45 @@ class HotkeyManager:
                 except Exception:
                     pass
 
+    def _schedule_recovery(self, reason: str) -> bool:
+        """Run a hotkey recovery on a daemon worker, never on the caller.
+
+        WndProc runs on the session-notification message pump; blocking it
+        for re-registration (and its settling sleep) froze the pump. Guard
+        concurrent session/power events so only one worker runs at a time.
+        """
+        with self._recovery_schedule_lock:
+            if self._recovery_in_progress:
+                logger.debug(
+                    "Hotkey recovery already in progress; ignoring (%s)", reason
+                )
+                return False
+            self._recovery_in_progress = True
+
+        def _worker() -> None:
+            try:
+                self._reregister(reason=reason)
+            except Exception:
+                logger.exception("Hotkey recovery worker failed (%s)", reason)
+            finally:
+                with self._recovery_schedule_lock:
+                    self._recovery_in_progress = False
+
+        threading.Thread(
+            target=_worker,
+            name="HotkeyRecovery",
+            daemon=True,
+        ).start()
+        return True
+
     def _session_wnd_proc(self, hwnd, msg, wparam, lparam) -> int:
         """Window procedure for session notifications."""
         if self._is_session_resume_event(msg, wparam):
             logger.info("Windows session/power event requested hotkey recovery")
-            self._reregister(reason="Windows session/power event")
-        return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
+            self._schedule_recovery(reason="Windows session/power event")
+        if win32gui is not None:
+            return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
+        return 0
 
     def _is_session_resume_event(self, msg: int, wparam: int) -> bool:
         return (
@@ -1011,13 +1381,92 @@ class HotkeyManager:
             )
         )
 
-    def _reset_keyboard_state(self) -> None:
-        """Clear keyboard's internal pressed-key state after Windows lock/sleep.
+    def _clear_stale_keyboard_state(self) -> None:
+        """Non-destructive cleanup of stale pressed-key/modifier state.
 
-        Windows sometimes swallows key-up events during lock/unlock and sleep.
-        The keyboard library then believes a key is still held down. On Windows,
-        the low-level hook can also be invalidated; ``listener.init()`` reinstalls
-        that hook via the keyboard package's Windows backend.
+        Clears only pressed-key tracking. Never calls ``listener.init()``
+        (which wipes all ``add_hotkey`` bindings on Windows) and never
+        touches ``filtered_modifiers``, ``blocking_hooks``, handlers or the
+        hotkey dictionaries, so existing bindings keep firing.
+        """
+        try:
+            lock = getattr(keyboard, "_pressed_events_lock", None)
+            pressed_events = getattr(keyboard, "_pressed_events", None)
+            if pressed_events is not None:
+                if lock is not None:
+                    with lock:
+                        pressed_events.clear()
+                else:
+                    pressed_events.clear()
+
+            logically_pressed = getattr(keyboard, "_logically_pressed_keys", None)
+            if logically_pressed is not None and hasattr(
+                logically_pressed, "clear"
+            ):
+                logically_pressed.clear()
+
+            listener = getattr(keyboard, "_listener", None)
+            if listener is not None:
+                for state_name in ("active_modifiers", "modifier_states"):
+                    state = getattr(listener, state_name, None)
+                    if state is not None and hasattr(state, "clear"):
+                        state.clear()
+        except Exception:
+            logger.exception("Failed to clear keyboard internal pressed state")
+
+    def _keys_or_ptt_active(self) -> bool:
+        """True while keys are held, AltGr tap or PTT press is in flight."""
+        with self._altgr_tap_lock:
+            if self._altgr_tap_active:
+                return True
+        if self._ptt_active:
+            return True
+        if _is_darwin():
+            try:
+                for base, names in _PRESSED_MODIFIER_KEYS.items():
+                    for name in names:
+                        try:
+                            if keyboard.is_pressed(name):
+                                return True
+                        except Exception:
+                            continue
+                backend_getter = getattr(keyboard, "get_default_backend", None)
+                if callable(backend_getter):
+                    try:
+                        backend = backend_getter()
+                        engine = getattr(backend, "engine", None)
+                        lock = getattr(engine, "_lock", None)
+                        pressed = getattr(engine, "_pressed", None)
+                        if pressed is not None:
+                            if lock is not None:
+                                with lock:
+                                    if pressed:
+                                        return True
+                            elif pressed:
+                                return True
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            return False
+        try:
+            pressed_events = getattr(keyboard, "_pressed_events", None)
+            if pressed_events is not None and len(pressed_events) > 0:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _reset_keyboard_state(self) -> None:
+        """Destructive state reset used before a full re-registration.
+
+        Windows sometimes swallows key-up events during lock/unlock and sleep,
+        leaving the ``keyboard`` package believing a key is still held.
+        ``listener.init()`` resets the package's hotkey tables and pressed
+        state, but on Windows keyboard 0.13.5 it WIPES every ``add_hotkey``
+        binding and does NOT reinstall the low-level hook. Therefore this is
+        only safe while the caller immediately re-registers all combos;
+        routine health refreshes must use ``_clear_stale_keyboard_state()``.
 
         On macOS the pynput backend clears its own pressed-key tracking.
         """
@@ -1084,11 +1533,15 @@ class HotkeyManager:
         return True
 
     def _refresh_keyboard_hook(self) -> None:
-        """Lightweight refresh for long-running sessions.
+        """Non-destructive health refresh for long-running sessions.
 
-        The periodic full re-registration below is intentionally heavier. This
-        method only clears stale key state and reinstalls the low-level hook,
-        which is enough for the common "hook went dead after hours" failure mode.
+        On Windows this clears only stale pressed-key state when it is safe
+        to do so (no physical keys held, no AltGr tap, no PTT press in
+        flight). It deliberately never calls ``_listener.init()``: keyboard
+        0.13.5's init wipes every ``add_hotkey`` binding and does not
+        reinstall the OS hook, which silently killed all hotkeys. On macOS
+        it restarts a dead pynput listener (or skips reset_state while keys
+        or PTT are active so a release is not lost).
         """
         if _is_darwin():
             if not self._keyboard_listener_alive():
@@ -1100,116 +1553,192 @@ class HotkeyManager:
                     except Exception:
                         logger.exception("Failed to restart macOS keyboard listener")
                 return
-            self._reset_keyboard_state()
+            if self._keys_or_ptt_active():
+                logger.debug(
+                    "Hotkey health: skipping macOS state reset; keys/PTT active"
+                )
+                return
+            reset = getattr(keyboard, "reset_state", None)
+            if callable(reset):
+                try:
+                    reset()
+                except Exception:
+                    logger.exception("Failed to reset keyboard internal state")
             return
 
         if not self._keyboard_listener_alive():
             logger.warning("Hotkey health: keyboard listener is not alive")
-        self._reset_keyboard_state()
+        if self._keys_or_ptt_active():
+            logger.debug(
+                "Hotkey health: skipping keyboard state clear; keys/PTT active"
+            )
+            return
+        self._clear_stale_keyboard_state()
 
     def start_health_check(self) -> None:
-        """Start background thread to periodically verify and re-register hotkeys."""
-        with self._health_monitor_lock:
-            if self._health_monitor_thread is not None and self._health_monitor_thread.is_alive():
-                if self._health_monitor_running:
-                    logger.debug("Hotkey health monitor already running")
-                    return
-                logger.debug("Restarting hotkey health monitor thread")
-                self._health_monitor_generation += 1
-                self._health_monitor_running = True
-                self._health_monitor_stop_event.set()
-                return
+        """Start the single background hotkey health monitor incarnation.
 
+        Invariant: ``_health_monitor_running`` is True exactly while the
+        current incarnation's thread is alive. A previous incarnation is
+        retired by bumping its generation and setting its stop event before
+        a new thread is created.
+        """
+        with self._health_monitor_lock:
+            current_thread = self._health_monitor_thread
+            if (
+                self._health_monitor_running
+                and current_thread is not None
+                and current_thread.is_alive()
+            ):
+                logger.debug("Hotkey health monitor already running")
+                return
+            # Retire any previous incarnation (even a live one whose running
+            # flag got cleared) before creating the new one.
             self._health_monitor_generation += 1
             generation = self._health_monitor_generation
+            old_stop = self._health_monitor_stop_event
+            if old_stop is not None:
+                old_stop.set()
+            stop_event = threading.Event()
+            self._health_monitor_stop_event = stop_event
             self._health_monitor_running = True
-            self._health_monitor_stop_event.clear()
             self._last_health_recover = time.monotonic()
             thread = threading.Thread(
                 target=self._health_monitor,
-                args=(generation,),
+                args=(generation, stop_event),
                 name="HotkeyHealthMonitor",
                 daemon=True,
             )
             self._health_monitor_thread = thread
             thread.start()
 
-    def _health_monitor(self, generation: Optional[int] = None) -> None:
+    def _health_monitor(
+        self,
+        generation: Optional[int] = None,
+        stop_event: Optional[threading.Event] = None,
+    ) -> None:
         """Monitor hotkey health and force-refresh the OS hook periodically."""
-        if generation is None:
+        if generation is None or stop_event is None:
             with self._health_monitor_lock:
-                generation = self._health_monitor_generation
+                if generation is None:
+                    generation = self._health_monitor_generation
+                if stop_event is None:
+                    stop_event = self._health_monitor_stop_event
+        if stop_event is None:
+            stop_event = threading.Event()
 
-        while True:
-            with self._health_monitor_lock:
-                running = self._health_monitor_running
-                current_generation = self._health_monitor_generation
+        try:
+            while True:
+                with self._health_monitor_lock:
+                    running = self._health_monitor_running
+                    current_generation = self._health_monitor_generation
 
-            if generation != current_generation:
-                return
-            if not running:
-                if self._health_monitor_stop_event.wait(1.0):
-                    self._health_monitor_stop_event.clear()
-                continue
-
-            if self._health_monitor_stop_event.wait(HEALTH_CHECK_INTERVAL):
-                self._health_monitor_stop_event.clear()
-                continue
-
-            try:
-                now = time.monotonic()
-                with self._registration_lock:
-                    primary_registered = self._primary_registered
-                    last_health_recover = self._last_health_recover
-                    last_keyboard_refresh = self._last_keyboard_refresh
-                    registered_combos = list(self._registered_combos)
-
-                should_recover = not primary_registered
-                if not should_recover:
-                    should_recover = (
-                        now - last_health_recover
-                        >= FORCED_REREGISTER_INTERVAL
-                    )
-                if should_recover:
-                    if not self._begin_health_recover(generation, now):
-                        continue
-                    logger.warning("Hotkey health: refreshing keyboard hooks")
-                    self._reregister(reason="health monitor")
-                    self.start_health_check()
+                if generation != current_generation:
                     return
-                else:
-                    if now - last_keyboard_refresh >= HOOK_REFRESH_INTERVAL:
-                        logger.debug("Hotkey health: refreshing keyboard hook")
-                        with self._registration_lock:
-                            self._last_keyboard_refresh = now
-                        self._refresh_keyboard_hook()
-                    logger.debug("Hotkey health: OK, registered=%s", registered_combos)
-            except Exception:
-                logger.exception("Hotkey health monitor failed")
+                if not running:
+                    stop_event.wait(0.5)
+                    continue
 
-    def _begin_health_recover(self, generation: int, now: float) -> bool:
-        with self._health_monitor_lock:
-            if not self._health_monitor_running or generation != self._health_monitor_generation:
+                if stop_event.wait(HEALTH_CHECK_INTERVAL):
+                    # A stop request follows a generation bump; loop to
+                    # re-check it. (If nothing changed, keep waiting.)
+                    continue
+
+                try:
+                    now = time.monotonic()
+                    with self._registration_lock:
+                        primary_registered = self._primary_registered
+                        last_health_recover = self._last_health_recover
+                        last_keyboard_refresh = self._last_keyboard_refresh
+                        registered_combos = list(self._registered_combos)
+                        active = self._active
+
+                    if not active:
+                        continue
+                    should_recover = not primary_registered
+                    if not should_recover:
+                        should_recover = (
+                            now - last_health_recover
+                            >= FORCED_REREGISTER_INTERVAL
+                        )
+                    if should_recover:
+                        # Never tear down the monitor here: replace the
+                        # registrations in place and keep looping. On failure
+                        # primary_registered stays False, so the next tick
+                        # retries.
+                        logger.warning("Hotkey health: refreshing keyboard hooks")
+                        with self._registration_lock:
+                            self._replace_registrations(reason="health monitor")
+                    else:
+                        if now - last_keyboard_refresh >= HOOK_REFRESH_INTERVAL:
+                            logger.debug("Hotkey health: refreshing keyboard hook")
+                            with self._health_monitor_lock:
+                                self._last_keyboard_refresh = now
+                            self._refresh_keyboard_hook()
+                        logger.debug(
+                            "Hotkey health: OK, registered=%s", registered_combos
+                        )
+                except Exception:
+                    logger.exception("Hotkey health monitor failed")
+        finally:
+            with self._health_monitor_lock:
+                if generation == self._health_monitor_generation:
+                    self._health_monitor_running = False
+
+    def _replace_registrations(self, reason: str = "manual") -> bool:
+        """Remove and re-add all bindings without touching the monitor.
+
+        Assumes ``_registration_lock`` is held (it is an RLock, so this is
+        also safe to call directly). The health monitor and ``_active`` flag
+        survive, so a failed attempt is retried on the next monitor tick.
+        """
+        with self._registration_lock:
+            if not self._active:
+                logger.debug(
+                    "Hotkey replacement skipped (%s): hotkeys not active", reason
+                )
                 return False
-            self._health_monitor_running = False
-            self._last_health_recover = now
-            self._last_keyboard_refresh = now
-            return True
+            callback = self._callback
+            if callback is None:
+                return False
+            try:
+                self._remove_registrations_locked()
+                # Destructive reset is acceptable here: every binding is
+                # re-added immediately below.
+                self._reset_keyboard_state()
+                time.sleep(0.5)
+                ok = self._register_locked(
+                    callback,
+                    start_monitor=False,
+                    register_session=False,
+                )
+                # Keep the "wants hotkeys" intent even if this attempt
+                # failed, so the monitor retries on its next tick.
+                self._active = True
+                now = time.monotonic()
+                with self._health_monitor_lock:
+                    self._last_health_recover = now
+                    self._last_keyboard_refresh = now
+                if ok:
+                    logger.info("Hotkey re-registration successful (%s)", reason)
+                else:
+                    logger.error("Hotkey re-registration failed (%s)", reason)
+                return ok
+            except Exception:
+                logger.exception("Hotkey re-registration failed (%s)", reason)
+                self._active = True
+                return False
 
     def _reregister(self, reason: str = "manual") -> None:
-        """Re-register hotkeys to recover from corruption."""
+        """Re-register hotkeys to recover from corruption, keeping monitor."""
         with self._registration_lock:
-            if self._callback:
-                try:
-                    self.unregister()
-                    self._reset_keyboard_state()
-                    time.sleep(0.5)
-                    if self.register(self._callback):
-                        logger.info("Hotkey re-registration successful (%s)", reason)
-                    else:
-                        logger.error("Hotkey re-registration failed (%s)", reason)
-                except Exception:
-                    logger.exception("Hotkey re-registration failed (%s)", reason)
+            if not self._active:
+                logger.debug(
+                    "Hotkey re-registration skipped (%s): hotkeys not active",
+                    reason,
+                )
+                return
+            self._replace_registrations(reason=reason)
 
     @property
     def is_registered(self) -> bool:

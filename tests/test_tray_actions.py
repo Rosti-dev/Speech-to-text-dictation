@@ -64,11 +64,11 @@ def test_unload_item_disabled_while_recording():
 
 def test_abort_item_enabled_only_while_recording():
     tray = _tray(state="listening")
-    item = _by_text(tray._build_menu(), "Abort Recording (discard, no transcription)")
+    item = _by_text(tray._build_menu(), "Abort Recording (discard)")
     assert item is not None and item.enabled is True
 
     tray._state = "idle"
-    item = _by_text(tray._build_menu(), "Abort Recording (discard, no transcription)")
+    item = _by_text(tray._build_menu(), "Abort Recording (discard)")
     assert item is not None and item.enabled is False
 
 

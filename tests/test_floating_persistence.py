@@ -1,6 +1,6 @@
 """Tests for the persistence of the floating-window visibility setting.
 
-The floating window is opened/hidden by the tray Settings submenu.
+The floating window is opened/hidden from Settings > General.
 Both transitions must round-trip through ``user_prefs.json`` so the
 choice survives a restart.
 """

@@ -255,10 +255,14 @@ def test_settings_floating_checkbox_applies_to_running_window(monkeypatch):
     assert app._running
 
 
-def test_hotkey_dialog_variables_use_own_tk_interpreter(monkeypatch):
+def test_hotkey_dialog_variables_use_own_tk_interpreter(monkeypatch, tmp_path):
     import tkinter as tk
     from tkinter import ttk
 
+    import src.main as main_module
+
+    # Isolate persisted hotkey files so the row count comes from config only.
+    monkeypatch.setattr(main_module, "PROJECT_ROOT", tmp_path)
     app = app_stub()
     app.config = SimpleNamespace(hotkey=SimpleNamespace(
         combo="ctrl+shift+y", combo2="alt_gr", combo3="ctrl+<", ptt_combo=None,
@@ -270,6 +274,7 @@ def test_hotkey_dialog_variables_use_own_tk_interpreter(monkeypatch):
     for widget in ("Frame", "Label", "Button"):
         monkeypatch.setattr(ttk, widget, MagicMock())
     app._show_hotkeys_dialog_impl()
+    # Dynamic rows: 3 toggle rows from config + 1 PTT row + status + error.
     assert len(variables.call_args_list) == 6
     assert all(call.kwargs["master"] is root for call in variables.call_args_list)
     assert app.hotkey.mock_calls == []

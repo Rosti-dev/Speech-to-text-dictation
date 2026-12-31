@@ -396,7 +396,10 @@ def test_check_host_alive_ok_keeps_loaded():
     ) as req:
         assert adapter.check_host_alive() is True
     req.assert_called_once_with(
-        "GET", "/health", timeout=api_endpoint.PROBE_TIMEOUT_SECONDS
+        "GET",
+        "/health",
+        timeout=api_endpoint.PROBE_TIMEOUT_SECONDS,
+        base_url="https://host:9000",
     )
     assert adapter._loaded is True
 
@@ -451,7 +454,8 @@ def test_load_fails_over_to_ready_fallback(monkeypatch):
     _no_sleep(monkeypatch)
 
     def route(*a, **kw):
-        if adapter._base_url.startswith("https://dead"):
+        base = kw.get("base_url") or adapter._base_url
+        if base.startswith("https://dead"):
             raise RuntimeError("API endpoint request failed: refused")
         return _health_response(model_loaded=True)
 
@@ -470,7 +474,8 @@ def test_load_prefers_ready_host_over_loading_primary(monkeypatch):
     _no_sleep(monkeypatch)
 
     def route(*a, **kw):
-        if adapter._base_url.startswith("https://slow"):
+        base = kw.get("base_url") or adapter._base_url
+        if base.startswith("https://slow"):
             return _health_response(model_loaded=False)
         return _health_response(model_loaded=True)
 
@@ -836,3 +841,330 @@ def test_api_endpoint_kwargs_fail_closed_without_pin():
     assert kwargs["pinned_cert_pem"] == ""
     assert kwargs["host_id"] == ""
     assert kwargs["token"] == ""
+
+
+# ---------------------------------------------------------------------
+# Pin diagnosis propagation and adapter fail-closed before probing
+# ---------------------------------------------------------------------
+
+
+def test_api_endpoint_kwargs_legacy_pin_reports_specific_error_and_repair_clears(
+    monkeypatch,
+):
+    import src.main as main_module
+    from src.host_pin import clear_host_pin, save_host_pin
+
+    clear_host_pin(main_module.PROJECT_ROOT)
+    (main_module.PROJECT_ROOT / ".selected_api_endpoint_token").write_text(
+        "legacy-secret-token", encoding="utf-8"
+    )
+    kwargs = _kwargs_app()._api_endpoint_kwargs()
+    assert kwargs["token"] == ""
+    assert kwargs["pinned_cert_pem"] == ""
+    assert kwargs["host_id"] == ""
+    assert "older" in kwargs["pin_error"].lower()
+    assert "legacy-secret-token" not in kwargs["pin_error"]
+
+    adapter = api_endpoint.APIEndpointAdapter()
+    request = MagicMock()
+    monkeypatch.setattr(adapter, "_request_json", request)
+    with pytest.raises(api_endpoint.APIEndpointError) as exc_info:
+        adapter.load(**kwargs)
+    assert "older" in str(exc_info.value).lower()
+    assert "re-pair" in str(exc_info.value).lower()
+    request.assert_not_called()
+
+    identity = generate_host_identity()
+    save_host_pin(
+        main_module.PROJECT_ROOT,
+        "fresh-token",
+        identity.cert_pem,
+        identity.host_id,
+    )
+    fresh = _kwargs_app()._api_endpoint_kwargs()
+    assert fresh["pin_error"] == ""
+    assert fresh["token"] == "fresh-token"
+    assert fresh["pinned_cert_pem"].strip().startswith("-----BEGIN CERTIFICATE-----")
+    assert fresh["host_id"] == identity.host_id
+
+
+def test_api_endpoint_kwargs_and_adapter_report_incomplete_pin(monkeypatch):
+    import src.main as main_module
+    from src.host_pin import clear_host_pin
+
+    clear_host_pin(main_module.PROJECT_ROOT)
+    identity = generate_host_identity()
+    (main_module.PROJECT_ROOT / ".selected_api_endpoint_token").write_text(
+        "tok-only", encoding="utf-8"
+    )
+    (main_module.PROJECT_ROOT / ".selected_api_endpoint_cert").write_text(
+        identity.cert_pem, encoding="utf-8"
+    )
+    # host_id missing -> incomplete rather than legacy/missing
+    kwargs = _kwargs_app()._api_endpoint_kwargs()
+    assert "incomplete" in kwargs["pin_error"].lower()
+    assert "host id" in kwargs["pin_error"].lower()
+    adapter = api_endpoint.APIEndpointAdapter()
+    request = MagicMock()
+    monkeypatch.setattr(adapter, "_request_json", request)
+    with pytest.raises(api_endpoint.APIEndpointError, match="incomplete"):
+        adapter.load(**kwargs)
+    request.assert_not_called()
+
+
+def test_load_with_pin_error_raises_without_probing(monkeypatch):
+    adapter = api_endpoint.APIEndpointAdapter()
+    request = MagicMock(return_value=_health_response(model_loaded=True))
+    monkeypatch.setattr(adapter, "_request_json", request)
+    with pytest.raises(
+        api_endpoint.APIEndpointError,
+        match="older VoxNote build",
+    ):
+        adapter.load(
+            url="https://host",
+            port=9000,
+            pinned_cert_pem="",
+            token="",
+            host_id="",
+            pin_error="Saved host pairing is from an older VoxNote build; Forget host and re-pair.",
+        )
+    request.assert_not_called()
+    assert adapter.is_loaded is False
+
+
+# ---------------------------------------------------------------------
+# check_host_alive: return to primary + thread-safe route publication
+# ---------------------------------------------------------------------
+
+
+def _fallback_adapter() -> api_endpoint.APIEndpointAdapter:
+    adapter = _new_adapter()
+    adapter._base_url = "https://fallback:9000"
+    adapter._primary_url = "https://primary:9000"
+    adapter._loaded = True
+    adapter._host_model_loaded = True
+    return adapter
+
+
+def test_check_host_alive_switches_back_to_ready_primary(monkeypatch):
+    adapter = _fallback_adapter()
+    seen: list[str] = []
+
+    def req(method, path, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        seen.append(base)
+        if base == "https://primary:9000":
+            return {
+                "model_loaded": True,
+                "model_ready": True,
+                "addresses": ["100.64.0.5"],
+            }
+        return {
+            "model_loaded": True,
+            "model_ready": True,
+            "addresses": ["100.64.0.9"],
+        }
+
+    monkeypatch.setattr(adapter, "_request_json", req)
+    assert adapter.check_host_alive() is True
+    assert seen == ["https://primary:9000"]
+    assert adapter._base_url == "https://primary:9000"
+    assert adapter.is_loaded is True
+    assert adapter.is_host_model_loading is False
+    assert adapter.advertised_base_urls == ["https://100.64.0.5:9000"]
+    assert adapter.advertised_addresses_present is True
+
+
+def test_check_host_alive_primary_dead_stays_on_ready_fallback(monkeypatch):
+    adapter = _fallback_adapter()
+    seen: list[str] = []
+
+    def req(method, path, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        seen.append(base)
+        if base == "https://primary:9000":
+            raise RuntimeError("API endpoint request failed: refused")
+        return {"model_loaded": True, "model_ready": True}
+
+    monkeypatch.setattr(adapter, "_request_json", req)
+    assert adapter.check_host_alive() is True
+    assert seen == ["https://primary:9000", "https://fallback:9000"]
+    assert adapter._base_url == "https://fallback:9000"
+    assert adapter.is_loaded is True
+    assert adapter.is_host_model_loading is False
+
+
+def test_check_host_alive_primary_loading_stays_on_ready_fallback(monkeypatch):
+    adapter = _fallback_adapter()
+
+    def req(method, path, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        if base == "https://primary:9000":
+            return {
+                "model_loaded": False,
+                "model_ready": False,
+                "addresses": ["100.64.0.8"],
+            }
+        return {
+            "model_loaded": True,
+            "model_ready": True,
+            "addresses": ["100.64.0.9"],
+        }
+
+    monkeypatch.setattr(adapter, "_request_json", req)
+    assert adapter.check_host_alive() is True
+    assert adapter._base_url == "https://fallback:9000"
+    assert adapter.is_loaded is True
+    assert adapter.is_host_model_loading is False
+    # Advertised routes come from the payload of the route that answered
+    # (fallback), never from the merely-loading primary probe.
+    assert adapter.advertised_base_urls == ["https://100.64.0.9:9000"]
+    assert adapter.advertised_addresses_present is True
+
+
+def test_check_host_alive_primary_cert_error_does_not_clear_loaded_on_fallback(
+    monkeypatch,
+):
+    adapter = _fallback_adapter()
+
+    def req(method, path, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        if base == "https://primary:9000":
+            raise api_endpoint.APIEndpointError(
+                "Host identity changed or certificate verification failed; "
+                "Forget host and re-pair."
+            )
+        return {"model_loaded": True, "model_ready": True}
+
+    monkeypatch.setattr(adapter, "_request_json", req)
+    assert adapter.check_host_alive() is True
+    assert adapter._base_url == "https://fallback:9000"
+    assert adapter.is_loaded is True
+    assert adapter._host_model_loaded is True
+
+
+def test_check_host_alive_primary_and_fallback_dead_marks_disconnected(
+    monkeypatch,
+):
+    adapter = _fallback_adapter()
+    monkeypatch.setattr(
+        adapter, "_request_json", MagicMock(side_effect=RuntimeError("down"))
+    )
+    assert adapter.check_host_alive() is False
+    assert adapter._base_url == "https://fallback:9000"
+    assert adapter.is_loaded is False
+    assert adapter._host_model_loaded is False
+    assert adapter._host_model_loading is False
+
+
+def test_check_host_alive_stale_epoch_probe_does_not_switch_route(monkeypatch):
+    adapter = _fallback_adapter()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def req(method, path, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        if base == "https://primary:9000":
+            entered.set()
+            assert release.wait(3.0)
+            return {"model_loaded": True, "model_ready": True}
+        return {"model_loaded": True, "model_ready": True}
+
+    monkeypatch.setattr(adapter, "_request_json", req)
+    result: dict[str, bool] = {}
+    thread = threading.Thread(
+        target=lambda: result.setdefault("alive", adapter.check_host_alive())
+    )
+    thread.start()
+    assert entered.wait(2.0)
+    # Another load/route publication invalidates the in-flight probe.
+    with adapter._route_lock:
+        adapter._route_epoch += 1
+    release.set()
+    thread.join(3.0)
+    assert not thread.is_alive()
+    assert adapter._base_url == "https://fallback:9000"
+    assert result.get("alive") is True
+
+
+def test_transcribe_keeps_pre_switch_route_open_during_concurrent_switch(
+    monkeypatch,
+):
+    adapter = _fallback_adapter()
+    adapter._token = "tok"
+    started = threading.Event()
+    release = threading.Event()
+    requested_urls: list[str] = []
+
+    def fake_urlopen(request, timeout=None, context=None):
+        requested_urls.append(request.full_url)
+        if "fallback" in request.full_url:
+            started.set()
+            assert release.wait(3.0)
+        response = MagicMock()
+        response.read.return_value = b'{"text": "ok"}'
+        response.__enter__.return_value = response
+        return response
+
+    monkeypatch.setattr(api_endpoint.urllib.request, "urlopen", fake_urlopen)
+
+    def req(method, path, **kw):
+        base = kw.get("base_url") or adapter._base_url
+        return {"model_loaded": True, "model_ready": True}
+
+    monkeypatch.setattr(adapter, "_request_json", req)
+    results: list[str] = []
+    thread = threading.Thread(
+        target=lambda: results.append(
+            adapter.transcribe(np.ones(1600, dtype=np.float32))
+        )
+    )
+    thread.start()
+    assert started.wait(2.0)
+    # Switch active route while the fallback request is still in flight.
+    assert adapter.check_host_alive() is True
+    assert adapter._base_url == "https://primary:9000"
+    release.set()
+    thread.join(3.0)
+    assert not thread.is_alive()
+    assert results == ["ok"]
+    assert requested_urls[0].startswith("https://fallback:9000/asr")
+    # Next request uses the recovered primary.
+    assert adapter.transcribe(np.ones(1600, dtype=np.float32)) == "ok"
+    assert requested_urls[1].startswith("https://primary:9000/asr")
+
+
+def test_advertised_addresses_present_tracks_latest_health_payload(monkeypatch):
+    adapter = _new_adapter()
+    monkeypatch.setattr(
+        adapter,
+        "_request_json",
+        lambda *a, **kw: _health_response(model_loaded=True),
+    )
+    adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
+    assert adapter.advertised_addresses_present is False
+    assert adapter.advertised_base_urls == []
+
+    adapter2 = _new_adapter()
+    payload = _health_response(model_loaded=True)
+    payload["addresses"] = []
+    monkeypatch.setattr(adapter2, "_request_json", lambda *a, **kw: payload)
+    adapter2.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
+    assert adapter2.advertised_addresses_present is True
+    assert adapter2.advertised_base_urls == []
+
+
+def test_failed_liveness_probe_clears_advertised_addresses_present(monkeypatch):
+    adapter = _new_adapter()
+    payload = _health_response(model_loaded=True)
+    payload["addresses"] = ["100.64.0.5"]
+    monkeypatch.setattr(adapter, "_request_json", lambda *a, **kw: payload)
+    adapter.load(url="https://host", port=9000, pinned_cert_pem=TEST_CERT_PEM)
+    assert adapter.advertised_addresses_present is True
+    monkeypatch.setattr(
+        adapter,
+        "_request_json",
+        MagicMock(side_effect=RuntimeError("host down")),
+    )
+    assert adapter.check_host_alive() is False
+    assert adapter.advertised_addresses_present is False

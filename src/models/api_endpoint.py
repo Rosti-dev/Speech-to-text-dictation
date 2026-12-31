@@ -254,6 +254,12 @@ class APIEndpointAdapter(BaseModelAdapter):
 
     def __init__(self, pinned_cert_pem: Optional[str] = None) -> None:
         self._base_url = "https://127.0.0.1:9000"
+        # Configured primary route set by load(); None means "use the
+        # current _base_url" for adapters configured directly (remote_text).
+        self._primary_url: Optional[str] = None
+        # Protects route publication (base url + flags) and snapshots.
+        self._route_lock = threading.RLock()
+        self._route_epoch = 0
         self._preview_supported = False
         self._token = ""
         self._pinned_cert_pem: Optional[str] = (
@@ -283,6 +289,11 @@ class APIEndpointAdapter(BaseModelAdapter):
         self._fallback_urls: list[str] = []
         # Base URLs learned from a host's /health ``addresses`` field.
         self._advertised_urls: list[str] = []
+        # True only when the latest successful /health payload explicitly
+        # carried an ``addresses`` list (even if empty).  Failed probes and
+        # payloads without the key leave this False so callers keep stored
+        # learned routes instead of clearing them on missing data.
+        self._advertised_addresses_present = False
 
     def _pinned_ssl_context(self) -> ssl.SSLContext:
         cert_pem = self._pinned_cert_pem
@@ -309,6 +320,12 @@ class APIEndpointAdapter(BaseModelAdapter):
         self._pinned_cert_pem = (
             str(raw_cert).strip() if raw_cert is not None else ""
         )
+        pin_error = str(kwargs.get("pin_error") or "").strip()
+        if pin_error:
+            # Shared resolver (src.host_pin.resolve_host_pin_state) reports
+            # the exact reason (legacy token-only, incomplete, corrupt,
+            # mismatch, unreadable) instead of a generic missing-pin text.
+            raise APIEndpointError(pin_error)
         if not self._pinned_cert_pem:
             raise APIEndpointError(MISSING_PIN_MESSAGE)
         # Fail closed on an invalid pin before probing anything.
@@ -320,9 +337,13 @@ class APIEndpointAdapter(BaseModelAdapter):
         url = str(kwargs.get("url") or "https://127.0.0.1")
         port = int(kwargs.get("port") or 9000)
         try:
-            self._base_url = _normalize_base_url(url, port)
+            normalized_primary = _normalize_base_url(url, port)
         except HostPinError as exc:
             raise APIEndpointError(str(exc)) from exc
+        with self._route_lock:
+            self._base_url = normalized_primary
+            self._primary_url = normalized_primary
+            self._route_epoch += 1
         self._token = str(kwargs.get("token") or "").strip()
         self._timeout = float(kwargs.get("timeout_seconds") or 120.0)
         self._output_destination = str(
@@ -355,10 +376,12 @@ class APIEndpointAdapter(BaseModelAdapter):
 
         # Reset the host-status probes; previously-true values must
         # not leak across load() calls (e.g. model switch).
-        self._host_model_loaded = False
-        self._host_model_loading = False
-        self._advertised_urls = []
-        self._remote_output_allowed = False
+        with self._route_lock:
+            self._host_model_loaded = False
+            self._host_model_loading = False
+            self._advertised_urls = []
+            self._advertised_addresses_present = False
+            self._remote_output_allowed = False
 
         # Deterministic failover scan: try the entered primary first,
         # then user alternates, then learned (Tailscale-only) routes.
@@ -375,28 +398,41 @@ class APIEndpointAdapter(BaseModelAdapter):
         loading_candidates: list[str] = []
 
         def _probe(candidate: str) -> bool:
-            """Probe one candidate. True = ready, False = still loading."""
-            self._base_url = candidate
+            """Probe one candidate. True = ready, False = still loading.
+
+            The candidate is addressed explicitly (``base_url=``); shared
+            route state (``_base_url``/flags) is only published once a
+            winner is chosen, so a probe can never redirect an in-flight
+            transcribe request.
+            """
+            with self._route_lock:
+                self._advertised_addresses_present = False
             logger.info("Probing API endpoint: %s", candidate)
-            payload = self._probe_health(PROBE_TIMEOUT_SECONDS)
+            payload = self._probe_health(
+                PROBE_TIMEOUT_SECONDS, base_url=candidate
+            )
             self._learn_advertised_addresses(payload, port)
-            if isinstance(payload, dict):
-                self._remote_output_allowed = bool(
-                    payload.get("remote_output_allowed")
-                )
             if not isinstance(payload, dict):
                 raise RuntimeError("invalid /health response")
             host_model_loaded = bool(payload.get("model_loaded")) and bool(
                 payload.get("model_ready", True)
             )
             if host_model_loaded:
-                self._preview_supported = payload.get("preview_supported") is True
-                self._host_model_loaded = True
-                self._host_model_loading = False
-                self._loaded = True
+                with self._route_lock:
+                    self._base_url = candidate
+                    self._route_epoch += 1
+                    self._preview_supported = (
+                        payload.get("preview_supported") is True
+                    )
+                    self._host_model_loaded = True
+                    self._host_model_loading = False
+                    self._loaded = True
+                    self._remote_output_allowed = bool(
+                        payload.get("remote_output_allowed")
+                    )
                 logger.info(
                     "API endpoint model ready at %s (host model loaded)",
-                    self._base_url,
+                    candidate,
                 )
                 return True
             # Host is reachable but its model is still loading.
@@ -415,7 +451,7 @@ class APIEndpointAdapter(BaseModelAdapter):
             logger.info(
                 "Host %s reachable but its model is still loading; "
                 "main.py will retry every 15s",
-                self._base_url,
+                candidate,
             )
             return False
 
@@ -429,7 +465,9 @@ class APIEndpointAdapter(BaseModelAdapter):
             except APIEndpointError:
                 # Missing/invalid pin or changed host identity: fail
                 # closed immediately, never retry or fall back.
-                self._base_url = primary_url
+                with self._route_lock:
+                    self._base_url = primary_url
+                    self._route_epoch += 1
                 raise
             except Exception as exc:
                 last_exc = exc
@@ -445,7 +483,9 @@ class APIEndpointAdapter(BaseModelAdapter):
                     if candidate not in still_loading:
                         still_loading.append(candidate)
                 except APIEndpointError:
-                    self._base_url = primary_url
+                    with self._route_lock:
+                        self._base_url = primary_url
+                        self._route_epoch += 1
                     raise
                 except Exception as exc:
                     last_exc = exc
@@ -454,10 +494,12 @@ class APIEndpointAdapter(BaseModelAdapter):
                 # Surface the amber waiting state (not an error) and let
                 # main.py's 15s retry cycle drive recovery.
                 chosen = still_loading[0]
-                self._base_url = chosen
-                self._host_model_loading = True
-                self._host_model_loaded = False
-                self._loaded = False
+                with self._route_lock:
+                    self._base_url = chosen
+                    self._route_epoch += 1
+                    self._host_model_loading = True
+                    self._host_model_loaded = False
+                    self._loaded = False
                 raise RuntimeError(
                     f"Host {chosen} reachable but its model "
                     f"is still loading; will retry"
@@ -470,17 +512,21 @@ class APIEndpointAdapter(BaseModelAdapter):
             try:
                 ready = _probe(primary_url)
             except APIEndpointError:
-                self._base_url = primary_url
+                with self._route_lock:
+                    self._base_url = primary_url
+                    self._route_epoch += 1
                 raise
             except Exception as exc:
                 last_exc = exc
                 continue
             if ready:
                 return
-            self._base_url = primary_url
-            self._host_model_loading = True
-            self._host_model_loaded = False
-            self._loaded = False
+            with self._route_lock:
+                self._base_url = primary_url
+                self._route_epoch += 1
+                self._host_model_loading = True
+                self._host_model_loaded = False
+                self._loaded = False
             raise RuntimeError(
                 f"Host {primary_url} reachable but its model "
                 f"is still loading; will retry"
@@ -496,10 +542,12 @@ class APIEndpointAdapter(BaseModelAdapter):
         # ``loading`` state or the slow ``client_connecting`` pulse for
         # this case; logging it as WARNING would flip the tray red via
         # the _ErrorHighlightHandler, contradicting the calm state.
-        self._base_url = primary_url
-        self._host_model_loading = False
-        self._host_model_loaded = False
-        self._loaded = False
+        with self._route_lock:
+            self._base_url = primary_url
+            self._route_epoch += 1
+            self._host_model_loading = False
+            self._host_model_loaded = False
+            self._loaded = False
         logger.info(
             "API endpoint %s not reachable after probing %s",
             primary_url,
@@ -526,31 +574,47 @@ class APIEndpointAdapter(BaseModelAdapter):
         whether it is a user alternate or a learned route). Never raises;
         a missing/odd field just yields nothing.
         """
+        learned: list[str] = []
+        present = False
         try:
-            if not isinstance(payload, dict):
-                return
-            learned: list[str] = []
-            for ip in payload.get("addresses") or []:
-                if not isinstance(ip, str) or not ip.strip():
-                    continue
-                try:
-                    url = _normalize_base_url(ip.strip(), port)
-                except HostPinError:
-                    # Never learn a non-HTTPS route from /health.
-                    continue
-                host = _url_host(url)
-                if not _is_tailscale_ip(host):
-                    continue
-                if url not in learned:
-                    learned.append(url)
-            self._advertised_urls = learned
+            if isinstance(payload, dict):
+                raw_addresses = payload.get("addresses")
+                present = isinstance(raw_addresses, list)
+                entries = raw_addresses if present else []
+                for ip in entries:
+                    if not isinstance(ip, str) or not ip.strip():
+                        continue
+                    try:
+                        url = _normalize_base_url(ip.strip(), port)
+                    except HostPinError:
+                        # Never learn a non-HTTPS route from /health.
+                        continue
+                    host = _url_host(url)
+                    if not _is_tailscale_ip(host):
+                        continue
+                    if url not in learned:
+                        learned.append(url)
         except Exception:
-            logger.debug("Failed to learn advertised addresses", exc_info=True)
+            logger.debug(
+                "Failed to learn advertised addresses", exc_info=True
+            )
+            learned = []
+            present = False
+        with self._route_lock:
+            self._advertised_urls = learned
+            self._advertised_addresses_present = present
 
     @property
     def advertised_base_urls(self) -> list[str]:
         """Base URLs learned from the host's latest /health response."""
-        return list(self._advertised_urls)
+        with self._route_lock:
+            return list(self._advertised_urls)
+
+    @property
+    def advertised_addresses_present(self) -> bool:
+        """True if latest successful /health explicitly had ``addresses``."""
+        with self._route_lock:
+            return bool(self._advertised_addresses_present)
 
     @property
     def remote_output_allowed(self) -> bool:
@@ -596,6 +660,103 @@ class APIEndpointAdapter(BaseModelAdapter):
         duration = len(audio) / float(self._sample_rate)
         return asr_budget.client_timeout_seconds(duration, self._timeout)
 
+    def _route_state_snapshot(self) -> tuple[str, str, int]:
+        with self._route_lock:
+            primary = self._primary_url or self._base_url
+            return self._base_url, primary, self._route_epoch
+
+    def _route_matches_locked(self, epoch: int, primary_url: str) -> bool:
+        return self._route_epoch == epoch and (
+            self._primary_url or self._base_url
+        ) == primary_url
+
+    def _probe_for_liveness(self, url: str) -> Any:
+        # A failed probe must not leave a stale "addresses present" flag.
+        with self._route_lock:
+            self._advertised_addresses_present = False
+        return self._probe_health(PROBE_TIMEOUT_SECONDS, base_url=url)
+
+    @staticmethod
+    def _payload_ready(payload: Any) -> bool:
+        return (
+            isinstance(payload, dict)
+            and bool(payload.get("model_loaded"))
+            and bool(payload.get("model_ready", True))
+        )
+
+    def _current_loaded(self) -> bool:
+        with self._route_lock:
+            return bool(self._loaded)
+
+    def _publish_liveness_ready(
+        self,
+        *,
+        epoch: int,
+        primary_url: str,
+        switch_base_url: Optional[str],
+        payload: Any,
+        port: int,
+    ) -> bool:
+        with self._route_lock:
+            if not self._route_matches_locked(epoch, primary_url):
+                return False
+            if (
+                switch_base_url is not None
+                and switch_base_url != self._base_url
+            ):
+                old_base = self._base_url
+                self._base_url = switch_base_url
+                self._route_epoch += 1
+                if switch_base_url == primary_url:
+                    logger.info(
+                        "Primary API endpoint %s is reachable again; "
+                        "switching back from %s",
+                        switch_base_url,
+                        old_base,
+                    )
+            self._loaded = True
+            self._host_model_loaded = True
+            self._host_model_loading = False
+            self._remote_output_allowed = (
+                bool(payload.get("remote_output_allowed"))
+                if isinstance(payload, dict)
+                else False
+            )
+            if isinstance(payload, dict):
+                self._preview_supported = (
+                    payload.get("preview_supported") is True
+                )
+            self._learn_advertised_addresses(payload, port)
+            return True
+
+    def _publish_liveness_waiting(
+        self, *, epoch: int, primary_url: str, payload: Any, port: int
+    ) -> bool:
+        with self._route_lock:
+            if not self._route_matches_locked(epoch, primary_url):
+                return False
+            self._loaded = False
+            self._host_model_loaded = False
+            self._host_model_loading = isinstance(payload, dict)
+            self._remote_output_allowed = (
+                bool(payload.get("remote_output_allowed"))
+                if isinstance(payload, dict)
+                else False
+            )
+            self._learn_advertised_addresses(payload, port)
+            return True
+
+    def _publish_liveness_disconnected(
+        self, *, epoch: int, primary_url: str
+    ) -> bool:
+        with self._route_lock:
+            if not self._route_matches_locked(epoch, primary_url):
+                return False
+            self._loaded = False
+            self._host_model_loaded = False
+            self._host_model_loading = False
+            return True
+
     def check_host_alive(self) -> bool:
         """Cheap liveness probe for an already-loaded adapter.
 
@@ -606,42 +767,101 @@ class APIEndpointAdapter(BaseModelAdapter):
         ~30s while idle: a failed probe flips ``_loaded`` off so the
         next recording takes the connecting/retry path instead of
         hanging, and the tray shows the disconnected state.
+
+        When the active route is a fallback (persisted primary differs),
+        the configured primary is probed first at an explicit URL so a
+        recovered LAN route wins again.  Failure/loading/cert errors on
+        the primary never clear ``_loaded`` while the fallback answers.
+        Stale in-flight probes (route epoch/primary changed) never
+        publish state.
         """
-        try:
-            payload = self._probe_health(PROBE_TIMEOUT_SECONDS)
-        except Exception:
-            self._loaded = False
-            self._host_model_loaded = False
-            self._host_model_loading = False
-            return False
-        self._learn_advertised_addresses(payload, self._current_port())
-        if isinstance(payload, dict):
-            self._remote_output_allowed = bool(
-                payload.get("remote_output_allowed")
+        active_url, primary_url, epoch = self._route_state_snapshot()
+        if active_url != primary_url:
+            primary_payload: Any = None
+            try:
+                primary_payload = self._probe_for_liveness(primary_url)
+            except Exception:
+                primary_payload = None
+            if self._payload_ready(primary_payload):
+                if self._publish_liveness_ready(
+                    epoch=epoch,
+                    primary_url=primary_url,
+                    switch_base_url=primary_url,
+                    payload=primary_payload,
+                    port=self._port_from_url(primary_url),
+                ):
+                    return True
+                return self._current_loaded()
+            # Primary failed, is loading, or hit a cert/pin error: keep
+            # the fallback untouched and probe the active route.
+            try:
+                fallback_payload = self._probe_for_liveness(active_url)
+            except Exception:
+                self._publish_liveness_disconnected(
+                    epoch=epoch, primary_url=primary_url
+                )
+                return False
+            if self._payload_ready(fallback_payload):
+                if self._publish_liveness_ready(
+                    epoch=epoch,
+                    primary_url=primary_url,
+                    switch_base_url=None,
+                    payload=fallback_payload,
+                    port=self._port_from_url(active_url),
+                ):
+                    return True
+                return self._current_loaded()
+            self._publish_liveness_waiting(
+                epoch=epoch,
+                primary_url=primary_url,
+                payload=fallback_payload,
+                port=self._port_from_url(active_url),
             )
-        else:
-            self._remote_output_allowed = False
-        if isinstance(payload, dict) and payload.get("model_loaded") and payload.get("model_ready", True):
-            self._loaded = True
-            self._host_model_loaded = True
-            self._host_model_loading = False
-            return True
+            return False
+        # Active route is the primary: existing liveness behavior.
+        try:
+            payload = self._probe_for_liveness(active_url)
+        except Exception:
+            self._publish_liveness_disconnected(
+                epoch=epoch, primary_url=primary_url
+            )
+            return False
+        if self._payload_ready(payload):
+            if self._publish_liveness_ready(
+                epoch=epoch,
+                primary_url=primary_url,
+                switch_base_url=None,
+                payload=payload,
+                port=self._port_from_url(active_url),
+            ):
+                return True
+            return self._current_loaded()
         # Host reachable but its model is (no longer) ready.
-        self._loaded = False
-        self._host_model_loaded = False
-        self._host_model_loading = isinstance(payload, dict)
+        self._publish_liveness_waiting(
+            epoch=epoch,
+            primary_url=primary_url,
+            payload=payload,
+            port=self._port_from_url(active_url),
+        )
         return False
 
-    def _current_port(self) -> int:
-        """Port of the currently probed base URL (for learned URLs)."""
+    @staticmethod
+    def _port_from_url(url: str) -> int:
+        """Port of a base URL (for learned URLs)."""
         try:
-            after_scheme = self._base_url.split("://", 1)[1]
+            after_scheme = str(url).split("://", 1)[1]
             host_part = after_scheme.split("/", 1)[0]
             if ":" in host_part:
                 return int(host_part.rsplit(":", 1)[1])
         except (ValueError, IndexError):
             pass
         return 9000
+
+    def _current_port(self) -> int:
+        """Port of the currently probed base URL (for learned URLs)."""
+        with self._route_lock:
+            base = self._base_url
+        return self._port_from_url(base)
 
     def warmup(self) -> None:
         """Readiness is owned by the host; never POST synthetic audio."""
@@ -651,14 +871,18 @@ class APIEndpointAdapter(BaseModelAdapter):
         *, text_filters: bool = False,
         preview: bool = False,
     ) -> str:
-        if not self._loaded:
-            if self._host_model_loading:
+        with self._route_lock:
+            loaded = self._loaded
+            host_loading = self._host_model_loading
+            base_url = self._base_url
+        if not loaded:
+            if host_loading:
                 raise RuntimeError(
-                    f"Host {self._base_url} is reachable but its model "
+                    f"Host {base_url} is reachable but its model "
                     f"is still loading. Please wait and try again."
                 )
             raise RuntimeError(
-                f"API endpoint not reachable: {self._base_url}. "
+                f"API endpoint not reachable: {base_url}. "
                 "Main loop will retry."
             )
         if len(audio) == 0:
@@ -696,22 +920,27 @@ class APIEndpointAdapter(BaseModelAdapter):
         return str(payload).strip()
 
     def unload(self) -> None:
-        self._loaded = False
-        self._host_model_loaded = False
-        self._host_model_loading = False
-        self._remote_output_allowed = False
+        with self._route_lock:
+            self._loaded = False
+            self._host_model_loaded = False
+            self._host_model_loading = False
+            self._remote_output_allowed = False
+            self._advertised_addresses_present = False
 
     @property
     def name(self) -> str:
-        return self._base_url
+        with self._route_lock:
+            return self._base_url
 
     @property
     def is_loaded(self) -> bool:
-        return self._loaded
+        with self._route_lock:
+            return self._loaded
 
     @property
     def supports_preview(self) -> bool:
-        return self._preview_supported
+        with self._route_lock:
+            return self._preview_supported
 
     @property
     def device(self) -> str:
@@ -724,13 +953,22 @@ class APIEndpointAdapter(BaseModelAdapter):
         data: Optional[bytes] = None,
         headers: Optional[dict[str, str]] = None,
         timeout: Optional[float] = None,
+        base_url: Optional[str] = None,
     ) -> bytes:
+        # Snapshot route + token once at request start: a concurrent
+        # check_host_alive switch must never split one request across
+        # two hosts.
+        with self._route_lock:
+            request_base = (
+                base_url if base_url is not None else self._base_url
+            )
+            token = self._token
         context = self._pinned_ssl_context()
         req_headers = dict(headers or {})
-        if self._token:
-            req_headers["Authorization"] = f"Bearer {self._token}"
+        if token:
+            req_headers["Authorization"] = f"Bearer {token}"
         request = urllib.request.Request(
-            f"{self._base_url}{path}",
+            f"{request_base}{path}",
             data=data,
             headers=req_headers,
             method=method,
@@ -760,7 +998,11 @@ class APIEndpointAdapter(BaseModelAdapter):
         except ssl.SSLError as exc:
             raise APIEndpointError(CHANGED_PIN_MESSAGE) from exc
 
-    def _probe_health(self, timeout: float = PROBE_TIMEOUT_SECONDS) -> Any:
+    def _probe_health(
+        self,
+        timeout: float = PROBE_TIMEOUT_SECONDS,
+        base_url: Optional[str] = None,
+    ) -> Any:
         """GET /health with a hard wall-clock deadline.
 
         ``urllib``'s timeout covers connect/read but not DNS resolution.
@@ -768,6 +1010,11 @@ class APIEndpointAdapter(BaseModelAdapter):
         indefinitely, leaving the client stuck on "waiting host". Run the
         probe in a daemon thread and abandon it after ``timeout + 1``s.
         """
+        if base_url is None:
+            with self._route_lock:
+                request_base = self._base_url
+        else:
+            request_base = base_url
         results: "queue.Queue[tuple[bool, Any]]" = queue.Queue(maxsize=1)
 
         def _work() -> None:
@@ -776,7 +1023,10 @@ class APIEndpointAdapter(BaseModelAdapter):
                     (
                         True,
                         self._request_json(
-                            "GET", "/health", timeout=timeout
+                            "GET",
+                            "/health",
+                            timeout=timeout,
+                            base_url=request_base,
                         ),
                     )
                 )
@@ -795,7 +1045,7 @@ class APIEndpointAdapter(BaseModelAdapter):
             ok, value = results.get(timeout=timeout + 1.0)
         except queue.Empty:
             raise TimeoutError(
-                f"/health probe to {self._base_url} timed out after "
+                f"/health probe to {request_base} timed out after "
                 f"{timeout + 1.0:.1f}s"
             ) from None
         if not ok:
@@ -809,6 +1059,7 @@ class APIEndpointAdapter(BaseModelAdapter):
         data: Optional[bytes] = None,
         headers: Optional[dict[str, str]] = None,
         timeout: Optional[float] = None,
+        base_url: Optional[str] = None,
     ) -> Any:
         """Wrapper around ``_request`` that JSON-decodes the response.
 
@@ -816,7 +1067,19 @@ class APIEndpointAdapter(BaseModelAdapter):
         callers can distinguish "host unreachable" from "host returned
         a non-JSON body" (e.g. an HTML proxy error page).
         """
-        raw = self._request(method, path, data=data, headers=headers, timeout=timeout)
+        if base_url is None:
+            with self._route_lock:
+                request_base = self._base_url
+        else:
+            request_base = base_url
+        raw = self._request(
+            method,
+            path,
+            data=data,
+            headers=headers,
+            timeout=timeout,
+            base_url=request_base,
+        )
         try:
             return json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
