@@ -72,6 +72,8 @@ only the informational parts could port if the app ever reports its version:
   share-extension / URL-scheme flow in ios/README.md).
 - The "keep keyboard open while dictating" behaviour (Android IME
   `requestShowSelf` trick; no iOS equivalent).
+- Android Auto drive dictation ("Dictate to Notes" media item; CarPlay has
+  its own templates and no dictation category).
 
 ## When iOS development resumes
 

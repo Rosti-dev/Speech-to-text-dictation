@@ -204,4 +204,14 @@
     <string name="transcript_notif_channel">Відновлені транскрипції</string>
     <string name="transcript_notif_title">Диктування готове</string>
     <string name="transcript_notif_text">Збережено в історію: %1$s</string>
+    <string name="ime_editor_changed_history">Поле введення змінено - транскрипцію збережено в історію</string>
+    <string name="ime_recovered_history">Відновлений запис збережено в історію</string>
+    <string name="drive_item_dictate">Диктувати в нотатки</string>
+    <string name="drive_title_recording">Запис...</string>
+    <string name="drive_title_uploading">Транскрибування...</string>
+    <string name="drive_title_saved">Збережено в нотатки: %1$s</string>
+    <string name="drive_title_nospeech">Мову не розпізнано</string>
+    <string name="drive_title_pending">Хост недоступний - буде повтор</string>
+    <string name="drive_title_busy">VoxNote записує</string>
+    <string name="drive_title_failed">Диктування не вдалося: %1$s</string>
 </resources>

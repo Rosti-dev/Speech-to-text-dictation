@@ -147,6 +147,16 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- Android Auto media browser surface: "Dictate to Notes" while driving. -->
+        <service
+            android:name=".media.VoxNoteMediaService"
+            android:exported="true"
+            android:label="VoxNote">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
         <!-- Records the update notice after VoxNote replaces itself. -->
         <receiver
             android:name=".update.UpdatePackageReplacedReceiver"

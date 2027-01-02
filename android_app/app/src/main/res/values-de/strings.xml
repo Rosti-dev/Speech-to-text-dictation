@@ -204,4 +204,14 @@
     <string name="transcript_notif_channel">Wiederhergestellte Transkripte</string>
     <string name="transcript_notif_title">Diktat bereit</string>
     <string name="transcript_notif_text">Im Verlauf gespeichert: %1$s</string>
+    <string name="ime_editor_changed_history">Eingabefeld gewechselt - Transkript im Verlauf gespeichert</string>
+    <string name="ime_recovered_history">Wiederhergestellte Aufnahme im Verlauf gespeichert</string>
+    <string name="drive_item_dictate">Notiz diktieren</string>
+    <string name="drive_title_recording">Aufnahme läuft...</string>
+    <string name="drive_title_uploading">Wird transkribiert...</string>
+    <string name="drive_title_saved">In Notizen gespeichert: %1$s</string>
+    <string name="drive_title_nospeech">Keine Sprache erkannt</string>
+    <string name="drive_title_pending">Host nicht erreichbar - wird wiederholt</string>
+    <string name="drive_title_busy">VoxNote nimmt auf</string>
+    <string name="drive_title_failed">Diktat fehlgeschlagen: %1$s</string>
 </resources>

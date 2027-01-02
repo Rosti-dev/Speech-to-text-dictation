@@ -86,6 +86,8 @@ class RecordingService : Service() {
          * out from under a running meeting.
          */
         const val CALLER_MEETING = "meeting"
+        /** Hands-free drive dictation started from the Android Auto media surface. */
+        const val CALLER_DRIVE = "drive"
 
         /** Optional notification title/text so a meeting reads differently. */
         const val EXTRA_TITLE = "com.srs.android.extra.TITLE"

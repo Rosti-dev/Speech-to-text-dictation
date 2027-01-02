@@ -9,6 +9,33 @@ iOS is intentionally not rebuilt for every Android change (see
 `ios/PORT_BACKLOG.md`): Android is the reference implementation and the iOS
 source catches up separately.
 
+## 12 (2027-01-02)
+
+- **"Editor changed" false positive fixed**: keyboard delivery no longer
+  compares the `InputConnection` object. Apps that restart input (Compose,
+  WebView, React Native and others) hand the IME a new connection object for
+  the same field, which made the old identity check drop the transcript into
+  History with "Editor changed - transcript saved to History". A new editor
+  epoch (package + field id, bumped only on a real field/app change,
+  `onFinishInput`, or a non-restarting `onStartInput`) now decides;
+  same-field restarts still insert, and delivery and recovered-text
+  insertion always commit through the live `currentInputConnection`. The
+  blocked-delivery status is localized and a debug log line records the
+  epochs when a delivery is really blocked.
+- **Android Auto (drive dictation)**: VoxNote registers an Android Auto
+  media-browser service (`VoxNoteMediaService`) with one playable item,
+  "Dictate to Notes", and a media session. Choose it in Android Auto's media
+  sources (Android Auto developer setting "Unknown sources") to start
+  recording; choose it again or press pause/stop to stop and transcribe. The
+  transcript is saved as a note and never typed into a field; the car screen
+  shows "Recording...", "Transcribing...", then "Saved to Notes: ..." (or
+  "Host unreachable - will retry", which the pending queue retries in the
+  background). Drive dictation takes the microphone foreground anchor like
+  the other capture paths and refuses to start while another recording or
+  call is active.
+- Docs: README Android Auto section; iOS backlog marks drive dictation as
+  Android-only.
+
 ## 11 (2026-12-31)
 
 - **Automatic recovery of parked dictations**: a recording that could not be

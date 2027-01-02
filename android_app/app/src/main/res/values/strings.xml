@@ -204,4 +204,14 @@
     <string name="transcript_notif_channel">Recovered transcripts</string>
     <string name="transcript_notif_title">Dictation ready</string>
     <string name="transcript_notif_text">Saved to History: %1$s</string>
+    <string name="ime_editor_changed_history">Editor changed - transcript saved to History</string>
+    <string name="ime_recovered_history">Recovered recording saved to History</string>
+    <string name="drive_item_dictate">Dictate to Notes</string>
+    <string name="drive_title_recording">Recording...</string>
+    <string name="drive_title_uploading">Transcribing...</string>
+    <string name="drive_title_saved">Saved to Notes: %1$s</string>
+    <string name="drive_title_nospeech">No speech detected</string>
+    <string name="drive_title_pending">Host unreachable - will retry</string>
+    <string name="drive_title_busy">VoxNote is recording</string>
+    <string name="drive_title_failed">Dictation failed: %1$s</string>
 </resources>

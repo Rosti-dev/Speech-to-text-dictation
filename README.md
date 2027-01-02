@@ -30,6 +30,8 @@ A native Android client for the same self-hosted host lives in `android_app/`. I
 
 **Download and install:** get the latest signed APK from the [Releases page](https://github.com/Rosti-dev/Speech-to-text-dictation/releases) (the `VoxNote-1.0-vc<N>.apk` asset of the rolling `v1.0` release, for example `VoxNote-1.0-vc10.apk`), copy it to the phone and open it from the phone's file manager. Allow "Install unknown apps" for that file manager if Android asks. The APK is sideloaded and not distributed through Google Play. Settings > Updates in the app checks the same release and can install newer builds for you (a notification tells you when an update is downloaded and ready).
 
+**Android Auto (dictate to Notes while driving):** VoxNote appears in Android Auto as a media source with one item, "Dictate to Notes". One-time setup: in the Android Auto phone app open Settings, tap **Version** repeatedly until developer mode is on, open the three-dot menu, **Developer settings**, and enable **Unknown sources**. Then in Android Auto open the media sources list, choose VoxNote and select "Dictate to Notes" to start recording; select it again (or press pause/stop) to stop. VoxNote transcribes through your host and saves a note; the car screen shows "Recording...", "Transcribing...", then "Saved to Notes: ...". Android 14+ can refuse a microphone foreground start from the background depending on the phone; if the car shows "Dictation failed", open VoxNote on the phone and try again. Android Auto does not allow custom dictation apps to draw their own car screens, so this media item is the supported surface.
+
 Quick start:
 
 1. On the host PC, start the desktop app and turn on pairing mode: use the tray **Pairing Mode** submenu (5 / 15 / 60 minutes, or until turned off) or open **Pair New Device...**. Both open the same **Pairing Mode** window (titled `Pairing Mode - VoxNote`), turn Host API Server on automatically, and show the endpoint rows and live requests; a tray preset enables pairing mode for that duration while **Pair New Device...** enables it for 15 minutes if it was off. Show the `https://...` host address, then compare the matching code on both screens, tap **Codes match** on the phone, and click **Allow** on the host. See [Host PC setup](#host-pc-setup).
@@ -307,13 +309,17 @@ UI pump, does not reset between retry attempts, and does not replace live
 Listening or selectable transcript text. Display-only previews do not overwrite
 the last real request's timing.
 
-**Hotkeys:** tray → **Hotkeys…** displays the current bindings. Use **Capture**,
-press the new combination, then **OK**. Toggle rows are dynamic: **Add Hotkey**
-adds more toggle bindings (up to 12) and optional rows have **Remove**; the first
-toggle is required. Push-to-Talk is the separate hold/release row. Bindings are
-saved to `.selected_hotkeys` (legacy `.selected_hotkey1/2/3` and
-`.selected_hotkey_ptt` files migrate once and are then deleted); clearing a row
-is saved even when the config default would have filled it. A binding requires
+**Hotkeys:** tray → **Hotkeys…** displays the current bindings. Every row has a
+type selector (**Toggle recording** or **Push-to-Talk hold**), plus **Capture**
+(press the new combination), **Clear** and **Remove**; then press **OK**.
+**Add Hotkey** appends a new row (default type Toggle); multiple Push-to-Talk
+rows are supported, any row can be removed while at least one binding remains,
+and at least one binding is required overall (up to 16 bindings total). Bindings
+are saved to `.selected_hotkeys` using schema version 2
+(`{"version": 2, "bindings": [{"combo": "ctrl+alt+f9", "type": "toggle"}, {"combo": "ctrl+space", "type": "ptt"}]}`);
+existing version 1 files and legacy `.selected_hotkey1/2/3` and
+`.selected_hotkey_ptt` files migrate once and are then deleted, and clearing a
+row is saved even when the config default would have filled it. A binding requires
 its **exact** modifiers: `Ctrl+Shift+Alt+Y` no longer fires a `Ctrl+Shift+Y`
 binding (and `Ctrl+Shift+Alt+X` does not fire `Ctrl+Shift+X`), so
 extra-modifier combinations stay free for other apps. Capture records the

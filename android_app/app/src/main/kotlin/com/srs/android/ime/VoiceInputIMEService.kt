@@ -150,17 +150,26 @@ class VoiceInputIMEService : InputMethodService() {
      * back (rotation), in which case the capture simply continues.
      */
     private var finishFinalize: Runnable? = null
-    private var deliveryConnection: InputConnection? = null
+
+    /**
+     * Real editor identity. An InputConnection object is not a stable
+     * identity: apps calling restartInput (Compose, WebView, RN) get a new
+     * connection object for the SAME field. Delivery and recovery therefore
+     * compare this epoch, and always commit through the live
+     * currentInputConnection.
+     */
+    private val editorEpoch = EditorEpochTracker()
+    private var deliveryEditorEpoch: Long = -1L
     private var deliverySessionId: String? = null
 
     /**
      * Where a parked keyboard dictation may be re-inserted once the host is
-     * reachable again: only the same field (connection), the same session,
-     * while the input view is still visible and within the short window.
+     * reachable again: only the same editor (epoch), the same session, while
+     * the input view is still visible and within the short window.
      */
     private data class RecoveryTarget(
         val requestId: String,
-        val connection: InputConnection,
+        val editorEpoch: Long,
         val armedAtMs: Long,
     )
     private var recoveryTarget: RecoveryTarget? = null
@@ -288,8 +297,17 @@ class VoiceInputIMEService : InputMethodService() {
                         if (!ev.partial) statusText?.text = getString(R.string.ime_saved_to_notes)
                         return@withContext
                     }
-                    if (!toHost && deliveryConnection !== currentInputConnection) {
-                        statusText?.text = "Editor changed - transcript saved to History"
+                    if (!toHost && (currentInputConnection == null ||
+                            editorEpoch.epoch != deliveryEditorEpoch)
+                    ) {
+                        statusText?.text = getString(R.string.ime_editor_changed_history)
+                        app.debugLog.log(
+                            DebugLog.Tag.COPY,
+                            "IME delivery blocked",
+                            "reason=editor_changed delivery_epoch=$deliveryEditorEpoch " +
+                                "editor_epoch=${editorEpoch.epoch} package=${editorEpoch.packageName} " +
+                                "field=${editorEpoch.fieldId}",
+                        )
                         return@withContext
                     }
                     if (!toHost && ev.text.isNotBlank()) {
@@ -311,13 +329,13 @@ class VoiceInputIMEService : InputMethodService() {
                 // field it came from so recovery can re-insert into the same
                 // editor while the keyboard is still visible.
                 withContext(Dispatchers.Main) {
-                    val connection = deliveryConnection
                     if (ev.sessionId == deliverySessionId && ev.retryable &&
                         ev.destination == "phone" &&
-                        connection != null && connection === currentInputConnection
+                        currentInputConnection != null &&
+                        deliveryEditorEpoch == editorEpoch.epoch
                     ) {
                         recoveryTarget = RecoveryTarget(
-                            ev.sessionId, connection, SystemClock.elapsedRealtime()
+                            ev.sessionId, deliveryEditorEpoch, SystemClock.elapsedRealtime()
                         )
                     }
                 }
@@ -338,9 +356,10 @@ class VoiceInputIMEService : InputMethodService() {
                         SystemClock.elapsedRealtime() - target.armedAtMs <= RECOVERY_INSERT_WINDOW_MS
                     if (target != null && ev.sessionId != null && target.requestId == ev.sessionId &&
                         ev.destination == "phone" && ev.text.isNotBlank() && inputViewVisible &&
-                        target.connection === currentInputConnection && withinWindow && idleBetweenCaptures
+                        editorEpoch.epoch == target.editorEpoch && currentInputConnection != null &&
+                        withinWindow && idleBetweenCaptures
                     ) {
-                        val chunks = commitRecoveredText(target.connection, ev.text)
+                        val chunks = commitRecoveredText(target.editorEpoch, ev.text)
                         if (chunks > 0) {
                             recoveryTarget = null
                             sessionAccum = ev.text
@@ -355,8 +374,8 @@ class VoiceInputIMEService : InputMethodService() {
                             return@withContext
                         }
                     }
-                    // Not inserted: clear the target once its field is gone.
-                    if (recoveryTarget != null && recoveryTarget?.connection !== currentInputConnection) {
+                    // Not inserted: clear the target once its editor is gone.
+                    if (recoveryTarget != null && recoveryTarget?.editorEpoch != editorEpoch.epoch) {
                         recoveryTarget = null
                     }
                     // Never auto-type old audio into a potentially unrelated field.
@@ -366,7 +385,7 @@ class VoiceInputIMEService : InputMethodService() {
                         statusText?.text = when {
                             ev.text.isBlank() -> "No speech detected in saved recording"
                             ev.destination == "host" -> "Sent a saved recording to PC"
-                            else -> "Recovered recording saved to History"
+                            else -> getString(R.string.ime_recovered_history)
                         }
                     }
                     // Make the completion visible even when the keyboard is
@@ -1089,44 +1108,50 @@ class VoiceInputIMEService : InputMethodService() {
      */
     private suspend fun commitTranscribed(text: String, sessionId: String): Int {
         if (text.isBlank()) return 0
-        val connection = deliveryConnection ?: return 0
         val parts = withContext(Dispatchers.Default) { TranscriptText.chunks(text) }
         var written = 0
         for (part in parts) {
+            // Fresh connection every chunk: a same-field restartInput swaps the
+            // object while the editor epoch stays the same.
+            val connection = currentInputConnection ?: return written
             if (sessionId != deliverySessionId || sessionId != pipeline?.sessionId ||
-                connection !== currentInputConnection) return written
+                editorEpoch.epoch != deliveryEditorEpoch) return written
             if (!connection.commitText(part, 1)) return written
             written++
             delay(8)
         }
-        if (sessionId == deliverySessionId && sessionId == pipeline?.sessionId &&
-            connection === currentInputConnection && text.last() in ".!?") {
-            connection.commitText(" ", 1)
+        val tail = currentInputConnection
+        if (tail != null && sessionId == deliverySessionId && sessionId == pipeline?.sessionId &&
+            editorEpoch.epoch == deliveryEditorEpoch && text.last() in ".!?") {
+            tail.commitText(" ", 1)
         }
         return written
     }
 
     /**
      * Recovered keyboard dictation: chunked insert into the remembered field.
-     * Unlike [commitTranscribed] it is tied to the field connection and the
+     * Unlike [commitTranscribed] it is tied to the editor epoch and the
      * idle-between-captures condition (sessionId == null), re-checked per
-     * chunk so a new capture aborts the insert cleanly.
+     * chunk through the live currentInputConnection so a new capture or a real
+     * field change aborts the insert cleanly.
      */
-    private suspend fun commitRecoveredText(connection: InputConnection, text: String): Int {
+    private suspend fun commitRecoveredText(expectedEpoch: Long, text: String): Int {
         if (text.isBlank()) return 0
         val parts = withContext(Dispatchers.Default) { TranscriptText.chunks(text) }
         var written = 0
         for (part in parts) {
-            if (connection !== currentInputConnection || pipeline?.sessionId != null || !inputViewVisible) {
+            val connection = currentInputConnection ?: return written
+            if (editorEpoch.epoch != expectedEpoch || pipeline?.sessionId != null || !inputViewVisible) {
                 return written
             }
             if (!connection.commitText(part, 1)) return written
             written++
             delay(8)
         }
-        if (connection === currentInputConnection && pipeline?.sessionId == null && inputViewVisible &&
-            text.last() in ".!?") {
-            connection.commitText(" ", 1)
+        val tail = currentInputConnection
+        if (tail != null && editorEpoch.epoch == expectedEpoch && pipeline?.sessionId == null &&
+            inputViewVisible && text.last() in ".!?") {
+            tail.commitText(" ", 1)
         }
         return written
     }
@@ -1437,13 +1462,22 @@ class VoiceInputIMEService : InputMethodService() {
         enter.setOnClickListener { commitEnter() }
     }
 
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        // Track the real editor: restarting=true for the same package + field
+        // keeps the epoch (same-field restartInput), anything else bumps it.
+        editorEpoch.onStartInput(attribute?.packageName, attribute?.fieldId ?: 0, restarting)
+        super.onStartInput(attribute, restarting)
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         inputViewVisible = true
         keyboardVisible = true
         selfHideRequested = false
         // A different editor means the old field can never receive recovery.
-        if (recoveryTarget?.connection !== currentInputConnection) recoveryTarget = null
+        if (recoveryTarget != null && recoveryTarget?.editorEpoch != editorEpoch.epoch) {
+            recoveryTarget = null
+        }
         cancelKeepOpenAttempts()
         // The keyboard is visible: poll /health faster AND probe once right
         // now, so the status dot answers "would dictation work?" immediately
@@ -1514,7 +1548,7 @@ class VoiceInputIMEService : InputMethodService() {
             return
         }
         cancelGraceFinalize()
-        deliveryConnection = null
+        deliveryEditorEpoch = -1L
         deliverySessionId = null
         recoveryTarget = null
         suppressAutoStartForPackage = currentInputEditorInfo?.packageName
@@ -1671,7 +1705,7 @@ class VoiceInputIMEService : InputMethodService() {
             DictationCoordinator.release(DictationCoordinator.Owner.IME)
             return
         }
-        deliveryConnection = currentInputConnection
+        deliveryEditorEpoch = editorEpoch.epoch
         deliverySessionId = p.sessionId
         // Anything saved from a previous disconnect can go out now.
         p.flushPending()
@@ -1745,9 +1779,10 @@ class VoiceInputIMEService : InputMethodService() {
             cancelKeepOpenAttempts()
         }
         if (finishingInput) {
-            deliveryConnection = null
+            deliveryEditorEpoch = -1L
             deliverySessionId = null
             recoveryTarget = null
+            editorEpoch.onFinishInput()
         }
         healthMonitor?.boost(false)
         // The keyboard is going away: re-arm one-shot auto-start for next time.
@@ -1790,7 +1825,8 @@ class VoiceInputIMEService : InputMethodService() {
 
     override fun onFinishInput() {
         cancelKeepOpenAttempts()
-        deliveryConnection = null
+        editorEpoch.onFinishInput()
+        deliveryEditorEpoch = -1L
         deliverySessionId = null
         recoveryTarget = null
         super.onFinishInput()
@@ -1856,7 +1892,7 @@ class VoiceInputIMEService : InputMethodService() {
 
     /**
      * Stop a live keyboard capture on behalf of the floating mic bubble.
-     * Deliberately keeps deliveryConnection/deliverySessionId so the final
+     * Deliberately keeps deliverySessionId/editor epoch so the final
      * transcript is still typed into the current editor.
      */
     private fun stopDictationExternal(): Boolean {
