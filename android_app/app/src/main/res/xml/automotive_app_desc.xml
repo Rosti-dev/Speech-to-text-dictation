@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto: VoxNote is a media source (one playable "Dictate to Notes"
+     item). Android Auto only lists sideloaded media apps when the
+     "Unknown sources" developer setting is enabled. -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

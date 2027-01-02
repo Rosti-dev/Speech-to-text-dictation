@@ -211,7 +211,9 @@
     <string name="drive_title_uploading">Транскрипция...</string>
     <string name="drive_title_saved">Сохранено в заметки: %1$s</string>
     <string name="drive_title_nospeech">Речь не распознана</string>
-    <string name="drive_title_pending">Хост недоступен - будет повтор</string>
+    <string name="drive_title_pending">Сохранено - будет повтор</string>
     <string name="drive_title_busy">VoxNote записывает</string>
     <string name="drive_title_failed">Диктовка не удалась: %1$s</string>
+    <string name="drive_title_open_app">Откройте VoxNote или включите плавающий микрофон и повторите</string>
+    <string name="drive_title_unpaired">Сначала подключите VoxNote к хосту</string>
 </resources>

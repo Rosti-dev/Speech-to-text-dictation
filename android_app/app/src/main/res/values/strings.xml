@@ -211,7 +211,9 @@
     <string name="drive_title_uploading">Transcribing...</string>
     <string name="drive_title_saved">Saved to Notes: %1$s</string>
     <string name="drive_title_nospeech">No speech detected</string>
-    <string name="drive_title_pending">Host unreachable - will retry</string>
+    <string name="drive_title_pending">Saved - will retry</string>
     <string name="drive_title_busy">VoxNote is recording</string>
     <string name="drive_title_failed">Dictation failed: %1$s</string>
+    <string name="drive_title_open_app">Open VoxNote or turn on the floating mic, then try again</string>
+    <string name="drive_title_unpaired">Pair VoxNote with the host first</string>
 </resources>

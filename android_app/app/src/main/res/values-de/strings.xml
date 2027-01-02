@@ -211,7 +211,9 @@
     <string name="drive_title_uploading">Wird transkribiert...</string>
     <string name="drive_title_saved">In Notizen gespeichert: %1$s</string>
     <string name="drive_title_nospeech">Keine Sprache erkannt</string>
-    <string name="drive_title_pending">Host nicht erreichbar - wird wiederholt</string>
+    <string name="drive_title_pending">Gespeichert - wird wiederholt</string>
     <string name="drive_title_busy">VoxNote nimmt auf</string>
     <string name="drive_title_failed">Diktat fehlgeschlagen: %1$s</string>
+    <string name="drive_title_open_app">VoxNote öffnen oder das schwebende Mikrofon einschalten, dann erneut versuchen</string>
+    <string name="drive_title_unpaired">VoxNote zuerst mit dem Host koppeln</string>
 </resources>

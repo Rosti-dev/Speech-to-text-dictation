@@ -211,7 +211,9 @@
     <string name="drive_title_uploading">Транскрибування...</string>
     <string name="drive_title_saved">Збережено в нотатки: %1$s</string>
     <string name="drive_title_nospeech">Мову не розпізнано</string>
-    <string name="drive_title_pending">Хост недоступний - буде повтор</string>
+    <string name="drive_title_pending">Збережено - буде повтор</string>
     <string name="drive_title_busy">VoxNote записує</string>
     <string name="drive_title_failed">Диктування не вдалося: %1$s</string>
+    <string name="drive_title_open_app">Відкрийте VoxNote або увімкніть плаваючий мікрофон і повторіть</string>
+    <string name="drive_title_unpaired">Спершу підключіть VoxNote до хосту</string>
 </resources>

@@ -9,6 +9,32 @@ iOS is intentionally not rebuilt for every Android change (see
 `ios/PORT_BACKLOG.md`): Android is the reference implementation and the iOS
 source catches up separately.
 
+## 13 (2027-01-02)
+
+- **"Editor changed" fix hardened**: the editor epoch alone cannot tell two
+  logical fields apart inside one View (Compose and WebView reuse the same
+  fieldId across restartInput). Delivery and recovered-text insertion now
+  also compare the field's EditorInfo fingerprint (package, field,
+  inputType, imeOptions, privateImeOptions) captured when the dictation
+  started, and password / visible-password targets are never auto-filled; a
+  mismatch goes to History as before ("Editor changed - ..."). Same-field
+  restarts still insert, and the debug log records both fingerprints when a
+  delivery is blocked.
+- **Android Auto listing fixed**: the manifest now declares the
+  `com.google.android.gms.car.application` metadata with
+  `res/xml/automotive_app_desc.xml` (`<uses name="media"/>`), which Android
+  Auto requires before it lists a sideloaded media app. The media session
+  advertises play/pause/stop transport actions and handles steering-wheel
+  and headset media buttons. Drive dictation now waits briefly for the
+  stored host, refuses with "Pair VoxNote with the host first" when
+  unpaired, checks the microphone permission, and needs while-in-use
+  eligibility before recording (Android 14+ cannot start a microphone
+  foreground service from the background): with Android Auto in front,
+  enable VoxNote's floating microphone bubble or open VoxNote on the phone,
+  otherwise the car shows "Open VoxNote or turn on the floating mic, then
+  try again" and nothing is recorded. The car surface now stops a capture
+  when the service is destroyed; parked jobs show "Saved - will retry".
+
 ## 12 (2027-01-02)
 
 - **"Editor changed" false positive fixed**: keyboard delivery no longer

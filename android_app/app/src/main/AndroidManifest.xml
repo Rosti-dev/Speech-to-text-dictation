@@ -157,6 +157,11 @@
             </intent-filter>
         </service>
 
+        <!-- Android Auto discovers the app as a media source via this metadata. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <!-- Records the update notice after VoxNote replaces itself. -->
         <receiver
             android:name=".update.UpdatePackageReplacedReceiver"

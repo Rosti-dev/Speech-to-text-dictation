@@ -4,13 +4,14 @@ import android.content.Intent
 import android.media.MediaDescription
 import android.media.MediaMetadata
 import android.media.browse.MediaBrowser
-import android.service.media.MediaBrowserService
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.service.media.MediaBrowserService
+import android.view.KeyEvent
 import com.srs.android.R
 import com.srs.android.SrsApplication
 import com.srs.android.audio.DriveDictation
@@ -25,10 +26,11 @@ import com.srs.android.data.DebugLog
  * appear in the car: this service publishes one playable item ("Dictate to
  * Notes") and a MediaSession whose play/pause/stop controls drive
  * [DriveDictation]. Selecting the item starts recording; selecting it again
- * (or pause/stop) ends it, transcribes through the host and saves a note.
+ * (or the pause/stop transport control or a media button) ends it,
+ * transcribes through the host and saves a note.
  *
  * The service is exported because Android Auto's media client runs in another
- * process; onGetRoot only admits the Android Auto package and VoxNote itself.
+ * process; the browse tree only exposes the single "dictate" item.
  */
 class VoxNoteMediaService : MediaBrowserService() {
     private var session: MediaSession? = null
@@ -46,8 +48,9 @@ class VoxNoteMediaService : MediaBrowserService() {
             }
         }
 
+        // Transport play only starts; it must never toggle a recording off.
         override fun onPlay() {
-            DriveDictation.onPlayToggle(SrsApplication.instance)
+            DriveDictation.onPlay(SrsApplication.instance)
         }
 
         override fun onPause() {
@@ -56,6 +59,35 @@ class VoxNoteMediaService : MediaBrowserService() {
 
         override fun onStop() {
             DriveDictation.onStopRequest(SrsApplication.instance)
+        }
+
+        // The platform default returns false here, so steering-wheel and
+        // headset buttons would be ignored without this.
+        override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+            @Suppress("DEPRECATION")
+            val event = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT) as? KeyEvent
+            if (mediaButtonIntent.action == Intent.ACTION_MEDIA_BUTTON && event != null) {
+                val action = if (event.action == KeyEvent.ACTION_DOWN) event.keyCode else -1
+                when (action) {
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    KeyEvent.KEYCODE_HEADSETHOOK -> {
+                        if (event.repeatCount == 0) {
+                            DriveDictation.onPlayToggle(SrsApplication.instance)
+                        }
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        DriveDictation.onPlay(SrsApplication.instance)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    KeyEvent.KEYCODE_MEDIA_STOP -> {
+                        DriveDictation.onStopRequest(SrsApplication.instance)
+                        return true
+                    }
+                }
+            }
+            return super.onMediaButtonEvent(mediaButtonIntent)
         }
     }
 
@@ -74,6 +106,9 @@ class VoxNoteMediaService : MediaBrowserService() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        // Never leave a drive capture running when the car surface goes away:
+        // stop it (upload continues under the foreground anchor).
+        runCatching { DriveDictation.onCarSurfaceDestroyed(SrsApplication.instance) }
         DriveDictation.setListener(null)
         runCatching { session?.release() }
         session = null
@@ -137,16 +172,19 @@ class VoxNoteMediaService : MediaBrowserService() {
                 .setState(PlaybackState.STATE_PLAYING, 0L, 1f)
                 .setActions(
                     PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_STOP or
-                        PlaybackState.ACTION_PLAY_PAUSE
+                        PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY
                 )
                 .build()
             DriveDictation.State.UPLOADING -> PlaybackState.Builder()
                 .setState(PlaybackState.STATE_BUFFERING, 0L, 1f)
-                .setActions(PlaybackState.ACTION_STOP)
+                .setActions(PlaybackState.ACTION_STOP or PlaybackState.ACTION_PAUSE)
                 .build()
             DriveDictation.State.IDLE -> PlaybackState.Builder()
                 .setState(PlaybackState.STATE_PAUSED, 0L, 1f)
-                .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE)
+                .setActions(
+                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE or
+                        PlaybackState.ACTION_PLAY_FROM_MEDIA_ID
+                )
                 .build()
         }
         runCatching {
@@ -175,8 +213,6 @@ class VoxNoteMediaService : MediaBrowserService() {
     companion object {
         const val ROOT_ID = "voxnote_root"
         const val ITEM_DICTATE = "voxnote_dictate"
-        const val AA_PACKAGE = "com.google.android.projection.gearhead"
-        const val AA_ROTARY_PACKAGE = "com.google.android.projection.gearhead.rotarycontroller"
         private const val RESULT_HIDE_MS = 8_000L
     }
 }
